@@ -23,6 +23,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 COPY --from=build /app/dist ./dist
+# Applied at start by src/adapters/postgres/migrate.ts, which looks for them beside dist/.
+COPY migrations ./migrations
 
 # The base image's unprivileged user; the chart enforces a non-root user and a read-only file system as well.
 USER node

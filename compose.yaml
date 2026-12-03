@@ -1,0 +1,27 @@
+# What the tenants service needs on a development machine: PostgreSQL 18.
+#   docker compose up -d
+#   npm run build
+#   APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants npm start
+# The password is for local development only; the real one is in the Secret tenants-env.
+name: chance-tenants
+
+services:
+  postgres:
+    image: postgres:18.6-alpine
+    environment:
+      POSTGRES_DB: tenants
+      POSTGRES_USER: tenants
+      POSTGRES_PASSWORD: tenants # hooks:allow local development only
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # PostgreSQL 18 keeps its data in a versioned folder below this one.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tenants -d tenants"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:

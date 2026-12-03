@@ -11,10 +11,15 @@ replicaCount: 1
 service:
   port: 8080
 
+# The secret settings (DATABASE_URL) as environment variables. The pipeline makes this Secret from the organization
+# secret TENANTS_ENV; it is optional, so the chart also renders and starts without it.
+existingSecret: tenants-env
+
 # Non-secret settings, rendered into a ConfigMap (every value a string). README.md describes each key.
 env:
   APP_ENV: production
   LOG_LEVEL: info
+  DATABASE_POOL_MAX: "5"
   # Keys from identity's Service inside the cluster; the issuer is the address the browser signs in at.
   AUTH_JWKS_URL: http://identity:8080/realms/chance/protocol/openid-connect/certs
   AUTH_ISSUER: http://localhost:8081/realms/chance

@@ -1,0 +1,212 @@
+import pg from "pg";
+import type { InviteCode } from "../../domain/invite.js";
+import type { Membership } from "../../domain/membership.js";
+import type { Role } from "../../domain/role.js";
+import type { Tenant, TenantStatus } from "../../domain/tenant.js";
+import { Conflict } from "../../usecases/errors.js";
+import type { Repositories, Store } from "../../usecases/ports.js";
+import { alreadyMember } from "../../usecases/support.js";
+
+/** A pool or one client of a transaction: the repositories run their statements on either. */
+type Queryable = Pick<pg.Pool, "query">;
+
+const UNIQUE_VIOLATION = "23505";
+
+function isUniqueViolation(error: unknown, constraint?: string): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { code, constraint: violated } = error as { code?: unknown; constraint?: unknown };
+  return code === UNIQUE_VIOLATION && (constraint === undefined || violated === constraint);
+}
+
+interface TenantRow {
+  id: string;
+  name: string;
+  slug: string;
+  status: TenantStatus;
+  created_by: string;
+  created_at: Date;
+}
+
+interface MembershipRow {
+  tenant_id: string;
+  user_id: string;
+  role: Role;
+  joined_at: Date;
+  updated_at: Date;
+}
+
+interface InviteRow {
+  code_hash: string;
+  tenant_id: string;
+  role: Role;
+  max_uses: number;
+  uses: number;
+  expires_at: Date;
+  created_by: string;
+  created_at: Date;
+}
+
+const toTenant = (row: TenantRow): Tenant => ({
+  id: row.id,
+  name: row.name,
+  slug: row.slug,
+  status: row.status,
+  createdBy: row.created_by,
+  createdAt: row.created_at,
+});
+
+const toMembership = (row: MembershipRow): Membership => ({
+  tenantId: row.tenant_id,
+  userId: row.user_id,
+  role: row.role,
+  joinedAt: row.joined_at,
+  updatedAt: row.updated_at,
+});
+
+const toInvite = (row: InviteRow): InviteCode => ({
+  codeHash: row.code_hash,
+  tenantId: row.tenant_id,
+  role: row.role,
+  maxUses: row.max_uses,
+  uses: row.uses,
+  expiresAt: row.expires_at,
+  createdBy: row.created_by,
+  createdAt: row.created_at,
+});
+
+/** The first row mapped, or null. */
+const first = <Row, T>(rows: Row[], map: (row: Row) => T): T | null => (rows[0] === undefined ? null : map(rows[0]));
+
+// The keyset condition of a page: everything when there is no position, otherwise what comes after it.
+const AFTER = (columns: string, keyType: "uuid" | "text", at: number) =>
+  `($${at}::timestamptz IS NULL OR (${columns}) > ($${at}::timestamptz, $${at + 1}::${keyType}))`;
+
+export function repositoriesOver(db: Queryable): Repositories {
+  return {
+    tenants: {
+      async insert(tenant) {
+        try {
+          await db.query("INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6)", [
+            tenant.id,
+            tenant.name,
+            tenant.slug,
+            tenant.status,
+            tenant.createdBy,
+            tenant.createdAt,
+          ]);
+        } catch (error) {
+          if (isUniqueViolation(error, "tenants_slug_key")) throw new Conflict("slug_taken", `The slug "${tenant.slug}" is already taken`);
+          throw error;
+        }
+      },
+      async findById(id) {
+        const { rows } = await db.query<TenantRow>("SELECT * FROM shared.tenants WHERE id = $1", [id]);
+        return first(rows, toTenant);
+      },
+      async findBySlug(slug) {
+        const { rows } = await db.query<TenantRow>("SELECT * FROM shared.tenants WHERE slug = $1", [slug]);
+        return first(rows, toTenant);
+      },
+      async list(limit, after) {
+        const { rows } = await db.query<TenantRow>(
+          `SELECT * FROM shared.tenants WHERE ${AFTER("created_at, id", "uuid", 1)} ORDER BY created_at, id LIMIT $3`,
+          [after?.at ?? null, after?.key ?? null, limit],
+        );
+        return rows.map(toTenant);
+      },
+    },
+    memberships: {
+      async find(tenantId, userId) {
+        const { rows } = await db.query<MembershipRow>("SELECT * FROM shared.memberships WHERE tenant_id = $1 AND user_id = $2", [tenantId, userId]);
+        return first(rows, toMembership);
+      },
+      async listByUser(userId, limit, after) {
+        // to_jsonb of the joined tenant keeps its columns apart from the membership's.
+        const { rows } = await db.query<MembershipRow & { tenant: Omit<TenantRow, "created_at"> & { created_at: string } }>(
+          `SELECT m.*, to_jsonb(t) AS tenant
+             FROM shared.memberships m JOIN shared.tenants t ON t.id = m.tenant_id
+            WHERE m.user_id = $1 AND ${AFTER("m.joined_at, m.tenant_id", "uuid", 2)}
+            ORDER BY m.joined_at, m.tenant_id
+            LIMIT $4`,
+          [userId, after?.at ?? null, after?.key ?? null, limit],
+        );
+        return rows.map((row) => ({ membership: toMembership(row), tenant: toTenant({ ...row.tenant, created_at: new Date(row.tenant.created_at) }) }));
+      },
+      async insert(membership) {
+        try {
+          await db.query("INSERT INTO shared.memberships (tenant_id, user_id, role, joined_at, updated_at) VALUES ($1, $2, $3, $4, $5)", [
+            membership.tenantId,
+            membership.userId,
+            membership.role,
+            membership.joinedAt,
+            membership.updatedAt,
+          ]);
+        } catch (error) {
+          // The primary key (tenant_id, user_id), or the one tenant per user of memberships_user_id_key.
+          if (isUniqueViolation(error)) throw alreadyMember();
+          throw error;
+        }
+      },
+    },
+    invites: {
+      async insert(invite) {
+        await db.query(
+          `INSERT INTO shared.invite_codes (code_hash, tenant_id, role, max_uses, uses, expires_at, created_by, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [invite.codeHash, invite.tenantId, invite.role, invite.maxUses, invite.uses, invite.expiresAt, invite.createdBy, invite.createdAt],
+        );
+      },
+      async findByHash(codeHash, options) {
+        // FOR UPDATE: a second transaction locking the same invite waits for this one to end.
+        const lock = options?.lock ? " FOR UPDATE" : "";
+        const { rows } = await db.query<InviteRow>(`SELECT * FROM shared.invite_codes WHERE code_hash = $1${lock}`, [codeHash]);
+        return first(rows, toInvite);
+      },
+      async incrementUses(codeHash) {
+        // invite_codes_uses_range refuses a use beyond max_uses.
+        await db.query("UPDATE shared.invite_codes SET uses = uses + 1 WHERE code_hash = $1", [codeHash]);
+      },
+    },
+    outbox: {
+      async add(message) {
+        await db.query(
+          "INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)",
+          [message.id, message.aggregateId, message.subject, message.type, JSON.stringify(message.payload), message.createdAt],
+        );
+      },
+    },
+  };
+}
+
+export class PostgresStore implements Store {
+  readonly repositories: Repositories;
+
+  constructor(private readonly pool: pg.Pool) {
+    this.repositories = repositoriesOver(pool);
+  }
+
+  async transaction<T>(work: (repositories: Repositories) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await work(repositoriesOver(client));
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      // A failed rollback must not hide why the transaction failed.
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async ping(): Promise<void> {
+    await this.pool.query("SELECT 1");
+  }
+}
+
+/** A connection that cannot be had within 3 s fails the request instead of queueing it forever. */
+export function createPool(connectionString: string, max: number): pg.Pool {
+  return new pg.Pool({ connectionString, max, connectionTimeoutMillis: 3000, idleTimeoutMillis: 30_000 });
+}
