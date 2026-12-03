@@ -3,6 +3,7 @@ import { ConfigError, loadConfig } from "../src/config.js";
 
 // Every setting production requires.
 const production = {
+  DATABASE_URL: "postgres://tenants:secret@db:5432/tenants",
   AUTH_JWKS_URL: "https://chance.example/realms/chance/protocol/openid-connect/certs",
   AUTH_ISSUER: "https://chance.example/realms/chance",
   AUTH_AUDIENCE: "chance",
@@ -26,6 +27,8 @@ describe("loadConfig", () => {
       isLocal: false,
       port: 8080,
       logLevel: "info",
+      databaseUrl: production.DATABASE_URL,
+      databasePoolMax: 5,
       adminInviteTtlHours: 168,
       auth: {
         jwksUrl: production.AUTH_JWKS_URL,
@@ -43,6 +46,7 @@ describe("loadConfig", () => {
       APP_ENV: "dev",
       PORT: "9000",
       LOG_LEVEL: "debug",
+      DATABASE_POOL_MAX: "12",
       AUTH_ROLES_CLAIM: "resource_access.chance.roles",
       AUTH_TENANT_CLAIM: "org",
       INVITE_ADMIN_TTL_HOURS: "24",
@@ -52,6 +56,7 @@ describe("loadConfig", () => {
       isLocal: false,
       port: 9000,
       logLevel: "debug",
+      databasePoolMax: 12,
       adminInviteTtlHours: 24,
       auth: expect.objectContaining({ rolesClaim: "resource_access.chance.roles", tenantClaim: "org" }),
     });
@@ -68,15 +73,17 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...production, APP_ENV: "Prod Env" })).toEqual([expect.stringContaining("APP_ENV")]);
   });
 
-  it("names every token setting production lacks", () => {
+  it("names every setting production lacks", () => {
     expect(problemsOf({})).toEqual([
+      expect.stringContaining("DATABASE_URL is required"),
       expect.stringContaining("AUTH_JWKS_URL is required"),
       expect.stringContaining("AUTH_ISSUER is required"),
       expect.stringContaining("AUTH_AUDIENCE is required"),
     ]);
   });
 
-  it("verifies tokens locally too, against a Keycloak on port 8081", () => {
+  it("runs in memory with APP_ENV=local alone, and verifies tokens there too, against a Keycloak on port 8081", () => {
+    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({ isLocal: true, databaseUrl: null });
     expect(loadConfig({ APP_ENV: "local" }).auth).toMatchObject({
       jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
       issuer: "http://localhost:8081/realms/chance",
@@ -90,5 +97,16 @@ describe("loadConfig", () => {
 
   it.each(["0", "721", "1.5"])("refuses INVITE_ADMIN_TTL_HOURS=%s", (hours) => {
     expect(problemsOf({ ...production, INVITE_ADMIN_TTL_HOURS: hours })).toEqual([expect.stringContaining("INVITE_ADMIN_TTL_HOURS")]);
+  });
+
+  it("names a database URL that is no PostgreSQL URL without printing it", () => {
+    const problems = problemsOf({ ...production, DATABASE_URL: "mysql://user:hunter2@db/tenants" });
+    expect(problems).toEqual([expect.stringContaining("DATABASE_URL must be a URL starting with postgres:// or postgresql://")]);
+    expect(problems.join("\n")).not.toContain("hunter2");
+    expect(loadConfig({ ...production, DATABASE_URL: "postgresql://db/tenants" }).databaseUrl).toBe("postgresql://db/tenants");
+  });
+
+  it.each(["0", "51", "many"])("refuses DATABASE_POOL_MAX=%s", (max) => {
+    expect(problemsOf({ ...production, DATABASE_POOL_MAX: max })).toEqual([expect.stringContaining("DATABASE_POOL_MAX")]);
   });
 });
