@@ -1,6 +1,7 @@
 import type { CloudEvent } from "../domain/events.js";
 import type { InviteCode } from "../domain/invite.js";
 import type { Membership } from "../domain/membership.js";
+import type { Role } from "../domain/role.js";
 import type { Tenant } from "../domain/tenant.js";
 
 // What the use cases need from outside; the adapters implement it (ADR-001).
@@ -22,7 +23,11 @@ export interface Keyset {
 export interface TenantRepository {
   /** Rejects with Conflict("slug_taken") when the slug exists. */
   insert(tenant: Tenant): Promise<void>;
-  findById(id: string): Promise<Tenant | null>;
+  /**
+   * With lock, the tenant row stays locked to the end of the transaction (SELECT ... FOR UPDATE): the changes of one
+   * tenant's members that take it run one after the other.
+   */
+  findById(id: string, options?: { lock: boolean }): Promise<Tenant | null>;
   findBySlug(slug: string): Promise<Tenant | null>;
   /** Oldest first, by (createdAt, id). */
   list(limit: number, after: Keyset | null): Promise<Tenant[]>;
@@ -38,8 +43,13 @@ export interface MembershipRepository {
   find(tenantId: string, userId: string): Promise<Membership | null>;
   /** A user's memberships with their tenants, oldest first, by (joinedAt, tenantId). */
   listByUser(userId: string, limit: number, after: Keyset | null): Promise<UserOrganization[]>;
+  /** A tenant's members, oldest first, by (joinedAt, userId). */
+  list(tenantId: string, limit: number, after: Keyset | null): Promise<Membership[]>;
+  countAdmins(tenantId: string): Promise<number>;
   /** Rejects with Conflict("already_member") when the user is in this tenant already. */
   insert(membership: Membership): Promise<void>;
+  /** Returns the changed row; rejects with NotFound("member_not_found") when there is none. */
+  updateRole(tenantId: string, userId: string, role: Role, now: Date): Promise<Membership>;
 }
 
 export interface InviteRepository {

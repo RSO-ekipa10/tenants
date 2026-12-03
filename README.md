@@ -14,6 +14,8 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `GET /v1/tenants` | platform admin | List the tenants, oldest first, with a cursor |
 | `GET /v1/me` | any valid token | My membership in the token's organization (a token without one shows the only membership, if there is exactly one); `tokenNeedsRefresh` tells the web UI to renew the token after a change |
 | `POST /v1/tenants/{id}/invites` | tenant admin of `{id}` | Create an invite code (role, uses, lifetime) |
+| `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor |
+| `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
 | `POST /v1/invites/{code}/accept` | any valid token | Join the invite's tenant; accepting again as a member gives the same membership back |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only |
 
@@ -26,6 +28,8 @@ Status codes worth knowing:
 
 - `401` with `WWW-Authenticate: Bearer`: no token, a malformed header, or a token that is wrong (signature, issuer,
   audience, expiry) or names more than one organization.
+- `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
+  row and run one after the other, so two admins who demote each other at once cannot both succeed.
 
 ## Configuration
 

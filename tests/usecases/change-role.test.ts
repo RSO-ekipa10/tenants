@@ -1,0 +1,152 @@
+import { describe, expect, it } from "vitest";
+import type { StoreState } from "../../src/adapters/memory/memory-store.js";
+import type { MemberRoleChangedData } from "../../src/domain/events.js";
+import type { Role } from "../../src/domain/role.js";
+import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
+import { caller, createCore, storeFailingAtCommit, storeWaitingBeforeTransactions } from "../support/harness.js";
+
+/** Acme with its founder "admin-1" as tenant admin and "user-1" as trader. */
+async function acme() {
+  const core = createCore();
+  const { useCases } = core;
+  const { tenant, adminInvite } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+  await useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("admin-1") });
+  const invite = await useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 5, expiresInHours: 24, caller: caller("admin-1") });
+  await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") });
+
+  const change = (userId: string, role: Role, by = caller("admin-1")) =>
+    useCases.changeMemberRole.execute({ tenantId: tenant.id, userId, role, caller: by });
+  return { ...core, tenant, change };
+}
+
+const roleChanges = (state: StoreState) => state.outbox.filter((row) => row.type === "si.chance.tenants.MemberRoleChanged.v1");
+const dataOf = (state: StoreState) => roleChanges(state).map((row) => row.payload.data as MemberRoleChangedData);
+const roleOf = (state: StoreState, userId: string) => state.memberships.find((m) => m.userId === userId)?.role;
+const adminsIn = (state: StoreState) => state.memberships.filter((m) => m.role === "tenant-admin").length;
+
+describe("ChangeMemberRole", () => {
+  it("promotes a trader and writes MemberRoleChanged with both roles", async () => {
+    const { store, tenant, change } = await acme();
+
+    await expect(change("user-1", "tenant-admin", caller("admin-1", 9))).resolves.toMatchObject({ userId: "user-1", role: "tenant-admin" });
+
+    const state = store.snapshot();
+    expect(roleOf(state, "user-1")).toBe("tenant-admin");
+    expect(roleChanges(state)).toEqual([
+      expect.objectContaining({ aggregateId: "user-1", subject: `chance.tenants.MemberRoleChanged.${tenant.id}` }),
+    ]);
+    expect(roleChanges(state)[0]?.payload).toMatchObject({
+      subject: "member/user-1",
+      correlationid: "corr-9",
+      causationid: "req-9",
+      data: { userId: "user-1", oldRole: "trader", newRole: "tenant-admin", changedBy: "admin-1" },
+    });
+  });
+
+  it("answers a role the member already has with the row as it is, and writes nothing", async () => {
+    const { store, change } = await acme();
+    const before = store.snapshot();
+
+    await expect(change("user-1", "trader")).resolves.toMatchObject({ role: "trader" });
+
+    expect(store.snapshot()).toEqual(before);
+  });
+
+  it("keeps the last tenant admin and writes nothing", async () => {
+    const { store, change } = await acme();
+    const before = store.snapshot();
+
+    await expect(change("admin-1", "trader")).rejects.toMatchObject({ kind: "conflict", code: "last_admin" });
+
+    expect(store.snapshot()).toEqual(before);
+  });
+
+  it("lets an admin step down once a second admin is there", async () => {
+    const { store, change } = await acme();
+    await change("user-1", "tenant-admin");
+
+    await expect(change("admin-1", "trader", caller("user-1"))).resolves.toMatchObject({ role: "trader" });
+    expect(adminsIn(store.snapshot())).toBe(1);
+  });
+
+  it("applies the same demotion sent twice at once only once", async () => {
+    const { store, change } = await acme();
+    await change("user-1", "tenant-admin");
+
+    const answers = await Promise.all([change("user-1", "trader", caller("admin-1", 21)), change("user-1", "trader", caller("admin-1", 22))]);
+
+    expect(answers.map((membership) => membership.role)).toEqual(["trader", "trader"]);
+    const changes = roleChanges(store.snapshot());
+    expect(changes).toHaveLength(2);
+    expect(changes.at(-1)?.payload).toMatchObject({ causationid: "req-21", data: { oldRole: "tenant-admin", newRole: "trader" } });
+  });
+
+  it("lets only one of two admins demote the other", async () => {
+    const { store, change } = await acme();
+    await change("user-1", "tenant-admin");
+
+    const settled = await Promise.allSettled([change("admin-1", "trader", caller("user-1")), change("user-1", "trader", caller("admin-1"))]);
+
+    expect(settled.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(settled.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "last_admin" } });
+    expect(adminsIn(store.snapshot())).toBe(1);
+  });
+
+  it("starts every event from the role the one before ended with", async () => {
+    const { store, change } = await acme();
+
+    await Promise.all([
+      change("user-1", "tenant-admin", caller("admin-1", 31)),
+      change("user-1", "trader", caller("admin-1", 32)),
+      change("user-1", "tenant-admin", caller("admin-1", 33)),
+    ]);
+
+    const state = store.snapshot();
+    let role: Role = "trader";
+    for (const step of dataOf(state)) {
+      expect(step.oldRole).toBe(role);
+      expect(step.newRole).not.toBe(step.oldRole);
+      role = step.newRole;
+    }
+    expect(roleOf(state, "user-1")).toBe(role);
+  });
+
+  it("takes the time once it holds the lock, so a change queued behind another one is not older than it", async () => {
+    const { deps, store, clock, tenant } = await acme();
+    let release = (): void => undefined;
+    const turn = new Promise<void>((resolve) => (release = resolve));
+    const queued = new ChangeMemberRole({ ...deps, store: storeWaitingBeforeTransactions(store, turn) });
+
+    const pending = queued.execute({ tenantId: tenant.id, userId: "user-1", role: "tenant-admin", caller: caller("admin-1") });
+    clock.advanceMs(5000);
+    release();
+    const updated = await pending;
+
+    const now = clock.now();
+    const state = store.snapshot();
+    expect(updated.updatedAt).toEqual(now);
+    expect(state.outbox.at(-1)?.createdAt).toEqual(now);
+    expect(roleChanges(state).at(-1)?.payload).toMatchObject({ time: now.toISOString(), data: { changedAt: now.toISOString() } });
+  });
+
+  it("answers 404 for someone who is not a member and for a tenant that does not exist", async () => {
+    const { useCases, change } = await acme();
+
+    await expect(change("nobody", "trader")).rejects.toMatchObject({ kind: "not_found", code: "member_not_found" });
+    await expect(
+      useCases.changeMemberRole.execute({ tenantId: "00000000-0000-7000-8000-00000000ffff", userId: "user-1", role: "trader", caller: caller() }),
+    ).rejects.toMatchObject({ kind: "not_found", code: "member_not_found" });
+  });
+
+  it("leaves no trace when the commit fails", async () => {
+    const { deps, store, tenant } = await acme();
+    const before = store.snapshot();
+    const failing = new ChangeMemberRole({ ...deps, store: storeFailingAtCommit(store) });
+
+    await expect(failing.execute({ tenantId: tenant.id, userId: "user-1", role: "tenant-admin", caller: caller() })).rejects.toThrow(
+      "database is down",
+    );
+
+    expect(store.snapshot()).toEqual(before);
+  });
+});

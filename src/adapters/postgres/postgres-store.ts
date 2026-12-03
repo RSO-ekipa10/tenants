@@ -5,7 +5,7 @@ import type { Role } from "../../domain/role.js";
 import type { Tenant, TenantStatus } from "../../domain/tenant.js";
 import { Conflict } from "../../usecases/errors.js";
 import type { Repositories, Store } from "../../usecases/ports.js";
-import { alreadyMember } from "../../usecases/support.js";
+import { alreadyMember, memberNotFound } from "../../usecases/support.js";
 
 /** A pool or one client of a transaction: the repositories run their statements on either. */
 type Queryable = Pick<pg.Pool, "query">;
@@ -99,8 +99,9 @@ export function repositoriesOver(db: Queryable): Repositories {
           throw error;
         }
       },
-      async findById(id) {
-        const { rows } = await db.query<TenantRow>("SELECT * FROM shared.tenants WHERE id = $1", [id]);
+      async findById(id, options) {
+        const lock = options?.lock ? " FOR UPDATE" : "";
+        const { rows } = await db.query<TenantRow>(`SELECT * FROM shared.tenants WHERE id = $1${lock}`, [id]);
         return first(rows, toTenant);
       },
       async findBySlug(slug) {
@@ -132,6 +133,24 @@ export function repositoriesOver(db: Queryable): Repositories {
         );
         return rows.map((row) => ({ membership: toMembership(row), tenant: toTenant({ ...row.tenant, created_at: new Date(row.tenant.created_at) }) }));
       },
+      async list(tenantId, limit, after) {
+        const { rows } = await db.query<MembershipRow>(
+          `SELECT * FROM shared.memberships
+            WHERE tenant_id = $1 AND ${AFTER("joined_at, user_id", "text", 2)}
+            ORDER BY joined_at, user_id
+            LIMIT $4`,
+          [tenantId, after?.at ?? null, after?.key ?? null, limit],
+        );
+        return rows.map(toMembership);
+      },
+      async countAdmins(tenantId) {
+        // count(*) is a bigint, which pg hands over as a string.
+        const { rows } = await db.query<{ admins: string }>(
+          "SELECT count(*) AS admins FROM shared.memberships WHERE tenant_id = $1 AND role = 'tenant-admin'",
+          [tenantId],
+        );
+        return Number(rows[0]?.admins ?? 0);
+      },
       async insert(membership) {
         try {
           await db.query("INSERT INTO shared.memberships (tenant_id, user_id, role, joined_at, updated_at) VALUES ($1, $2, $3, $4, $5)", [
@@ -146,6 +165,15 @@ export function repositoriesOver(db: Queryable): Repositories {
           if (isUniqueViolation(error)) throw alreadyMember();
           throw error;
         }
+      },
+      async updateRole(tenantId, userId, role, now) {
+        const { rows } = await db.query<MembershipRow>(
+          "UPDATE shared.memberships SET role = $3, updated_at = $4 WHERE tenant_id = $1 AND user_id = $2 RETURNING *",
+          [tenantId, userId, role, now],
+        );
+        const updated = first(rows, toMembership);
+        if (updated === null) throw memberNotFound();
+        return updated;
       },
     },
     invites: {

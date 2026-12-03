@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { DomainError } from "../src/domain/errors.js";
-import { eventType, memberJoinedEvent, natsSubject, tenantCreatedEvent } from "../src/domain/events.js";
+import { eventType, memberJoinedEvent, memberRoleChangedEvent, natsSubject, tenantCreatedEvent } from "../src/domain/events.js";
 import { assertInviteUsable, hashInviteCode, newInvite } from "../src/domain/invite.js";
-import { newMembership } from "../src/domain/membership.js";
+import { assertAdminRemains, newMembership } from "../src/domain/membership.js";
 import { isRole, parseRole, ROLES } from "../src/domain/role.js";
 import { newTenant, validateName, validateSlug } from "../src/domain/tenant.js";
 
@@ -122,6 +122,22 @@ describe("membership", () => {
   });
 });
 
+describe("last admin rule", () => {
+  it("keeps the role of a tenant's only admin", () => {
+    const error = violation(() => assertAdminRemains("tenant-admin", "trader", 1));
+    expect(error).toMatchObject({ code: "last_admin", field: "role" });
+  });
+
+  it.each([
+    ["an admin while another one stays", "tenant-admin", "trader", 2],
+    ["a trader who becomes the first admin", "trader", "tenant-admin", 0],
+    ["the only admin who stays admin", "tenant-admin", "tenant-admin", 1],
+    ["a trader who stays trader", "trader", "trader", 1],
+  ] as const)("lets through %s", (_, from, to, admins) => {
+    expect(() => assertAdminRemains(from, to, admins)).not.toThrow();
+  });
+});
+
 describe("integration events", () => {
   const ctx = { eventId: "00000000-0000-7000-8000-000000000001", now: NOW, correlationId: "corr-1", causationId: "req-1" };
 
@@ -145,6 +161,13 @@ describe("integration events", () => {
     const event = memberJoinedEvent({ tenantId: "t-1", userId: "u-1", role: "tenant-admin", joinedAt: NOW }, ctx);
     expect(event).toMatchObject({ type: "si.chance.tenants.MemberJoined.v1", subject: "member/u-1", tenantid: "t-1" });
     expect(event.data).toEqual({ tenantId: "t-1", userId: "u-1", role: "tenant-admin", joinedAt: "2026-11-01T10:00:00.000Z" });
+  });
+
+  it("writes MemberRoleChanged with both roles and who changed them", () => {
+    const change = { tenantId: "t-1", userId: "u-1", oldRole: "trader", newRole: "tenant-admin", changedBy: "admin-1", changedAt: NOW } as const;
+    const event = memberRoleChangedEvent({ ...change, extra: "not in the event" } as typeof change, ctx);
+    expect(event).toMatchObject({ type: "si.chance.tenants.MemberRoleChanged.v1", subject: "member/u-1", tenantid: "t-1" });
+    expect(event.data).toEqual({ ...change, changedAt: "2026-11-01T10:00:00.000Z" });
   });
 
   it("names types and NATS subjects", () => {

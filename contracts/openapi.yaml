@@ -131,6 +131,74 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+  /v1/tenants/{id}/members:
+    get:
+      tags: [Members]
+      operationId: listMembers
+      summary: List the members of the tenant
+      description: |
+        Tenant admin of this tenant. In the order of joining, with cursor pagination. Only ids: the identity
+        provider keeps names and e-mails, and the web UI looks them up there.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: One page of members
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/tenants/{id}/members/{userId}/role:
+    put:
+      tags: [Members]
+      operationId: changeMemberRole
+      summary: Change a member's role
+      description: |
+        Tenant admin of this tenant. The new role and the event MemberRoleChanged are stored in one transaction.
+        The transaction locks the tenant first, so two changes in one tenant never overlap: each one sees the
+        result of the one before. Setting the role a member already has answers 200 and writes no event, which
+        also makes a repeated demotion harmless. A change that would leave the tenant without a `tenant-admin`
+        answers 409.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangeRoleRequest'
+      responses:
+        '200':
+          description: The membership with its role now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The tenant would have no tenant admin left (`last_admin`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
   /v1/invites/{code}/accept:
     post:
       tags: [Members]
@@ -240,6 +308,16 @@ components:
       schema:
         type: string
         format: uuid
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: The member's subject in the identity provider (1 to 255 characters without control characters)
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+        pattern: '^[^\p{Cc}]+$'
     Limit:
       name: limit
       in: query
@@ -440,6 +518,53 @@ components:
           minimum: 1
           maximum: 720
           default: 168
+    Member:
+      type: object
+      required: [userId, role, joinedAt]
+      properties:
+        userId:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        joinedAt:
+          type: string
+          format: date-time
+    MemberPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Member'
+        nextCursor:
+          type: [string, 'null']
+          description: Null on the last page
+    ChangeRoleRequest:
+      type: object
+      additionalProperties: false
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/Role'
+    Membership:
+      type: object
+      required: [tenantId, userId, role, joinedAt, updatedAt]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        joinedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+          description: When the role last changed; the join time while it never has
     AcceptInviteResponse:
       type: object
       required: [tenantId, role]

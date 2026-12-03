@@ -277,6 +277,49 @@ describe("a tenant's own endpoints", () => {
     expect(joined.body).toEqual({ tenantId: other.body?.["tenant"].id, role: "tenant-admin" });
     expect((await call("POST", `/v1/invites/${code}/accept`, { token: { sub: "founder" } })).body).toEqual(joined.body);
   });
+
+  it("lists the members and changes a role, answering with the whole membership", async () => {
+    const invite = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin() });
+    await call("POST", `/v1/invites/${invite.body?.["code"]}/accept`, { token: { sub: "member-a" } });
+    const members = `/v1/tenants/${tenantId}/members`;
+
+    const listed = await call("GET", members, { token: admin() });
+    expect(listed.status).toBe(200);
+    expect(listed.body?.["items"]).toContainEqual({ userId: "member-a", role: "trader", joinedAt: expect.any(String) });
+    expectContract("/v1/tenants/{id}/members", "get", listed);
+
+    const promoted = await call("PUT", `${members}/member-a/role`, { token: admin(), body: { role: "tenant-admin" } });
+    expect(promoted).toMatchObject({ status: 200, body: { tenantId, userId: "member-a", role: "tenant-admin" } });
+    expectContract("/v1/tenants/{id}/members/{userId}/role", "put", promoted);
+
+    const back = await call("PUT", `${members}/member-a/role`, { token: admin(), body: { role: "trader" } });
+    expect(back.body).toMatchObject({ role: "trader" });
+    expect(Date.parse(back.body?.["updatedAt"])).toBeGreaterThanOrEqual(Date.parse(back.body?.["joinedAt"]));
+  });
+
+  it("answers 404 for someone who is not a member, 409 for the last admin and 400 for a bad role or user id", async () => {
+    const roleOf = (userId: string, body: unknown) => call("PUT", `/v1/tenants/${tenantId}/members/${userId}/role`, { token: admin(), body });
+
+    expect(await roleOf("nobody", { role: "trader" })).toMatchObject({ status: 404, body: { code: "member_not_found" } });
+    const last = await roleOf("founder", { role: "trader" });
+    expect(last).toMatchObject({ status: 409, body: { code: "last_admin" } });
+    expectContract("/v1/tenants/{id}/members/{userId}/role", "put", last);
+
+    expect(fieldsOf(await roleOf("member-a", { role: "owner" }))).toEqual(["role"]);
+    expect((await roleOf("member-a", {})).status).toBe(400);
+    expect((await roleOf("%07", { role: "trader" })).status).toBe(400);
+  });
+
+  it("answers 404, never 403, on the members of another tenant", async () => {
+    const other = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Hooli", slug: "hooli" } });
+    const otherId = other.body?.["tenant"].id as string;
+    const trader: TokenOptions = { sub: "member-a", roles: ["trader"], organization: [tenantId] };
+
+    expect((await call("GET", `/v1/tenants/${otherId}/members`, { token: admin() })).status).toBe(404);
+    expect((await call("PUT", `/v1/tenants/${otherId}/members/founder/role`, { token: admin(), body: { role: "trader" } })).status).toBe(404);
+    expect((await call("GET", `/v1/tenants/${tenantId}/members`, { token: trader })).status).toBe(403);
+    expect((await call("PUT", `/v1/tenants/${tenantId}/members/member-a/role`, { token: trader, body: { role: "tenant-admin" } })).status).toBe(403);
+  });
 });
 
 describe("correlation", () => {

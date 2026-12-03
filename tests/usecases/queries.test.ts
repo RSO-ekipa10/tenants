@@ -142,7 +142,7 @@ describe("GetMe", () => {
   });
 });
 
-describe("CreateInvite", () => {
+describe("CreateInvite and ListMembers", () => {
   it("issues invites for a tenant that exists", async () => {
     const core = createCore();
     const { tenant } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
@@ -152,6 +152,28 @@ describe("CreateInvite", () => {
     await expect(create({})).resolves.toMatchObject({ role: "trader", maxUses: 3, code: expect.any(String), expiresAt: new Date("2026-11-01T12:00:00.000Z") });
     await expect(create({ tenantId: "00000000-0000-7000-8000-00000000ffff" })).rejects.toMatchObject({ kind: "not_found", code: "tenant_not_found" });
     await expect(create({ maxUses: 1000 })).rejects.toMatchObject({ kind: "validation", fields: [{ field: "maxUses" }] });
+  });
+
+  it("lists members in the order they joined, a page at a time", async () => {
+    const { useCases, clock } = createCore();
+    const { tenant, adminInvite } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    await useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+    const invite = await useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 10, expiresInHours: 5, caller: caller("founder") });
+    // Joined in this order, but sorted the other way by id: the join time decides.
+    for (const user of ["u-3", "u-2", "u-1"]) {
+      clock.tick();
+      await useCases.acceptInvite.execute({ code: invite.code, caller: caller(user) });
+    }
+
+    const first = await useCases.listMembers.execute({ tenantId: tenant.id, limit: 2 });
+    const rest = await useCases.listMembers.execute({ tenantId: tenant.id, limit: 2, cursor: first.nextCursor ?? undefined });
+
+    expect(first.items.map((member) => member.userId)).toEqual(["founder", "u-3"]);
+    expect(rest).toMatchObject({ items: [{ userId: "u-2" }, { userId: "u-1" }], nextCursor: null });
+    await expect(useCases.listMembers.execute({ tenantId: "00000000-0000-7000-8000-00000000ffff" })).rejects.toMatchObject({
+      kind: "not_found",
+      code: "tenant_not_found",
+    });
   });
 });
 

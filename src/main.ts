@@ -7,9 +7,11 @@ import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { AcceptInvite } from "./usecases/accept-invite.js";
+import { ChangeMemberRole } from "./usecases/change-member-role.js";
 import { CreateInvite } from "./usecases/create-invite.js";
 import { CreateTenant } from "./usecases/create-tenant.js";
 import { GetMe } from "./usecases/get-me.js";
+import { ListMembers } from "./usecases/list-members.js";
 import { ListTenants } from "./usecases/list-tenants.js";
 import type { Store, UseCaseDeps } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
@@ -68,6 +70,8 @@ async function main(): Promise<void> {
       getMe: new GetMe(store),
       createInvite: new CreateInvite(deps),
       acceptInvite: new AcceptInvite(deps),
+      listMembers: new ListMembers(store),
+      changeMemberRole: new ChangeMemberRole(deps),
     },
     auth: {
       issuer: config.auth.issuer,
