@@ -56,6 +56,8 @@ export function fromDomainError(error: DomainError): UseCaseError {
     case "invite_expired":
     case "invite_used_up":
       return new Gone(error.code, error.message);
+    case "last_admin":
+      return new Conflict(error.code, error.message);
   }
 }
 

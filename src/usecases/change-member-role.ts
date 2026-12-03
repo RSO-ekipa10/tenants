@@ -1,0 +1,49 @@
+import { memberRoleChangedEvent } from "../domain/events.js";
+import { assertAdminRemains } from "../domain/membership.js";
+import type { Membership } from "../domain/membership.js";
+import type { Role } from "../domain/role.js";
+import { guardDomain } from "./errors.js";
+import type { Caller, UseCaseDeps } from "./ports.js";
+import { eventContext, memberNotFound, outboxMessage } from "./support.js";
+
+export interface ChangeMemberRoleInput {
+  tenantId: string;
+  userId: string;
+  role: Role;
+  caller: Caller;
+}
+
+/**
+ * Sets a member's role and writes MemberRoleChanged, in one transaction.
+ *
+ * The tenant row is locked before anything is read, which makes it a mutex for the role changes of that tenant.
+ * Everything after the lock sees the current rows: whether the role is unchanged, how many admins there are, and the
+ * oldRole of the event. Two changes that come together therefore apply one on top of the other, so a demotion sent
+ * twice is a no-op the second time, and two admins who demote each other at once cannot both succeed.
+ */
+export class ChangeMemberRole {
+  constructor(private readonly deps: UseCaseDeps) {}
+
+  execute(input: ChangeMemberRoleInput): Promise<Membership> {
+    const { tenantId, userId, role, caller } = input;
+
+    return this.deps.store.transaction(async ({ tenants, memberships, outbox }) => {
+      // An unknown tenant looks like an unknown member: the path names a member.
+      if ((await tenants.findById(tenantId, { lock: true })) === null) throw memberNotFound();
+      const member = await memberships.find(tenantId, userId);
+      if (member === null) throw memberNotFound();
+      if (member.role === role) return member;
+
+      const admins = await memberships.countAdmins(tenantId);
+      guardDomain(() => assertAdminRemains(member.role, role, admins));
+
+      // Only now, holding the lock: a time read before the wait could be older than the change that went first.
+      const now = this.deps.clock.now();
+      const change = { tenantId, userId, oldRole: member.role, newRole: role, changedBy: caller.userId, changedAt: now };
+      const event = memberRoleChangedEvent(change, eventContext(this.deps, caller, now));
+      const updated = await memberships.updateRole(tenantId, userId, role, now);
+      await outbox.add(outboxMessage("MemberRoleChanged", event, userId, now));
+      return updated;
+    });
+  }
+}

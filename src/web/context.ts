@@ -1,8 +1,10 @@
 import type { FastifyRequest } from "fastify";
 import type { AcceptInvite } from "../usecases/accept-invite.js";
+import type { ChangeMemberRole } from "../usecases/change-member-role.js";
 import type { CreateInvite } from "../usecases/create-invite.js";
 import type { CreateTenant } from "../usecases/create-tenant.js";
 import type { GetMe } from "../usecases/get-me.js";
+import type { ListMembers } from "../usecases/list-members.js";
 import type { ListTenants } from "../usecases/list-tenants.js";
 import type { Caller } from "../usecases/ports.js";
 import { requireAuth } from "./auth.js";
@@ -13,6 +15,8 @@ export interface UseCases {
   getMe: GetMe;
   createInvite: CreateInvite;
   acceptInvite: AcceptInvite;
+  listMembers: ListMembers;
+  changeMemberRole: ChangeMemberRole;
 }
 
 /** The caller and the request, as the use cases write them into their events. */

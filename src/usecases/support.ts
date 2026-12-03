@@ -1,10 +1,12 @@
 import { natsSubject } from "../domain/events.js";
 import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
-import { Conflict, ValidationFailed } from "./errors.js";
+import { Conflict, NotFound, ValidationFailed } from "./errors.js";
 import type { Caller, IdGenerator, Keyset, OutboxMessage } from "./ports.js";
 
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
+/** The longest subject of the identity provider that a path may name. */
+export const USER_ID_MAX_LENGTH = 255;
 
 export const eventContext = (deps: { ids: IdGenerator }, caller: Caller, now: Date): EventContext => ({
   eventId: deps.ids.newId(),
@@ -18,6 +20,8 @@ export function outboxMessage(name: EventName, event: CloudEvent<unknown>, aggre
 }
 
 export const alreadyMember = (): Conflict => new Conflict("already_member", "The user already is a member of this tenant");
+export const tenantNotFound = (): NotFound => new NotFound("tenant_not_found", "Tenant not found");
+export const memberNotFound = (): NotFound => new NotFound("member_not_found", "Member not found");
 
 // A cursor is base64url of {"a": ISO time, "k": key}. Clients treat it as opaque but can still forge one, so every
 // part is checked: a bad cursor is a 400.

@@ -6,7 +6,7 @@ import type { Tenant } from "./tenant.js";
 export const EVENT_SOURCE = "/chance/tenants";
 export const SUBJECT_PREFIX = "chance.tenants";
 
-export type EventName = "TenantCreated" | "MemberJoined";
+export type EventName = "TenantCreated" | "MemberJoined" | "MemberRoleChanged";
 
 export interface CloudEvent<TData> {
   specversion: "1.0";
@@ -44,6 +44,16 @@ export interface MemberJoinedData {
   joinedAt: string;
 }
 
+export interface MemberRoleChangedData {
+  tenantId: string;
+  userId: string;
+  oldRole: Role;
+  newRole: Role;
+  /** Subject of the tenant admin who made the change. */
+  changedBy: string;
+  changedAt: string;
+}
+
 export const eventType = (name: EventName): string => `si.chance.tenants.${name}.v1`;
 
 /** chance.tenants.<Event>.<tenantId>, so a consumer can subscribe per tenant. */
@@ -77,4 +87,20 @@ export function memberJoinedEvent(
 ): CloudEvent<MemberJoinedData> {
   const data = { tenantId: membership.tenantId, userId: membership.userId, role: membership.role, joinedAt: membership.joinedAt.toISOString() };
   return cloudEvent("MemberJoined", `member/${membership.userId}`, membership.tenantId, ctx, data);
+}
+
+export interface RoleChange {
+  tenantId: string;
+  userId: string;
+  oldRole: Role;
+  newRole: Role;
+  changedBy: string;
+  changedAt: Date;
+}
+
+/** Both roles, so a consumer can follow a member's roles from the events alone. */
+export function memberRoleChangedEvent(change: RoleChange, ctx: EventContext): CloudEvent<MemberRoleChangedData> {
+  const { tenantId, userId, oldRole, newRole, changedBy, changedAt } = change;
+  const data = { tenantId, userId, oldRole, newRole, changedBy, changedAt: changedAt.toISOString() };
+  return cloudEvent("MemberRoleChanged", `member/${userId}`, tenantId, ctx, data);
 }

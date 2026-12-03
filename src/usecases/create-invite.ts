@@ -1,8 +1,9 @@
 import { newInvite } from "../domain/invite.js";
 import type { Role } from "../domain/role.js";
 import type { IssuedInvite } from "./create-tenant.js";
-import { guardDomain, NotFound } from "./errors.js";
+import { guardDomain } from "./errors.js";
 import type { Caller, UseCaseDeps } from "./ports.js";
+import { tenantNotFound } from "./support.js";
 
 export interface CreateInviteInput {
   tenantId: string;
@@ -17,9 +18,7 @@ export class CreateInvite {
 
   async execute(input: CreateInviteInput): Promise<IssuedInvite> {
     const { store, clock, ids } = this.deps;
-    if ((await store.repositories.tenants.findById(input.tenantId)) === null) {
-      throw new NotFound("tenant_not_found", "Tenant not found");
-    }
+    if ((await store.repositories.tenants.findById(input.tenantId)) === null) throw tenantNotFound();
     const code = ids.newInviteCode();
     const { tenantId, role, maxUses, expiresInHours } = input;
     const invite = guardDomain(() =>

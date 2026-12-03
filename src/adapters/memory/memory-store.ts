@@ -3,7 +3,7 @@ import type { Membership } from "../../domain/membership.js";
 import type { Tenant } from "../../domain/tenant.js";
 import { Conflict, NotFound } from "../../usecases/errors.js";
 import type { Keyset, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
-import { alreadyMember } from "../../usecases/support.js";
+import { alreadyMember, memberNotFound } from "../../usecases/support.js";
 
 export interface StoreState {
   tenants: Tenant[];
@@ -26,7 +26,12 @@ function pageOf<T>(rows: readonly T[], positionOf: (row: T) => Keyset, after: Ke
 
 const done = <T>(value: T): Promise<T> => Promise.resolve(value);
 
-/** Repositories over whatever state the getter returns: the committed one, or a transaction's draft. */
+const membersOf = (state: StoreState, tenantId: string): Membership[] => state.memberships.filter((m) => m.tenantId === tenantId);
+
+/**
+ * Repositories over whatever state the getter returns: the committed one, or a transaction's draft. Transactions run
+ * one at a time here, so the lock options have nothing to do.
+ */
 function repositoriesOver(state: () => StoreState): Repositories {
   return {
     tenants: {
@@ -53,12 +58,24 @@ function repositoriesOver(state: () => StoreState): Repositories {
           });
         return done(pageOf(rows, (row) => ({ at: row.membership.joinedAt, key: row.tenant.id }), after, limit));
       },
+      list: (tenantId, limit, after) =>
+        done(pageOf(membersOf(state(), tenantId), (member) => ({ at: member.joinedAt, key: member.userId }), after, limit)),
+      countAdmins: (tenantId) => done(membersOf(state(), tenantId).filter((member) => member.role === "tenant-admin").length),
       insert(membership) {
         // The primary key (tenant, user) of the table.
         const taken = state().memberships.some((m) => m.tenantId === membership.tenantId && m.userId === membership.userId);
         if (taken) return Promise.reject(alreadyMember());
         state().memberships.push(membership);
         return done(undefined);
+      },
+      updateRole(tenantId, userId, role, now) {
+        const rows = state().memberships;
+        const index = rows.findIndex((m) => m.tenantId === tenantId && m.userId === userId);
+        const current = rows[index];
+        if (!current) return Promise.reject(memberNotFound());
+        const updated = { ...current, role, updatedAt: now };
+        rows[index] = updated;
+        return done(updated);
       },
     },
     invites: {
@@ -69,7 +86,6 @@ function repositoriesOver(state: () => StoreState): Repositories {
         state().invites.push(invite);
         return done(undefined);
       },
-      // Transactions run one at a time here, so a lock is nothing to do.
       findByHash: (codeHash) => done(state().invites.find((invite) => invite.codeHash === codeHash) ?? null),
       incrementUses(codeHash) {
         const rows = state().invites;

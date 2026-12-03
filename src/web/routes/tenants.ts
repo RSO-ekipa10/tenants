@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import type { Membership } from "../../domain/membership.js";
 import type { Role } from "../../domain/role.js";
 import type { Tenant } from "../../domain/tenant.js";
 import type { IssuedInvite } from "../../usecases/create-tenant.js";
@@ -14,6 +15,17 @@ const INVITE_DEFAULTS = { role: "trader" as Role, maxUses: 1, expiresInHours: 16
 const tenantBody = ({ id, name, slug, status, createdBy, createdAt }: Tenant) => ({ id, name, slug, status, createdBy, createdAt: createdAt.toISOString() });
 
 const inviteBody = ({ code, role, maxUses, expiresAt }: IssuedInvite) => ({ code, role, maxUses, expiresAt: expiresAt.toISOString() });
+
+// A page of members carries ids and roles only; the whole row comes back from a role change.
+const memberBody = ({ userId, role, joinedAt }: Membership) => ({ userId, role, joinedAt: joinedAt.toISOString() });
+
+const membershipBody = ({ tenantId, userId, role, joinedAt, updatedAt }: Membership) => ({
+  tenantId,
+  userId,
+  role,
+  joinedAt: joinedAt.toISOString(),
+  updatedAt: updatedAt.toISOString(),
+});
 
 // All fields of the invite body have defaults: an empty POST validates as {}.
 const emptyBodyAsObject: RequestHook = (request) => {
@@ -67,6 +79,29 @@ export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, a
         caller: callerOf(request),
       });
       return reply.code(201).send(inviteBody(invite));
+    },
+  );
+
+  app.get<{ Params: { id: string }; Querystring: PageQuery }>(
+    "/v1/tenants/:id/members",
+    { schema: schemas.listMembers, onRequest: authenticate, preValidation: tenantAdminHook },
+    async (request) => {
+      const page = await useCases.listMembers.execute({ ...request.query, tenantId: requireTenantAdmin(request) });
+      return { items: page.items.map(memberBody), nextCursor: page.nextCursor };
+    },
+  );
+
+  app.put<{ Params: { id: string; userId: string }; Body: { role: Role } }>(
+    "/v1/tenants/:id/members/:userId/role",
+    { schema: schemas.changeMemberRole, onRequest: authenticate, preValidation: tenantAdminHook },
+    async (request) => {
+      const membership = await useCases.changeMemberRole.execute({
+        tenantId: requireTenantAdmin(request),
+        userId: request.params.userId,
+        role: request.body.role,
+        caller: callerOf(request),
+      });
+      return membershipBody(membership);
     },
   );
 }

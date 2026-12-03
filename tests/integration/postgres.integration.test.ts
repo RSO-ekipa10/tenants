@@ -10,8 +10,11 @@ import { runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { newTenant } from "../../src/domain/tenant.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
+import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
+import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import { GetMe } from "../../src/usecases/get-me.js";
+import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import type { UseCaseDeps } from "../../src/usecases/ports.js";
 import { RecordingLogger, SequentialIds, TestClock, caller } from "../support/harness.js";
@@ -48,6 +51,20 @@ const count = async (sql: string) => (await pool.query(sql)).rowCount;
 
 /** Use-case dependencies over the real store, with a fresh clock and ids per test. */
 const depsOver = (target: PostgresStore): UseCaseDeps => ({ store: target, clock: new TestClock(), ids: new SequentialIds(), logger });
+
+/** Acme with these tenant admins, the first one its founder; each joins a millisecond after the one before. */
+async function acmeWithAdmins(deps: UseCaseDeps, ...admins: string[]) {
+  const { tenant, adminInvite } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+  const accept = new AcceptInvite(deps);
+  const [founder = "founder", ...others] = admins;
+  await accept.execute({ code: adminInvite.code, caller: caller(founder) });
+  const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 10, expiresInHours: 1, caller: caller(founder) });
+  for (const admin of others) {
+    (deps.clock as TestClock).tick();
+    await accept.execute({ code: invite.code, caller: caller(admin) });
+  }
+  return { tenant, change: new ChangeMemberRole(deps) };
+}
 
 describe("migrations", () => {
   it("record what they applied and apply nothing a second time", async () => {
@@ -196,6 +213,65 @@ describe("use cases over PostgreSQL", () => {
     await expect(store.repositories.memberships.listByUser("founder", 10, null)).resolves.toEqual([
       { membership: expect.objectContaining({ tenantId: tenant.id, role: "tenant-admin" }), tenant },
     ]);
+  });
+
+  it("let only one of two admins who demote each other at the same moment succeed", async () => {
+    const { tenant, change } = await acmeWithAdmins(depsOver(store), "admin-a", "admin-b");
+
+    const settled = await Promise.allSettled([
+      change.execute({ tenantId: tenant.id, userId: "admin-a", role: "trader", caller: caller("admin-b") }),
+      change.execute({ tenantId: tenant.id, userId: "admin-b", role: "trader", caller: caller("admin-a") }),
+    ]);
+
+    expect(settled.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(settled.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "last_admin" } });
+    expect(await count("SELECT 1 FROM shared.memberships WHERE role = 'tenant-admin'")).toBe(1);
+  });
+
+  it("apply the same demotion sent twice at once one time, with one event", async () => {
+    const { tenant, change } = await acmeWithAdmins(depsOver(store), "admin-a", "admin-b", "admin-c");
+    await pool.query("TRUNCATE shared.outbox");
+
+    const answers = await Promise.all(
+      ["admin-a", "admin-b"].map((by, request) => change.execute({ tenantId: tenant.id, userId: "admin-c", role: "trader", caller: caller(by, request) })),
+    );
+
+    expect(answers.map((membership) => membership.role)).toEqual(["trader", "trader"]);
+    const { rows } = await pool.query<{ type: string; payload: { data: { oldRole: string; newRole: string } } }>("SELECT type, payload FROM shared.outbox");
+    expect(rows).toEqual([
+      { type: "si.chance.tenants.MemberRoleChanged.v1", payload: expect.objectContaining({ data: expect.objectContaining({ oldRole: "tenant-admin", newRole: "trader" }) }) },
+    ]);
+  });
+
+  it("answer 404 for an unknown member or tenant and leave the tenant row unlocked", async () => {
+    const { tenant, change } = await acmeWithAdmins(depsOver(store), "founder");
+
+    await expect(change.execute({ tenantId: tenant.id, userId: "nobody", role: "trader", caller: caller() })).rejects.toMatchObject({ code: "member_not_found" });
+    await expect(change.execute({ tenantId: T2, userId: "founder", role: "trader", caller: caller() })).rejects.toMatchObject({ code: "member_not_found" });
+    await expect(store.transaction((r) => r.memberships.updateRole(tenant.id, "nobody", "trader", NOW))).rejects.toMatchObject({ code: "member_not_found" });
+
+    // NOWAIT fails at once on a lock that a failed change left behind.
+    await expect(pool.query("SELECT id FROM shared.tenants WHERE id = $1 FOR UPDATE NOWAIT", [tenant.id])).resolves.toMatchObject({ rowCount: 1 });
+  });
+
+  it("list a tenant's members in join order and count its admins", async () => {
+    const deps = depsOver(store);
+    const { tenant, change } = await acmeWithAdmins(deps, "founder", "zed", "amy", "kim");
+    await change.execute({ tenantId: tenant.id, userId: "amy", role: "trader", caller: caller("founder") });
+
+    const list = new ListMembers(store);
+    const first = await list.execute({ tenantId: tenant.id, limit: 3 });
+    const rest = await list.execute({ tenantId: tenant.id, limit: 3, cursor: first.nextCursor ?? undefined });
+
+    expect([...first.items, ...rest.items].map((member) => `${member.userId}:${member.role}`)).toEqual([
+      "founder:tenant-admin",
+      "zed:tenant-admin",
+      "amy:trader",
+      "kim:tenant-admin",
+    ]);
+    expect(rest.nextCursor).toBeNull();
+    await expect(store.repositories.memberships.countAdmins(tenant.id)).resolves.toBe(3);
+    await expect(store.repositories.memberships.countAdmins(T2)).resolves.toBe(0);
   });
 
   it("page through tenants with a keyset cursor", async () => {

@@ -1,3 +1,5 @@
+import { USER_ID_MAX_LENGTH } from "../usecases/support.js";
+
 // JSON schemas of the routes: they check the input and shape the output. They follow contracts/openapi.yaml, and the
 // contract tests compare the routes with that file.
 
@@ -6,6 +8,8 @@ const uuid = { type: "string", format: "uuid" } as const;
 const dateTime = { type: "string", format: "date-time" } as const;
 const text = { type: "string" } as const;
 const nullableText = { type: ["string", "null"] } as const;
+// \p{Cc}: control characters, which have no business in a subject and would end up in logs and events.
+const userId = { type: "string", minLength: 1, maxLength: USER_ID_MAX_LENGTH, pattern: "^[^\\p{Cc}]+$" } as const;
 
 const fieldError = {
   type: "object",
@@ -35,6 +39,16 @@ const tenant = {
 const invite = {
   type: "object",
   properties: { code: text, role, maxUses: { type: "integer" }, expiresAt: dateTime },
+} as const;
+
+const member = {
+  type: "object",
+  properties: { userId: text, role, joinedAt: dateTime },
+} as const;
+
+const membership = {
+  type: "object",
+  properties: { tenantId: uuid, userId: text, role, joinedAt: dateTime, updatedAt: dateTime },
 } as const;
 
 const pageQuery = {
@@ -94,6 +108,16 @@ export const schemas = {
       },
     },
     response: { 201: invite, ...errorResponses },
+  },
+  listMembers: {
+    params: tenantIdParams,
+    querystring: pageQuery,
+    response: { 200: pageOf(member), ...errorResponses },
+  },
+  changeMemberRole: {
+    params: { type: "object", required: ["id", "userId"], properties: { id: uuid, userId } },
+    body: { type: "object", additionalProperties: false, required: ["role"], properties: { role } },
+    response: { 200: membership, ...errorResponses },
   },
   acceptInvite: {
     params: { type: "object", required: ["code"], properties: { code: { type: "string", minLength: 16, maxLength: 128 } } },

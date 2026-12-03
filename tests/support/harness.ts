@@ -2,9 +2,11 @@ import { Writable } from "node:stream";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { createLogger } from "../../src/logger.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
+import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
 import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import { GetMe } from "../../src/usecases/get-me.js";
+import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import type { Caller, Clock, IdGenerator, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
 import { buildApp } from "../../src/web/app.js";
@@ -108,6 +110,8 @@ export function createCore() {
     getMe: new GetMe(store),
     createInvite: new CreateInvite(deps),
     acceptInvite: new AcceptInvite(deps),
+    listMembers: new ListMembers(store),
+    changeMemberRole: new ChangeMemberRole(deps),
   };
   return { store, clock, ids, logger, deps, useCases };
 }
