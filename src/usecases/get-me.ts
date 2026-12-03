@@ -1,0 +1,54 @@
+import type { Membership } from "../domain/membership.js";
+import type { Role } from "../domain/role.js";
+import type { Store } from "./ports.js";
+
+export interface GetMeInput {
+  userId: string;
+  /** The tenant claim of the presented token. */
+  tokenTenantId: string | null;
+  /** The token's effective roles; its tenant role comes from its organization's group (token contract v2). */
+  tokenRoles: readonly string[];
+}
+
+export interface Me {
+  userId: string;
+  tenantId: string | null;
+  role: Role | null;
+  tokenTenantId: string | null;
+  /** The token's tenant or role is not what the database says: the UI renews the token. */
+  tokenNeedsRefresh: boolean;
+}
+
+/** The membership role a token carries: tenant-admin before trader; platform-admin is none. */
+export function tokenMembershipRole(tokenRoles: readonly string[]): Role | null {
+  if (tokenRoles.includes("tenant-admin")) return "tenant-admin";
+  return tokenRoles.includes("trader") ? "trader" : null;
+}
+
+/**
+ * The caller as the token's organization sees them. Without an organization in the token, the user's only membership
+ * is shown if there is exactly one, so a client that has just joined learns that its token is behind.
+ */
+export class GetMe {
+  constructor(private readonly store: Store) {}
+
+  async execute(input: GetMeInput): Promise<Me> {
+    const membership = await this.membershipFor(input);
+    const tenantId = membership?.tenantId ?? null;
+    const role = membership?.role ?? null;
+    return {
+      userId: input.userId,
+      tenantId,
+      role,
+      tokenTenantId: input.tokenTenantId,
+      tokenNeedsRefresh: tenantId !== input.tokenTenantId || role !== tokenMembershipRole(input.tokenRoles),
+    };
+  }
+
+  private async membershipFor({ userId, tokenTenantId }: GetMeInput): Promise<Membership | null> {
+    const { memberships } = this.store.repositories;
+    if (tokenTenantId !== null) return memberships.find(tokenTenantId, userId);
+    const own = await memberships.listByUser(userId, 2, null);
+    return own.length === 1 ? (own[0]?.membership ?? null) : null;
+  }
+}

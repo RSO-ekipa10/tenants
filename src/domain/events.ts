@@ -1,0 +1,80 @@
+import type { Membership } from "./membership.js";
+import type { Role } from "./role.js";
+import type { Tenant } from "./tenant.js";
+
+// Integration events: CloudEvents 1.0 in structured JSON, type "si.chance.tenants.<Event>.v1".
+export const EVENT_SOURCE = "/chance/tenants";
+export const SUBJECT_PREFIX = "chance.tenants";
+
+export type EventName = "TenantCreated" | "MemberJoined";
+
+export interface CloudEvent<TData> {
+  specversion: "1.0";
+  id: string;
+  source: typeof EVENT_SOURCE;
+  type: string;
+  subject: string;
+  time: string;
+  datacontenttype: "application/json";
+  tenantid: string;
+  correlationid: string;
+  causationid: string;
+  data: TData;
+}
+
+/** What the use case writing the event knows about it. */
+export interface EventContext {
+  eventId: string;
+  now: Date;
+  correlationId: string;
+  causationId: string;
+}
+
+export interface TenantCreatedData {
+  tenantId: string;
+  name: string;
+  slug: string;
+  createdAt: string;
+}
+
+export interface MemberJoinedData {
+  tenantId: string;
+  userId: string;
+  role: Role;
+  joinedAt: string;
+}
+
+export const eventType = (name: EventName): string => `si.chance.tenants.${name}.v1`;
+
+/** chance.tenants.<Event>.<tenantId>, so a consumer can subscribe per tenant. */
+export const natsSubject = (name: EventName, tenantId: string): string => `${SUBJECT_PREFIX}.${name}.${tenantId}`;
+
+function cloudEvent<TData>(name: EventName, subject: string, tenantId: string, ctx: EventContext, data: TData): CloudEvent<TData> {
+  return {
+    specversion: "1.0",
+    id: ctx.eventId,
+    source: EVENT_SOURCE,
+    type: eventType(name),
+    subject,
+    time: ctx.now.toISOString(),
+    datacontenttype: "application/json",
+    tenantid: tenantId,
+    correlationid: ctx.correlationId,
+    causationid: ctx.causationId,
+    data,
+  };
+}
+
+export function tenantCreatedEvent(tenant: Pick<Tenant, "id" | "name" | "slug" | "createdAt">, ctx: EventContext): CloudEvent<TenantCreatedData> {
+  const data = { tenantId: tenant.id, name: tenant.name, slug: tenant.slug, createdAt: tenant.createdAt.toISOString() };
+  return cloudEvent("TenantCreated", `tenant/${tenant.id}`, tenant.id, ctx, data);
+}
+
+/** Ids and the role only: names and e-mails stay in the identity provider. */
+export function memberJoinedEvent(
+  membership: Pick<Membership, "tenantId" | "userId" | "role" | "joinedAt">,
+  ctx: EventContext,
+): CloudEvent<MemberJoinedData> {
+  const data = { tenantId: membership.tenantId, userId: membership.userId, role: membership.role, joinedAt: membership.joinedAt.toISOString() };
+  return cloudEvent("MemberJoined", `member/${membership.userId}`, membership.tenantId, ctx, data);
+}

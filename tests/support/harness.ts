@@ -1,12 +1,114 @@
 import { Writable } from "node:stream";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { createLogger } from "../../src/logger.js";
+import { AcceptInvite } from "../../src/usecases/accept-invite.js";
+import { CreateInvite } from "../../src/usecases/create-invite.js";
+import { CreateTenant } from "../../src/usecases/create-tenant.js";
+import { GetMe } from "../../src/usecases/get-me.js";
+import { ListTenants } from "../../src/usecases/list-tenants.js";
+import type { Caller, Clock, IdGenerator, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
 import { buildApp } from "../../src/web/app.js";
 
-/** The in-memory parts the application runs on. */
+const HOUR_MS = 3_600_000;
+
+/** A clock that moves only when the test says so. */
+export class TestClock implements Clock {
+  constructor(private current = new Date("2026-11-01T10:00:00.000Z")) {}
+
+  now(): Date {
+    return new Date(this.current);
+  }
+
+  advanceMs(ms: number): void {
+    this.current = new Date(this.current.getTime() + ms);
+  }
+
+  advanceHours(hours: number): void {
+    this.advanceMs(hours * HOUR_MS);
+  }
+
+  /** One millisecond on, so rows written one after the other sort in a known order. */
+  tick(): void {
+    this.advanceMs(1);
+  }
+}
+
+/** Valid UUIDs that count up (...0001, ...0002), and invite codes that do the same. */
+export class SequentialIds implements IdGenerator {
+  private ids = 0;
+  private codes = 0;
+
+  newId(): string {
+    return `00000000-0000-7000-8000-${String(++this.ids).padStart(12, "0")}`;
+  }
+
+  newInviteCode(): string {
+    return `invite-code-${String(++this.codes).padStart(8, "0")}`;
+  }
+}
+
+export class RecordingLogger implements Logger {
+  readonly lines: { level: "info" | "warn" | "error"; fields: object; message: string | undefined }[] = [];
+
+  info(fields: object, message?: string): void {
+    this.lines.push({ level: "info", fields, message });
+  }
+
+  warn(fields: object, message?: string): void {
+    this.lines.push({ level: "warn", fields, message });
+  }
+
+  error(fields: object, message?: string): void {
+    this.lines.push({ level: "error", fields, message });
+  }
+}
+
+/** The work of every transaction runs, then the commit fails: the store's own rollback is what gets tested. */
+export function storeFailingAtCommit(store: MemoryStore, message = "database is down"): Store {
+  return {
+    repositories: store.repositories,
+    transaction: (work) =>
+      store.transaction(async (repositories) => {
+        await work(repositories);
+        throw new Error(message);
+      }),
+    ping: () => store.ping(),
+  };
+}
+
+/** Transactions start only once `turn` resolves, like a request queued behind another one's row lock. */
+export function storeWaitingBeforeTransactions(store: MemoryStore, turn: Promise<void>): Store {
+  return {
+    repositories: store.repositories,
+    transaction: async (work) => {
+      await turn;
+      return store.transaction(work);
+    },
+    ping: () => store.ping(),
+  };
+}
+
+export const caller = (userId = "admin-1", request = 1): Caller => ({
+  userId,
+  correlationId: `corr-${request}`,
+  causationId: `req-${request}`,
+});
+
+/** The use cases over in-memory adapters, with the clock, ids and logger the tests can look into. */
 export function createCore() {
   const store = new MemoryStore();
-  return { store };
+  const clock = new TestClock();
+  const ids = new SequentialIds();
+  const logger = new RecordingLogger();
+  const deps: UseCaseDeps = { store, clock, ids, logger };
+  const useCases = {
+    createTenant: new CreateTenant(deps, 168),
+    listTenants: new ListTenants(store),
+    getMe: new GetMe(store),
+    createInvite: new CreateInvite(deps),
+    acceptInvite: new AcceptInvite(deps),
+  };
+  return { store, clock, ids, logger, deps, useCases };
 }
 
 /** The application on the in-memory parts, ready for app.inject; its log lines are kept in logLines. */
