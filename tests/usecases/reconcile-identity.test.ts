@@ -1,3 +1,4 @@
+import { readFile, readdir } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
 import { caller, createCore } from "../support/harness.js";
@@ -19,6 +20,14 @@ describe("ReconcileIdentity", () => {
     await useCases.changeMemberRole.execute({ tenantId: tenant.id, userId: "user-1", role: "tenant-admin", caller: caller("founder") });
 
     expect(identity.calls).toEqual([]);
+  });
+
+  it("is the only use case that names the provider, so no request can come to depend on it", async () => {
+    const folder = new URL("../../src/usecases/", import.meta.url);
+    const requestUseCases = (await readdir(folder)).filter((file) => file.endsWith(".ts") && !["reconcile-identity.ts", "ports.ts", "errors.ts"].includes(file));
+
+    expect(requestUseCases).toContain("accept-invite.ts");
+    for (const file of requestUseCases) expect(await readFile(new URL(file, folder), "utf8"), file).not.toMatch(/\bIdentityProvider\b|\bidentity\s*:/);
   });
 
   it("gives a tenant its organization with both role groups", async () => {

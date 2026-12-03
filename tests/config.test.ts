@@ -8,6 +8,10 @@ const production = {
   AUTH_JWKS_URL: "https://chance.example/realms/chance/protocol/openid-connect/certs",
   AUTH_ISSUER: "https://chance.example/realms/chance",
   AUTH_AUDIENCE: "chance",
+  KEYCLOAK_URL: "http://identity:8080",
+  KEYCLOAK_REALM: "chance",
+  KEYCLOAK_CLIENT_ID: "tenants",
+  KEYCLOAK_CLIENT_SECRET: "kc-secret-value",
 };
 
 const problemsOf = (env: NodeJS.ProcessEnv): string[] => {
@@ -33,7 +37,8 @@ describe("loadConfig", () => {
       natsUrl: production.NATS_URL,
       adminInviteTtlHours: 168,
       outboxPollMs: 300,
-      identitySyncPollMs: 1000,
+      identitySyncPollMs: 500,
+      keycloak: { url: "http://identity:8080", realm: "chance", clientId: "tenants", clientSecret: "kc-secret-value" },
       auth: {
         jwksUrl: production.AUTH_JWKS_URL,
         issuer: production.AUTH_ISSUER,
@@ -88,11 +93,23 @@ describe("loadConfig", () => {
       expect.stringContaining("AUTH_JWKS_URL is required"),
       expect.stringContaining("AUTH_ISSUER is required"),
       expect.stringContaining("AUTH_AUDIENCE is required"),
+      expect.stringContaining("KEYCLOAK_URL is required"),
     ]);
   });
 
+  it("needs the realm, the client and its secret once KEYCLOAK_URL is set, also locally, and never prints the secret", () => {
+    const { KEYCLOAK_REALM: _realm, KEYCLOAK_CLIENT_ID: _client, KEYCLOAK_CLIENT_SECRET: _secret, ...urlOnly } = production;
+    const expected = ["KEYCLOAK_REALM", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET"].map((name) => `${name} is required when KEYCLOAK_URL is set`);
+    expect(problemsOf(urlOnly)).toEqual(expected);
+    expect(problemsOf({ APP_ENV: "local", KEYCLOAK_URL: "http://localhost:8081" })).toEqual(expected);
+
+    const problems = problemsOf({ ...production, KEYCLOAK_URL: "keycloak:8080" });
+    expect(problems).toEqual([expect.stringContaining("KEYCLOAK_URL must be a URL starting with http:// or https://")]);
+    expect(problems.join("\n")).not.toContain("kc-secret-value");
+  });
+
   it("runs in memory with APP_ENV=local alone, and verifies tokens there too, against a Keycloak on port 8081", () => {
-    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({ isLocal: true, databaseUrl: null, natsUrl: null });
+    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({ isLocal: true, databaseUrl: null, natsUrl: null, keycloak: null });
     expect(loadConfig({ APP_ENV: "local" }).auth).toMatchObject({
       jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
       issuer: "http://localhost:8081/realms/chance",
@@ -123,7 +140,7 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...production, OUTBOX_POLL_MS: ms })).toEqual([expect.stringContaining("OUTBOX_POLL_MS")]);
   });
 
-  it.each(["99", "60001", "now"])("refuses IDENTITY_SYNC_POLL_MS=%s", (ms) => {
+  it.each(["49", "60001", "now"])("refuses IDENTITY_SYNC_POLL_MS=%s", (ms) => {
     expect(problemsOf({ ...production, IDENTITY_SYNC_POLL_MS: ms })).toEqual([expect.stringContaining("IDENTITY_SYNC_POLL_MS")]);
   });
 

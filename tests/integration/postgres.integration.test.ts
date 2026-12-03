@@ -159,7 +159,7 @@ describe("transactions", () => {
     expect(await count("SELECT 1 FROM shared.tenants")).toBe(0);
   });
 
-  it("commit the tenant, its invite and its outbox row together", async () => {
+  it("commit the tenant, its invite, its outbox row and its identity-sync item together", async () => {
     const { tenant } = await new CreateTenant(depsOver(store), 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
 
     await expect(store.repositories.tenants.findById(tenant.id)).resolves.toEqual(tenant);
@@ -167,6 +167,7 @@ describe("transactions", () => {
     expect(await count(`SELECT 1 FROM shared.invite_codes WHERE tenant_id = '${tenant.id}'`)).toBe(1);
     const outbox = await pool.query<{ subject: string; payload: { data: { slug: string } } }>("SELECT subject, payload FROM shared.outbox");
     expect(outbox.rows).toEqual([{ subject: `chance.tenants.TenantCreated.${tenant.id}`, payload: expect.objectContaining({ data: expect.objectContaining({ slug: "acme" }) }) }]);
+    expect((await pool.query("SELECT key, attempts, lease_until FROM shared.identity_sync")).rows).toEqual([{ key: `tenant/${tenant.id}`, attempts: 0, lease_until: null }]);
   });
 
   it("answer the store's ping", async () => {

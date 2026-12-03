@@ -1,6 +1,7 @@
 import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
 import { IdentitySyncWorker } from "./adapters/identity-sync/worker.js";
+import { KeycloakIdentityProvider } from "./adapters/keycloak/keycloak-identity-provider.js";
 import { FakeIdentityProvider } from "./adapters/memory/fake-identity-provider.js";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
@@ -79,8 +80,14 @@ async function main(): Promise<void> {
     publisher = new MemoryEventPublisher(logger);
   }
 
-  // Until the Keycloak adapter is configured the provider lives in memory: the queue and the worker still run.
-  const identity: IdentityProvider = new FakeIdentityProvider();
+  let identity: IdentityProvider;
+  if (config.keycloak) {
+    const { url, realm, clientId, clientSecret } = config.keycloak;
+    identity = new KeycloakIdentityProvider({ url, realm, clientId, clientSecret });
+  } else {
+    logger.warn({}, "KEYCLOAK_URL is not set: the identity provider is a fake in memory (APP_ENV=local)");
+    identity = new FakeIdentityProvider();
+  }
 
   const app = buildApp({
     logger,
