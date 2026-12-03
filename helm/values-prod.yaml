@@ -4,6 +4,10 @@ replicaCount: 1
 env:
   APP_ENV: production
   LOG_LEVEL: info
+  # Left empty on purpose: the deploy fills in https://<public host>/realms/chance from the organization variable
+  # PUBLIC_HOST (host-values in ci-cd.yml), the identity provider's address as the browser sees it. Without it the
+  # service stops at start with "AUTH_ISSUER is required" rather than answering every token with 401.
+  AUTH_ISSUER: ""
 
 resources:
   requests:

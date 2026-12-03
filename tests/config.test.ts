@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError, loadConfig } from "../src/config.js";
 
-// Every setting production requires; none yet.
-const production = {};
+// Every setting production requires.
+const production = {
+  AUTH_JWKS_URL: "https://chance.example/realms/chance/protocol/openid-connect/certs",
+  AUTH_ISSUER: "https://chance.example/realms/chance",
+  AUTH_AUDIENCE: "chance",
+};
 
 const problemsOf = (env: NodeJS.ProcessEnv): string[] => {
   try {
@@ -22,6 +26,14 @@ describe("loadConfig", () => {
       isLocal: false,
       port: 8080,
       logLevel: "info",
+      adminInviteTtlHours: 168,
+      auth: {
+        jwksUrl: production.AUTH_JWKS_URL,
+        issuer: production.AUTH_ISSUER,
+        audience: production.AUTH_AUDIENCE,
+        rolesClaim: "realm_access.roles",
+        tenantClaim: "organization",
+      },
     });
   });
 
@@ -31,12 +43,17 @@ describe("loadConfig", () => {
       APP_ENV: "dev",
       PORT: "9000",
       LOG_LEVEL: "debug",
+      AUTH_ROLES_CLAIM: "resource_access.chance.roles",
+      AUTH_TENANT_CLAIM: "org",
+      INVITE_ADMIN_TTL_HOURS: "24",
     });
     expect(config).toMatchObject({
       appEnv: "dev",
       isLocal: false,
       port: 9000,
       logLevel: "debug",
+      adminInviteTtlHours: 24,
+      auth: expect.objectContaining({ rolesClaim: "resource_access.chance.roles", tenantClaim: "org" }),
     });
   });
 
@@ -49,5 +66,29 @@ describe("loadConfig", () => {
 
   it("treats an empty value as missing and rejects a bad APP_ENV", () => {
     expect(problemsOf({ ...production, APP_ENV: "Prod Env" })).toEqual([expect.stringContaining("APP_ENV")]);
+  });
+
+  it("names every token setting production lacks", () => {
+    expect(problemsOf({})).toEqual([
+      expect.stringContaining("AUTH_JWKS_URL is required"),
+      expect.stringContaining("AUTH_ISSUER is required"),
+      expect.stringContaining("AUTH_AUDIENCE is required"),
+    ]);
+  });
+
+  it("verifies tokens locally too, against a Keycloak on port 8081", () => {
+    expect(loadConfig({ APP_ENV: "local" }).auth).toMatchObject({
+      jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
+      issuer: "http://localhost:8081/realms/chance",
+      audience: "chance",
+    });
+  });
+
+  it.each(["ftp://keys.example/certs", "not a url"])("refuses the JWKS URL %j", (jwksUrl) => {
+    expect(problemsOf({ ...production, AUTH_JWKS_URL: jwksUrl })).toEqual([expect.stringContaining("AUTH_JWKS_URL must be a URL")]);
+  });
+
+  it.each(["0", "721", "1.5"])("refuses INVITE_ADMIN_TTL_HOURS=%s", (hours) => {
+    expect(problemsOf({ ...production, INVITE_ADMIN_TTL_HOURS: hours })).toEqual([expect.stringContaining("INVITE_ADMIN_TTL_HOURS")]);
   });
 });

@@ -1,7 +1,9 @@
 import { STATUS_CODES } from "node:http";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { UseCaseError } from "../usecases/errors.js";
+import type { FieldError, UseCaseErrorKind } from "../usecases/errors.js";
 
-// RFC 9457 problem details: every error answer of the service has this shape.
+// RFC 9457 problem details (GP-6.14) for every error answer. Use-case errors become HTTP here and nowhere else (GP-6.28).
 export const PROBLEM_CONTENT_TYPE = "application/problem+json";
 
 /** An error that already is an HTTP answer: authentication, authorization, a missing route. */
@@ -24,9 +26,12 @@ export interface Problem {
   detail: string;
   instance: string;
   code: string;
+  errors?: FieldError[];
 }
 
-function problem(request: FastifyRequest, status: number, code: string, detail: string): Problem {
+const STATUS_OF: Record<UseCaseErrorKind, number> = { validation: 400, not_found: 404, conflict: 409, gone: 410 };
+
+function problem(request: FastifyRequest, status: number, code: string, detail: string, errors: readonly FieldError[] = []): Problem {
   return {
     type: `urn:chance:problem:${code.replaceAll("_", "-")}`,
     title: STATUS_CODES[status] ?? "Error",
@@ -35,6 +40,7 @@ function problem(request: FastifyRequest, status: number, code: string, detail: 
     // The path only: a query string may hold anything the caller sent.
     instance: request.url.split("?")[0] ?? request.url,
     code,
+    ...(errors.length > 0 ? { errors: [...errors] } : {}),
   };
 }
 
@@ -42,12 +48,29 @@ function send(reply: FastifyReply, body: Problem, headers: Record<string, string
   return reply.code(body.status).headers(headers).type(PROBLEM_CONTENT_TYPE).send(body);
 }
 
+/** The fields a failed schema validation is about, by their path in the input: "role", "items.0.id". */
+function fieldErrors(error: FastifyError): FieldError[] {
+  return (error.validation ?? []).map((issue) => {
+    const { missingProperty, additionalProperty } = issue.params as { missingProperty?: string; additionalProperty?: string };
+    const field = [...issue.instancePath.split("/").filter(Boolean), missingProperty ?? additionalProperty].filter(Boolean).join(".");
+    return { field: field || error.validationContext || "request", message: issue.message ?? "is invalid" };
+  });
+}
+
 export function registerProblemHandlers(app: FastifyInstance): void {
   app.setNotFoundHandler((request, reply) => send(reply, problem(request, 404, "not_found", "No such resource")));
 
-  app.setErrorHandler((error: FastifyError | HttpError, request, reply) => {
+  app.setErrorHandler((error: FastifyError | HttpError | UseCaseError, request, reply) => {
     if (error instanceof HttpError) {
       return send(reply, problem(request, error.status, error.code, error.message), error.headers);
+    }
+    if (error instanceof UseCaseError) {
+      return send(reply, problem(request, STATUS_OF[error.kind], error.code, error.message, error.fields));
+    }
+    if (error.validation) {
+      const errors = fieldErrors(error);
+      const detail = `The request is invalid: ${errors.map(({ field, message }) => `${field} ${message}`).join("; ")}`;
+      return send(reply, problem(request, 400, "validation_failed", detail, errors));
     }
     const status = typeof error.statusCode === "number" ? error.statusCode : 500;
     if (status >= 400 && status < 500) {

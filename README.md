@@ -3,17 +3,49 @@
 The tenant registry of **Chance**, where each organization (a *tenant*) runs its own private prediction markets.
 This service keeps the organizations, invite codes, memberships and roles.
 
+## API
+
+The contract is [`contracts/openapi.yaml`](contracts/openapi.yaml) (OpenAPI 3.1); the tests check every route and
+answer against it. Every endpoint except the health probes needs a bearer JWT of the identity provider (Keycloak).
+
+| Method and path | Who | What |
+|---|---|---|
+| `POST /v1/tenants` | platform admin | Create a tenant; the answer holds its one-time `tenant-admin` invite code |
+| `GET /v1/tenants` | platform admin | List the tenants, oldest first, with a cursor |
+| `GET /v1/me` | any valid token | My membership in the token's organization (a token without one shows the only membership, if there is exactly one); `tokenNeedsRefresh` tells the web UI to renew the token after a change |
+| `POST /v1/tenants/{id}/invites` | tenant admin of `{id}` | Create an invite code (role, uses, lifetime) |
+| `POST /v1/invites/{code}/accept` | any valid token | Join the invite's tenant; accepting again as a member gives the same membership back |
+| `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only |
+
+The tenant always comes from the token, never from the request: a path `{id}` that is not the token's tenant is
+answered `404`, so nobody learns whether another tenant exists. Roles follow token contract v2: `platform-admin` is a
+realm role, and the tenant role is the token's organization group `/tenant-admin` or `/trader`. Errors are RFC 9457
+problem details (`application/problem+json`) with a stable `code`.
+
+Status codes worth knowing:
+
+- `401` with `WWW-Authenticate: Bearer`: no token, a malformed header, or a token that is wrong (signature, issuer,
+  audience, expiry) or names more than one organization.
+
 ## Configuration
 
-Settings come from environment variables; the service refuses to start with a clear message when a required one is
-missing or invalid. In Kubernetes the non-secret ones come from the chart's ConfigMap and the secret ones from the
-Secret `tenants-env`.
+Settings come from environment variables; the service refuses to start with a message naming every one that is
+missing or invalid. In Kubernetes they come from the chart's ConfigMap; none of them is a secret.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
 | `APP_ENV` | `production` | no | `local` allows in-memory replacements |
 | `PORT` | `8080` | no | HTTP port |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug` or `trace` |
+| `AUTH_JWKS_URL` | required | no | JWKS of the identity provider, for the token signatures |
+| `AUTH_ISSUER` | required | no | Expected `iss` of the tokens |
+| `AUTH_AUDIENCE` | required | no | Expected `aud` of the tokens |
+| `AUTH_ROLES_CLAIM` | `realm_access.roles` | no | Claim path of the realm roles; only `platform-admin` counts from there |
+| `AUTH_TENANT_CLAIM` | `organization` | no | Claim of the organization, whose alias is the tenant id; the token holds one, and its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the tenant role |
+| `INVITE_ADMIN_TTL_HOURS` | `168` | no | How long the first admin's invite stays usable (1 to 720) |
+
+With `APP_ENV=local` the three `AUTH_` settings default to a Keycloak on `http://localhost:8081` (realm `chance`,
+audience `chance`); tokens are verified there too.
 
 ## Run locally
 
@@ -33,13 +65,18 @@ npm run typecheck
 npm test                         # unit and web tests; npm test -- --coverage for the coverage report
 ```
 
+The web tests sign real tokens with a key pair made at start and run the whole application with `app.inject`, so the
+token checks are the production ones; only the JWKS download is left out. The contract tests fail when a route is
+registered that `contracts/openapi.yaml` does not list (or the other way round), and the web tests check the answers
+against the schemas of the contract.
+
 ## Layout (Clean Architecture)
 
 | Folder | Holds | May import |
 |---|---|---|
 | `src/domain` | Entities, rules and event builders, no I/O | nothing outside the domain |
 | `src/usecases` | One class per use case, the ports (interfaces) | the domain |
-| `src/adapters` | In-memory versions for tests | use cases and domain |
+| `src/adapters` | The in-memory store, the clock and the id generator | use cases and domain |
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
@@ -52,3 +89,7 @@ Pull requests run lint, type check, tests with coverage and chart checks; a push
 and pushes it to Docker Hub. The steps live in the organization's shared workflow; see
 [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The Helm deploy to the prod namespace, with its smoke
 test and automatic rollback, is switched off for now (`deploy: false`).
+
+`AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>/realms/chance`
+from the organization variable `PUBLIC_HOST` (plan INF-01). A deploy without it stops at start with "AUTH_ISSUER is
+required", so the Pod restarts and the release rolls back, instead of answering every token with 401.

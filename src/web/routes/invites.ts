@@ -1,0 +1,12 @@
+import type { FastifyInstance } from "fastify";
+import type { RequestHook } from "../auth.js";
+import { callerOf } from "../context.js";
+import type { UseCases } from "../context.js";
+import { schemas } from "../schemas.js";
+
+export function registerInviteRoutes(app: FastifyInstance, useCases: UseCases, authenticate: RequestHook): void {
+  // Any valid token: the tenant is the invite's, so a token without a tenant works.
+  app.post<{ Params: { code: string } }>("/v1/invites/:code/accept", { schema: schemas.acceptInvite, onRequest: authenticate }, (request) =>
+    useCases.acceptInvite.execute({ code: request.params.code, caller: callerOf(request) }),
+  );
+}

@@ -8,6 +8,7 @@ import { GetMe } from "../../src/usecases/get-me.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import type { Caller, Clock, IdGenerator, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
 import { buildApp } from "../../src/web/app.js";
+import { AUDIENCE, ISSUER, createTestKeys } from "./tokens.js";
 
 const HOUR_MS = 3_600_000;
 
@@ -111,9 +112,10 @@ export function createCore() {
   return { store, clock, ids, logger, deps, useCases };
 }
 
-/** The application on the in-memory parts, ready for app.inject; its log lines are kept in logLines. */
+/** The whole application over the core above, with real token checks against a local key; its log lines are kept. */
 export async function createHarness() {
   const core = createCore();
+  const keys = await createTestKeys();
   const logLines: string[] = [];
   const sink = new Writable({
     write(chunk: Buffer, _encoding, callback) {
@@ -123,8 +125,14 @@ export async function createHarness() {
   });
   const app = buildApp({
     logger: createLogger("info", sink),
+    useCases: core.useCases,
+    auth: { issuer: ISSUER, audience: AUDIENCE, getKey: keys.getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
     health: { ping: () => core.store.ping() },
   });
   await app.ready();
-  return { ...core, app, logLines };
+
+  /** The Authorization header of a token with these claims. */
+  const bearer = async (options?: Parameters<typeof keys.sign>[0]) => ({ authorization: `Bearer ${await keys.sign(options)}` });
+
+  return { ...core, app, keys, bearer, logLines };
 }

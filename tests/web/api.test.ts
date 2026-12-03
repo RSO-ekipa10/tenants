@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { responseErrors } from "../support/contracts.js";
 import { createHarness } from "../support/harness.js";
+import type { TokenOptions } from "../support/tokens.js";
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
 
@@ -11,6 +13,301 @@ afterAll(async () => {
   await h.app.close();
 });
 
+const PLATFORM: TokenOptions = { sub: "platform-1", roles: ["platform-admin"] };
+
+interface Answer {
+  status: number;
+  headers: Record<string, unknown>;
+  body: Record<string, any> | null;
+}
+
+/** One request with a token of these claims (null: no Authorization header), the answer parsed. */
+async function call(
+  method: "GET" | "POST" | "PUT",
+  url: string,
+  { token = {}, body, headers = {} }: { token?: TokenOptions | null; body?: unknown; headers?: Record<string, string> } = {},
+): Promise<Answer> {
+  const auth = token === null ? {} : await h.bearer(token);
+  const response = await h.app.inject({ method, url, headers: { ...auth, ...headers }, ...(body === undefined ? {} : { payload: body as object }) });
+  return { status: response.statusCode, headers: response.headers, body: response.body ? (JSON.parse(response.body) as Record<string, any>) : null };
+}
+
+/** The real answer has the shape contracts/openapi.yaml gives it. */
+function expectContract(path: string, method: string, answer: Answer): void {
+  expect(responseErrors(path, method, answer.status, answer.body)).toEqual([]);
+}
+
+const fieldsOf = (answer: Answer): string[] => ((answer.body?.["errors"] ?? []) as { field: string }[]).map((error) => error.field).sort();
+
+describe("authentication", () => {
+  it.each([
+    ["no header", {}],
+    ["another scheme", { authorization: "Basic dXNlcjpwYXNz" }],
+    ["no token", { authorization: "Bearer" }],
+    ["a second word", { authorization: "Bearer abc def" }],
+    ["a token that is no JWT", { authorization: "Bearer not.a.jwt" }],
+  ])("answers 401 with a Bearer challenge for %s", async (_case, headers) => {
+    const response = await h.app.inject({ method: "GET", url: "/v1/me", headers });
+    expect(response.statusCode).toBe(401);
+    expect(response.headers["content-type"]).toContain("application/problem+json");
+    expect(response.headers["www-authenticate"]).toMatch(/^Bearer/);
+  });
+
+  it("answers 401 to a wrong issuer, a wrong audience, a foreign key and an expired token", async () => {
+    const tokens = [
+      await h.keys.sign({ issuer: "http://localhost:8081/realms/other" }),
+      await h.keys.sign({ audience: "another-service" }),
+      await h.keys.signWithOtherKey(),
+      await h.keys.sign({ expiresIn: -60 }),
+    ];
+    for (const token of tokens) {
+      const response = await h.app.inject({ method: "GET", url: "/v1/me", headers: { authorization: `Bearer ${token}` } });
+      expect(response.statusCode).toBe(401);
+      expect(response.headers["www-authenticate"]).toBe('Bearer error="invalid_token"');
+    }
+  });
+
+  it("answers 401 to an unsigned token and to one without a subject", async () => {
+    const unsigned = `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from('{"sub":"x"}').toString("base64url")}.`;
+    expect((await h.app.inject({ method: "GET", url: "/v1/me", headers: { authorization: `Bearer ${unsigned}` } })).statusCode).toBe(401);
+    const noSubject = await call("GET", "/v1/me", { token: { sub: "" } });
+    expect(noSubject).toMatchObject({ status: 401, body: { detail: "The token has no subject" } });
+  });
+
+  it("refuses a token with two organizations and reads each shape of the claim", async () => {
+    expect((await call("GET", "/v1/me", { token: { organization: ["a", "b"] } })).status).toBe(401);
+    expect((await call("GET", "/v1/me", { token: { organization: { a: {}, b: {} } } })).status).toBe(401);
+    const shapes: [TokenOptions["organization"], string][] = [
+      [{ "org-one": { id: "1" } }, "org-one"],
+      [["org-two"], "org-two"],
+      ["org-three", "org-three"],
+    ];
+    for (const [organization, alias] of shapes) {
+      expect((await call("GET", "/v1/me", { token: { organization } })).body).toMatchObject({ tokenTenantId: alias });
+    }
+  });
+
+  it("writes neither a good nor a broken token into the logs", async () => {
+    const token = await h.keys.sign({ sub: "log-check" });
+    await h.app.inject({ method: "GET", url: "/v1/me", headers: { authorization: `Bearer ${token}` } });
+    await h.app.inject({ method: "GET", url: "/v1/me", headers: { authorization: "Bearer broken.token.value" } });
+    const logs = h.logLines.join("");
+    expect(logs).toContain("log-check");
+    expect(logs).not.toContain(token);
+    expect(logs).not.toContain("broken.token.value");
+  });
+});
+
+describe("roles (token contract v2)", () => {
+  it("answers 403 to a caller without the role", async () => {
+    expect(await call("GET", "/v1/tenants", { token: { roles: ["trader"] } })).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    expect((await call("POST", "/v1/tenants", { token: { roles: ["tenant-admin"] }, body: { name: "Acme", slug: "acme-x" } })).status).toBe(403);
+  });
+
+  it("checks the role before it looks at the body", async () => {
+    expect((await call("POST", "/v1/tenants", { token: { roles: ["trader"] }, body: { nonsense: true } })).status).toBe(403);
+  });
+
+  it("takes platform-admin from the realm roles", async () => {
+    expect((await call("GET", "/v1/tenants", { token: { realmAccessRoles: ["platform-admin"] } })).status).toBe(200);
+  });
+
+  it("gives no tenant role for a realm role, for both groups at once, or for an unknown group", async () => {
+    const tenantId = "00000000-0000-7000-8000-0000000000aa";
+    for (const token of [
+      { realmAccessRoles: ["tenant-admin"], organization: [tenantId] },
+      { roles: ["tenant-admin", "trader"], organization: [tenantId] },
+      { groups: ["/auditors"], organization: [tenantId] },
+    ]) {
+      expect((await call("POST", `/v1/tenants/${tenantId}/invites`, { token })).status).toBe(403);
+    }
+  });
+});
+
+describe("platform admin endpoints", () => {
+  it("creates a tenant, shows the admin invite once and lists the tenant", async () => {
+    const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Acme Ltd", slug: "acme" } });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({
+      tenant: { name: "Acme Ltd", slug: "acme", status: "active", createdBy: "platform-1" },
+      adminInvite: { role: "tenant-admin", maxUses: 1, code: expect.any(String), expiresAt: expect.any(String) },
+    });
+    expectContract("/v1/tenants", "post", created);
+
+    const list = await call("GET", "/v1/tenants?limit=10", { token: PLATFORM });
+    expect(list.body).toEqual({ items: [expect.objectContaining({ slug: "acme" })], nextCursor: null });
+    expectContract("/v1/tenants", "get", list);
+    expect(JSON.stringify(list.body)).not.toContain(created.body?.["adminInvite"].code);
+  });
+
+  it("answers 409 problem details for a slug that is taken", async () => {
+    const again = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Other", slug: "acme" } });
+    expect(again.headers["content-type"]).toContain("application/problem+json");
+    expect(again).toMatchObject({
+      status: 409,
+      body: {
+        type: "urn:chance:problem:slug-taken",
+        title: "Conflict",
+        status: 409,
+        detail: 'The slug "acme" is already taken',
+        instance: "/v1/tenants",
+        code: "slug_taken",
+      },
+    });
+    expectContract("/v1/tenants", "post", again);
+  });
+
+  it("answers 400 naming every invalid field, whether the schema or the domain finds it", async () => {
+    const bySchema = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "", slug: "Bad Slug", extra: 1 } });
+    expect(bySchema).toMatchObject({ status: 400, body: { code: "validation_failed" } });
+    expect(fieldsOf(bySchema)).toEqual(["extra", "name", "slug"]);
+    expectContract("/v1/tenants", "post", bySchema);
+
+    const missing = await call("POST", "/v1/tenants", { token: PLATFORM, body: {} });
+    expect(fieldsOf(missing)).toEqual(["name", "slug"]);
+
+    // Only blanks: long enough for the schema, empty once trimmed.
+    const byDomain = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "   ", slug: "blanks" } });
+    expect(byDomain).toMatchObject({ status: 400, body: { errors: [{ field: "name" }] } });
+  });
+
+  it("answers malformed JSON, an unknown route and an unexpected failure as problem details", async () => {
+    const malformed = await h.app.inject({
+      method: "POST",
+      url: "/v1/tenants",
+      headers: { ...(await h.bearer(PLATFORM)), "content-type": "application/json" },
+      payload: "{not json",
+    });
+    expect(malformed.statusCode).toBe(400);
+    expect(malformed.json()).toMatchObject({ code: "bad_request" });
+
+    const unknown = await h.app.inject({ method: "GET", url: "/v1/nothing-here?secret=1" });
+    expect(unknown.statusCode).toBe(404);
+    expect(unknown.json()).toMatchObject({ code: "not_found", instance: "/v1/nothing-here" });
+
+    const { tenants } = h.store.repositories;
+    const list = tenants.list.bind(tenants);
+    tenants.list = () => Promise.reject(new Error("disk on fire"));
+    const failed = await call("GET", "/v1/tenants", { token: PLATFORM });
+    tenants.list = list;
+    expect(failed).toMatchObject({ status: 500, body: { code: "internal_error", detail: "The service failed to handle the request" } });
+    expect(JSON.stringify(failed.body)).not.toContain("disk on fire");
+    expect(h.logLines.join("")).toContain("disk on fire");
+  });
+
+  it("pages through tenants with the cursor of the answer", async () => {
+    await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Second", slug: "second" } });
+    const first = await call("GET", "/v1/tenants?limit=1", { token: PLATFORM });
+    expect(first.body?.["nextCursor"]).toEqual(expect.any(String));
+    const second = await call("GET", `/v1/tenants?limit=1&cursor=${first.body?.["nextCursor"]}`, { token: PLATFORM });
+    expect(second.body?.["items"][0].id).not.toBe(first.body?.["items"][0].id);
+    expect((await call("GET", "/v1/tenants?cursor=garbage", { token: PLATFORM })).body).toMatchObject({ errors: [{ field: "cursor" }] });
+    expect((await call("GET", "/v1/tenants?limit=0", { token: PLATFORM })).status).toBe(400);
+  });
+});
+
+describe("a tenant's own endpoints", () => {
+  let tenantId = "";
+  let adminCode = "";
+  const admin = (): TokenOptions => ({ sub: "founder", roles: ["tenant-admin"], organization: [tenantId] });
+
+  beforeAll(async () => {
+    const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Globex", slug: "globex" } });
+    tenantId = created.body?.["tenant"].id;
+    adminCode = created.body?.["adminInvite"].code;
+  });
+
+  it("lets a new user join with the admin invite, and /v1/me says the token is behind", async () => {
+    const joined = await call("POST", `/v1/invites/${adminCode}/accept`, { token: { sub: "founder" } });
+    expect(joined).toMatchObject({ status: 200, body: { tenantId, role: "tenant-admin" } });
+    expectContract("/v1/invites/{code}/accept", "post", joined);
+
+    const stale = await call("GET", "/v1/me", { token: { sub: "founder" } });
+    expect(stale.body).toEqual({ userId: "founder", tenantId, role: "tenant-admin", tokenTenantId: null, tokenNeedsRefresh: true });
+    expectContract("/v1/me", "get", stale);
+
+    const renewed = await call("GET", "/v1/me", { token: admin() });
+    expect(renewed.body).toMatchObject({ tokenTenantId: tenantId, tokenNeedsRefresh: false });
+  });
+
+  it("creates an invite with the defaults, with explicit values, and refuses bad values", async () => {
+    const plain = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin() });
+    expect(plain).toMatchObject({ status: 201, body: { role: "trader", maxUses: 1 } });
+    expect(new Date(plain.body?.["expiresAt"]).getTime() - h.clock.now().getTime()).toBe(168 * 3_600_000);
+    expectContract("/v1/tenants/{id}/invites", "post", plain);
+
+    const explicit = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin(), body: { role: "tenant-admin", maxUses: 3, expiresInHours: 2 } });
+    expect(explicit.body).toMatchObject({ role: "tenant-admin", maxUses: 3 });
+
+    const invalid = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin(), body: { maxUses: 101, role: "owner" } });
+    expect(invalid.status).toBe(400);
+    expect(fieldsOf(invalid)).toEqual(["maxUses", "role"]);
+  });
+
+  it("answers 404, never 403, for another tenant's id, and 403 for the own one without the role", async () => {
+    const other = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Initech", slug: "initech" } });
+    const response = await call("POST", `/v1/tenants/${other.body?.["tenant"].id}/invites`, { token: admin() });
+    expect(response).toMatchObject({ status: 404, body: { code: "not_found", title: "Not Found" } });
+    // A platform admin belongs to no tenant.
+    expect((await call("POST", `/v1/tenants/${tenantId}/invites`, { token: PLATFORM })).status).toBe(404);
+    // The id compares without case.
+    expect((await call("POST", `/v1/tenants/${tenantId.toUpperCase()}/invites`, { token: admin() })).status).toBe(201);
+    expect((await call("POST", `/v1/tenants/${tenantId}/invites`, { token: { sub: "t", roles: ["trader"], organization: [tenantId] } })).status).toBe(403);
+    expect((await call("POST", `/v1/tenants/${tenantId}/invites`, { token: null })).status).toBe(401);
+    expect((await call("POST", "/v1/tenants/not-a-uuid/invites", { token: admin() })).status).toBe(404);
+  });
+
+  it("answers the accept endpoint's 404, 400 and 410", async () => {
+    expect((await call("POST", "/v1/invites/this-code-was-never-issued/accept", { token: { sub: "u" } })).status).toBe(404);
+    const short = await call("POST", "/v1/invites/short/accept", { token: { sub: "u" } });
+    expect(short).toMatchObject({ status: 400, body: { errors: [{ field: "code" }] } });
+
+    const single = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin() });
+    await call("POST", `/v1/invites/${single.body?.["code"]}/accept`, { token: { sub: "one" } });
+    const usedUp = await call("POST", `/v1/invites/${single.body?.["code"]}/accept`, { token: { sub: "two" } });
+    expect(usedUp).toMatchObject({ status: 410, body: { code: "invite_used_up" } });
+    expectContract("/v1/invites/{code}/accept", "post", usedUp);
+  });
+
+  it("lets a member of one tenant join another, and answers a repeat the same", async () => {
+    const other = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Umbrella", slug: "umbrella" } });
+    const code = other.body?.["adminInvite"].code as string;
+
+    const joined = await call("POST", `/v1/invites/${code}/accept`, { token: { sub: "founder", roles: ["tenant-admin"], organization: [tenantId] } });
+    expect(joined.body).toEqual({ tenantId: other.body?.["tenant"].id, role: "tenant-admin" });
+    expect((await call("POST", `/v1/invites/${code}/accept`, { token: { sub: "founder" } })).body).toEqual(joined.body);
+  });
+});
+
+describe("correlation", () => {
+  it("answers with the caller's correlation id and writes it into the events", async () => {
+    const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Correlated", slug: "correlated" }, headers: { "x-correlation-id": "trace-abc.123" } });
+    expect(created.headers["x-correlation-id"]).toBe("trace-abc.123");
+
+    const event = h.store.snapshot().outbox.find((row) => row.aggregateId === created.body?.["tenant"].id);
+    expect(event?.payload).toMatchObject({ correlationid: "trace-abc.123", tenantid: created.body?.["tenant"].id });
+    expect(event?.payload.causationid).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("makes a UUIDv7 when none is sent or the one sent is not acceptable", async () => {
+    const uuidv7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    expect((await call("GET", "/v1/me")).headers["x-correlation-id"]).toMatch(uuidv7);
+    for (const sent of ["with spaces", "x".repeat(129), "semi;colon"]) {
+      expect((await call("GET", "/v1/me", { headers: { "x-correlation-id": sent } })).headers["x-correlation-id"]).toMatch(uuidv7);
+    }
+  });
+
+  it("binds the correlation id, the user and the tenant to the request's log lines", async () => {
+    await call("GET", "/v1/me", { token: { sub: "log-user", organization: ["log-tenant"] }, headers: { "x-correlation-id": "log-corr-1" } });
+    const lines = h.logLines
+      .join("")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines).toContainEqual(expect.objectContaining({ correlationId: "log-corr-1", userId: "log-user", tenantId: "log-tenant" }));
+  });
+});
+
 describe("health", () => {
   it("answers the three probes without a token", async () => {
     for (const probe of ["startup", "ready", "live"]) {
@@ -20,15 +317,15 @@ describe("health", () => {
     }
   });
 
-  it("is not ready when the database does not answer, and still alive", async () => {
-    const original = h.store.ping.bind(h.store);
+  it("is not ready when the store does not answer, and still alive", async () => {
+    const ping = h.store.ping.bind(h.store);
     h.store.ping = () => Promise.reject(new Error("db down"));
     const ready = await h.app.inject({ method: "GET", url: "/health/ready" });
     const live = await h.app.inject({ method: "GET", url: "/health/live" });
-    h.store.ping = original;
+    h.store.ping = ping;
 
     expect(ready.statusCode).toBe(503);
-    expect(ready.headers["content-type"]).toContain("application/problem+json");
+    expect(ready.json()).toMatchObject({ code: "not_ready" });
     expect(live.statusCode).toBe(200);
   });
 });
