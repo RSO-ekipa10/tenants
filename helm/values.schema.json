@@ -3,7 +3,7 @@
   "title": "Values of the tenants chart",
   "type": "object",
   "additionalProperties": false,
-  "required": ["image", "replicaCount", "service", "env", "resources", "probes", "networkPolicy", "smokeTest"],
+  "required": ["image", "replicaCount", "service", "existingSecret", "env", "resources", "probes", "networkPolicy", "smokeTest"],
   "properties": {
     "image": {
       "type": "object",
@@ -24,12 +24,18 @@
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
       }
     },
+    "existingSecret": {
+      "type": "string",
+      "description": "The Secret with the secret settings; the pipeline makes it from TENANTS_ENV.",
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+      "maxLength": 253
+    },
     "env": {
       "type": "object",
-      "description": "Non-secret settings only, rendered into the ConfigMap; no password or key belongs here.",
+      "description": "Non-secret settings only, rendered into the ConfigMap; secrets belong in the Secret of existingSecret.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
-        "not": { "enum": ["PORT"] }
+        "not": { "enum": ["DATABASE_URL", "PORT"] }
       },
       "additionalProperties": { "type": "string" }
     },

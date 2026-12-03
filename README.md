@@ -30,13 +30,16 @@ Status codes worth knowing:
 ## Configuration
 
 Settings come from environment variables; the service refuses to start with a message naming every one that is
-missing or invalid. In Kubernetes they come from the chart's ConfigMap; none of them is a secret.
+missing or invalid. In Kubernetes the non-secret ones come from the chart's ConfigMap and the secret ones from the
+Secret `tenants-env`, which the pipeline makes from the organization secret `TENANTS_ENV`.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
-| `APP_ENV` | `production` | no | `local` allows in-memory replacements |
+| `APP_ENV` | `production` | no | `local` allows in-memory replacements, for the database too |
 | `PORT` | `8080` | no | HTTP port |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug` or `trace` |
+| `DATABASE_URL` | required | yes | `postgres://` connection string of the service's own database; without it (local only) the data stays in memory |
+| `DATABASE_POOL_MAX` | `5` | no | Connections in the pool (1 to 50) |
 | `AUTH_JWKS_URL` | required | no | JWKS of the identity provider, for the token signatures |
 | `AUTH_ISSUER` | required | no | Expected `iss` of the tokens |
 | `AUTH_AUDIENCE` | required | no | Expected `aud` of the tokens |
@@ -57,12 +60,21 @@ npm run build
 APP_ENV=local npm start
 ```
 
+That keeps everything in memory. With the PostgreSQL 18 of `compose.yaml` the data survives a restart; the migrations
+in `migrations/` run at start:
+
+```bash
+docker compose up -d
+APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants npm start
+```
+
 ## Tests
 
 ```bash
 npm run lint                     # ESLint, including the layer rules below
 npm run typecheck
 npm test                         # unit and web tests; npm test -- --coverage for the coverage report
+npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races
 ```
 
 The web tests sign real tokens with a key pair made at start and run the whole application with `app.inject`, so the
@@ -76,8 +88,9 @@ against the schemas of the contract.
 |---|---|---|
 | `src/domain` | Entities, rules and event builders, no I/O | nothing outside the domain |
 | `src/usecases` | One class per use case, the ports (interfaces) | the domain |
-| `src/adapters` | The in-memory store, the clock and the id generator | use cases and domain |
+| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, the clock and the id generator | use cases and domain |
 | `src/web` | Fastify routes, problem details | use cases and domain |
+| `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 

@@ -35,6 +35,10 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "tenants.fullname" . }}
+            # Optional: without the Secret the service starts and names what it lacks.
+            - secretRef:
+                name: {{ .Values.existingSecret }}
+                optional: true
           startupProbe:
             httpGet:
               path: {{ .Values.probes.startup.path }}

@@ -1,4 +1,4 @@
-# Prod overrides. The pipeline sets the image tag.
+# Prod overrides. The pipeline sets the image tag; the secret settings come from the Secret tenants-env (TENANTS_ENV).
 replicaCount: 1
 
 env:
