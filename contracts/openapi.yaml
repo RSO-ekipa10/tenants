@@ -1,0 +1,451 @@
+openapi: 3.1.0
+info:
+  title: Chance tenants API
+  version: 0.1.0
+  description: |
+    Tenant registry of Chance: organizations, invite codes, memberships and roles.
+
+    - Every endpoint except the health probes needs a bearer JWT of the identity provider.
+    - A token names one organization or none. The tenant of a tenant-scoped call comes from the token only (claim
+      `organization`), never from the request: a tenant-scoped path whose `{id}` is not the token's tenant answers
+      `404`.
+    - The role in an organization is a group of that organization in the identity provider (`tenant-admin` or
+      `trader`); tenant roles are never realm roles.
+    - Errors are RFC 9457 `application/problem+json`.
+    - The gateway routes the prefixes `/v1/tenants`, `/v1/me` and `/v1/invites`; it does not route the health paths.
+servers:
+  - url: http://localhost:8080
+    description: Local run
+tags:
+  - name: Tenants
+    description: Platform administration of organizations
+  - name: Me
+    description: The caller's own membership
+  - name: Members
+    description: Invites and members of one tenant
+  - name: Health
+    description: Kubernetes probes
+security:
+  - bearerAuth: []
+
+paths:
+  /v1/tenants:
+    post:
+      tags: [Tenants]
+      operationId: createTenant
+      summary: Create a tenant and its first admin invite
+      description: |
+        Platform admin only. The tenant, a one-time `tenant-admin` invite and the event TenantCreated are stored
+        in one transaction. The invite code is in this answer and nowhere else.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTenantRequest'
+      responses:
+        '201':
+          description: Tenant created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateTenantResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: The slug is taken
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags: [Tenants]
+      operationId: listTenants
+      summary: List tenants
+      description: Platform admin only. Oldest first, with cursor pagination.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: One page of tenants
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /v1/me:
+    get:
+      tags: [Me]
+      operationId: getMe
+      summary: My tenant and role
+      description: |
+        Any valid token. `tenantId` and `role` come from the memberships table: the membership in the token's
+        organization or, for a token without one, the user's only membership if there is exactly one (so a client
+        that has just joined learns that its token is behind). `tokenNeedsRefresh` is true when the token's tenant
+        or role differs from that membership; the web UI then renews the token.
+      responses:
+        '200':
+          description: The caller
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/tenants/{id}/invites:
+    post:
+      tags: [Members]
+      operationId: createInvite
+      summary: Create an invite code for the tenant
+      description: Tenant admin of this tenant. The code is in this answer and nowhere else.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInviteRequest'
+      responses:
+        '201':
+          description: Invite created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/invites/{code}/accept:
+    post:
+      tags: [Members]
+      operationId: acceptInvite
+      summary: Join a tenant with an invite code
+      description: |
+        Any valid token, with or without an organization. The membership, the counted use and the event MemberJoined
+        are stored in one transaction. A member of the invite's tenant who accepts again gets the existing membership
+        back with 200; no further use is counted, and the invite's role does not change the existing one. The tenant
+        comes from the invite, not from the token.
+      parameters:
+        - name: code
+          in: path
+          required: true
+          description: The invite code as it was shown at creation
+          schema:
+            type: string
+            minLength: 16
+            maxLength: 128
+      responses:
+        '200':
+          description: The caller is a member of the tenant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcceptInviteResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          description: The invite has expired or is used up
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /health/startup:
+    get:
+      tags: [Health]
+      operationId: healthStartup
+      summary: Startup probe
+      description: Answers once the service listens.
+      security: []
+      responses:
+        '200':
+          description: Started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /health/ready:
+    get:
+      tags: [Health]
+      operationId: healthReady
+      summary: Readiness probe
+      description: Pings the service's own store only; nothing else it depends on.
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        '503':
+          description: The store does not answer (`not_ready`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /health/live:
+    get:
+      tags: [Health]
+      operationId: healthLive
+      summary: Liveness probe
+      description: The process only; it never touches the store.
+      security: []
+      responses:
+        '200':
+          description: Alive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        JWT of the identity provider, verified against its JWKS (signature, issuer and audience). The tenant is the
+        alias of the token's one organization in the `organization` claim, and the tenant role (`tenant-admin` or
+        `trader`) is the one group of that organization in `organization.<alias>.groups` (`/tenant-admin` or
+        `/trader`). `platform-admin` is a realm role in the realm roles claim; a realm role `tenant-admin` or `trader`
+        counts for nothing.
+
+  parameters:
+    TenantId:
+      name: id
+      in: path
+      required: true
+      description: Tenant id. Anything but the token's tenant answers 404.
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: The opaque `nextCursor` of the previous page
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
+
+  responses:
+    BadRequest:
+      description: The request is invalid; `errors` names the fields
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: The bearer token is missing or invalid
+      headers:
+        WWW-Authenticate:
+          description: Bearer challenge
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: The token lacks the role
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Not found; also the answer for what belongs to another tenant
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    Role:
+      type: string
+      enum: [trader, tenant-admin]
+    Problem:
+      type: object
+      description: RFC 9457 problem details
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          description: URI reference of the problem type
+          examples: ['urn:chance:problem:slug-taken']
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+          description: The request path
+        code:
+          type: string
+          description: Machine-readable problem code
+          examples: [slug_taken]
+        errors:
+          type: array
+          description: The invalid fields of a 400 answer
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [up]
+    Tenant:
+      type: object
+      required: [id, name, slug, status, createdBy, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended]
+        createdBy:
+          type: string
+          description: Subject of the platform admin who created the tenant
+        createdAt:
+          type: string
+          format: date-time
+    CreateTenantRequest:
+      type: object
+      additionalProperties: false
+      required: [name, slug]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        slug:
+          type: string
+          description: 3 to 40 lowercase letters, digits and dashes, with no dash at either end
+          minLength: 3
+          maxLength: 40
+          pattern: '^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
+    Invite:
+      type: object
+      required: [code, role, maxUses, expiresAt]
+      properties:
+        code:
+          type: string
+          description: Shown this once; the service keeps only its SHA-256 hash
+        role:
+          $ref: '#/components/schemas/Role'
+        maxUses:
+          type: integer
+          minimum: 1
+        expiresAt:
+          type: string
+          format: date-time
+    CreateTenantResponse:
+      type: object
+      required: [tenant, adminInvite]
+      properties:
+        tenant:
+          $ref: '#/components/schemas/Tenant'
+        adminInvite:
+          $ref: '#/components/schemas/Invite'
+    TenantPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tenant'
+        nextCursor:
+          type: [string, 'null']
+          description: Null on the last page
+    Me:
+      type: object
+      required: [userId, tenantId, role, tokenTenantId, tokenNeedsRefresh]
+      properties:
+        userId:
+          type: string
+        tenantId:
+          type: [string, 'null']
+          format: uuid
+          description: Tenant of the membership in the memberships table
+        role:
+          oneOf:
+            - $ref: '#/components/schemas/Role'
+            - type: 'null'
+        tokenTenantId:
+          type: [string, 'null']
+          description: The tenant claim of the presented token
+        tokenNeedsRefresh:
+          type: boolean
+    CreateInviteRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        role:
+          $ref: '#/components/schemas/Role'
+          default: trader
+        maxUses:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 1
+        expiresInHours:
+          type: integer
+          minimum: 1
+          maximum: 720
+          default: 168
+    AcceptInviteResponse:
+      type: object
+      required: [tenantId, role]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        role:
+          $ref: '#/components/schemas/Role'
