@@ -1,0 +1,13 @@
+# Prod overrides. The pipeline sets the image tag.
+replicaCount: 1
+
+env:
+  APP_ENV: production
+  LOG_LEVEL: info
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 256Mi

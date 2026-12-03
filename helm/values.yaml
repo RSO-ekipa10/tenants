@@ -1,0 +1,50 @@
+# Defaults, safe for a local cluster; values-dev.yaml and values-prod.yaml override them. The pipeline sets
+# image.repository and image.tag (sha-<commit>) with --set-string; secrets never go into values.
+
+image:
+  repository: docker.io/example/tenants
+  tag: latest
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+service:
+  port: 8080
+
+# Non-secret settings, rendered into a ConfigMap (every value a string). README.md describes each key.
+env:
+  APP_ENV: production
+  LOG_LEVEL: info
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 256Mi
+
+probes:
+  startup:
+    path: /health/startup
+    periodSeconds: 2
+    failureThreshold: 30
+  readiness:
+    path: /health/ready
+    periodSeconds: 10
+    failureThreshold: 3
+  liveness:
+    path: /health/live
+    periodSeconds: 10
+    failureThreshold: 3
+
+# Admits only the API gateway to the HTTP port; needs a network policy engine in the cluster.
+networkPolicy:
+  enabled: false
+  gatewayNamespaceLabels:
+    kubernetes.io/metadata.name: gateway
+  gatewayPodLabels:
+    app.kubernetes.io/name: traefik
+
+# Smoke test of every deploy: asks the readiness endpoint through the Service.
+smokeTest:
+  image: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
