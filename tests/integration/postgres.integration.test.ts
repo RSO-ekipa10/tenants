@@ -6,6 +6,8 @@ import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
+import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { newTenant } from "../../src/domain/tenant.js";
@@ -16,7 +18,7 @@ import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import { GetMe } from "../../src/usecases/get-me.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
-import type { UseCaseDeps } from "../../src/usecases/ports.js";
+import type { OutboxMessage, UseCaseDeps } from "../../src/usecases/ports.js";
 import { RecordingLogger, SequentialIds, TestClock, caller } from "../support/harness.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
@@ -290,5 +292,49 @@ describe("use cases over PostgreSQL", () => {
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
     expect(seen).toEqual(["alpha", "bravo", "charlie", "delta", "echo"]);
+  });
+});
+
+describe("outbox", () => {
+  /** The n-th of a few events, written n ms after NOW so the order is known. */
+  const message = (n: number): OutboxMessage => {
+    const id = `00000000-0000-7000-8000-${String(n).padStart(12, "0")}`;
+    const createdAt = new Date(NOW.getTime() + n);
+    const payload = {
+      specversion: "1.0",
+      id,
+      source: "/chance/tenants",
+      type: "si.chance.tenants.TenantCreated.v1",
+      subject: `tenant/${T1}`,
+      time: createdAt.toISOString(),
+      datacontenttype: "application/json",
+      tenantid: T1,
+      correlationid: "corr",
+      causationid: "req",
+      data: { n },
+    } as const;
+    return { id, aggregateId: T1, subject: `chance.tenants.TenantCreated.${T1}`, type: payload.type, payload, createdAt };
+  };
+
+  it("is drained in order by the relay, which records a failed attempt and marks what it published", async () => {
+    // Written in reverse: the claim orders by created_at, not by insertion.
+    await store.transaction(async (r) => {
+      for (const n of [3, 2, 1]) await r.outbox.add(message(n));
+    });
+    const publisher = new MemoryEventPublisher();
+    const clock = new TestClock();
+    const relay = new OutboxRelay({ store, publisher, clock, logger, pollMs: 10 });
+
+    publisher.failNext = 1;
+    await expect(relay.runOnce()).resolves.toEqual({ published: 0, failed: true });
+    expect((await pool.query("SELECT attempts, last_error FROM shared.outbox WHERE id = $1", [message(1).id])).rows).toEqual([
+      { attempts: 1, last_error: "The broker is unavailable" },
+    ]);
+
+    await expect(relay.runOnce()).resolves.toEqual({ published: 3, failed: false });
+    expect(publisher.published.map((published) => published.messageId)).toEqual([1, 2, 3].map((n) => message(n).id));
+    expect(publisher.published[0]?.event).toEqual(message(1).payload);
+    const { rows } = await pool.query<{ published_at: Date | null }>("SELECT published_at FROM shared.outbox ORDER BY created_at");
+    expect(rows).toEqual([1, 2, 3].map(() => ({ published_at: clock.now() })));
   });
 });

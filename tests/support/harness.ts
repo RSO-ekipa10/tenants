@@ -1,5 +1,7 @@
 import { Writable } from "node:stream";
+import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
+import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { createLogger } from "../../src/logger.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
 import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
@@ -116,7 +118,10 @@ export function createCore() {
   return { store, clock, ids, logger, deps, useCases };
 }
 
-/** The whole application over the core above, with real token checks against a local key; its log lines are kept. */
+/**
+ * The whole application over the core above, with real token checks against a local key; its log lines are kept. The
+ * relay is not started: a test drains the outbox into `publisher` with `relay.runOnce()` when it wants to.
+ */
 export async function createHarness() {
   const core = createCore();
   const keys = await createTestKeys();
@@ -134,9 +139,11 @@ export async function createHarness() {
     health: { ping: () => core.store.ping() },
   });
   await app.ready();
+  const publisher = new MemoryEventPublisher();
+  const relay = new OutboxRelay({ store: core.store, publisher, clock: core.clock, logger: core.logger, pollMs: 10 });
 
   /** The Authorization header of a token with these claims. */
   const bearer = async (options?: Parameters<typeof keys.sign>[0]) => ({ authorization: `Bearer ${await keys.sign(options)}` });
 
-  return { ...core, app, keys, bearer, logLines };
+  return { ...core, app, keys, bearer, logLines, publisher, relay };
 }

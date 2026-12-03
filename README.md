@@ -1,7 +1,7 @@
 # tenants
 
 The tenant registry of **Chance**, where each organization (a *tenant*) runs its own private prediction markets.
-This service keeps the organizations, invite codes, memberships and roles.
+This service keeps the organizations, invite codes, memberships and roles, and announces every change as an event.
 
 ## API
 
@@ -31,6 +31,23 @@ Status codes worth knowing:
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
 
+## Events
+
+The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) (AsyncAPI 3.0); what a consumer has to know is in
+[`contracts/README.md`](contracts/README.md).
+
+| Event | Written when |
+|---|---|
+| `si.chance.tenants.TenantCreated.v1` | a platform admin creates a tenant |
+| `si.chance.tenants.MemberJoined.v1` | a user accepts an invite |
+| `si.chance.tenants.MemberRoleChanged.v1` | a tenant admin changes a member's role |
+
+Each event is a CloudEvent 1.0 on NATS JetStream, in the stream `TENANTS` under `chance.tenants.<Event>.<tenantId>`.
+The use case writes it to the `outbox` table in the transaction of the change itself, and a relay inside the service
+publishes the table's rows in order and marks them (transactional outbox). A change therefore never lands without its
+event, and no event goes out for a change that was rolled back. The service starts without the broker; until NATS
+answers, the events wait in the table.
+
 ## Configuration
 
 Settings come from environment variables; the service refuses to start with a message naming every one that is
@@ -39,11 +56,13 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
-| `APP_ENV` | `production` | no | `local` allows in-memory replacements, for the database too |
+| `APP_ENV` | `production` | no | `local` allows in-memory replacements for the database and NATS |
 | `PORT` | `8080` | no | HTTP port |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug` or `trace` |
 | `DATABASE_URL` | required | yes | `postgres://` connection string of the service's own database; without it (local only) the data stays in memory |
 | `DATABASE_POOL_MAX` | `5` | no | Connections in the pool (1 to 50) |
+| `NATS_URL` | required | no | `nats://` or `tls://` address of the NATS server; without it (local only) the events are only logged |
+| `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
 | `AUTH_JWKS_URL` | required | no | JWKS of the identity provider, for the token signatures |
 | `AUTH_ISSUER` | required | no | Expected `iss` of the tokens |
 | `AUTH_AUDIENCE` | required | no | Expected `aud` of the tokens |
@@ -64,12 +83,12 @@ npm run build
 APP_ENV=local npm start
 ```
 
-That keeps everything in memory. With the PostgreSQL 18 of `compose.yaml` the data survives a restart; the migrations
-in `migrations/` run at start:
+That keeps everything in memory and only logs the events. With the PostgreSQL 18 and the NATS of `compose.yaml` the
+data survives a restart and the events reach the stream; the migrations in `migrations/` run at start:
 
 ```bash
 docker compose up -d
-APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants npm start
+APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants NATS_URL=nats://localhost:4222 npm start
 ```
 
 ## Tests
@@ -77,14 +96,14 @@ APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants npm
 ```bash
 npm run lint                     # ESLint, including the layer rules below
 npm run typecheck
-npm test                         # unit and web tests; npm test -- --coverage for the coverage report
+npm test                         # unit, web and contract tests; npm test -- --coverage for the coverage report
 npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races
 ```
 
 The web tests sign real tokens with a key pair made at start and run the whole application with `app.inject`, so the
 token checks are the production ones; only the JWKS download is left out. The contract tests fail when a route is
-registered that `contracts/openapi.yaml` does not list (or the other way round), and the web tests check the answers
-against the schemas of the contract.
+registered that `contracts/openapi.yaml` does not list (or the other way round), when an answer does not match the
+schema the contract gives it, or when an event that the use cases write does not match `contracts/asyncapi.yaml`.
 
 ## Layout (Clean Architecture)
 
@@ -92,7 +111,7 @@ against the schemas of the contract.
 |---|---|---|
 | `src/domain` | Entities, rules and event builders, no I/O | nothing outside the domain |
 | `src/usecases` | One class per use case, the ports (interfaces) | the domain |
-| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, the clock and the id generator | use cases and domain |
+| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the clock and the id generator | use cases and domain |
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |

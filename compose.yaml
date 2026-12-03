@@ -1,7 +1,7 @@
-# What the tenants service needs on a development machine: PostgreSQL 18.
+# What the tenants service needs on a development machine: PostgreSQL 18 and NATS with JetStream.
 #   docker compose up -d
 #   npm run build
-#   APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants npm start
+#   APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants NATS_URL=nats://localhost:4222 npm start
 # The password is for local development only; the real one is in the Secret tenants-env.
 name: chance-tenants
 
@@ -23,5 +23,16 @@ services:
       timeout: 3s
       retries: 10
 
+  nats:
+    image: nats:2.15.2-alpine
+    # 8222 serves the monitoring pages, e.g. http://localhost:8222/jsz?streams=true to look at the stream.
+    command: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - nats-data:/data
+
 volumes:
   postgres-data:
+  nats-data:

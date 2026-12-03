@@ -1,6 +1,9 @@
 import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
+import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
+import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
 import { randomIds, systemClock } from "./adapters/system.js";
@@ -13,7 +16,7 @@ import { CreateTenant } from "./usecases/create-tenant.js";
 import { GetMe } from "./usecases/get-me.js";
 import { ListMembers } from "./usecases/list-members.js";
 import { ListTenants } from "./usecases/list-tenants.js";
-import type { Store, UseCaseDeps } from "./usecases/ports.js";
+import type { EventPublisher, Store, UseCaseDeps } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
@@ -62,6 +65,17 @@ async function main(): Promise<void> {
   }
   const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, logger };
 
+  let publisher: EventPublisher;
+  if (config.natsUrl !== null) {
+    const nats = new NatsEventPublisher(config.natsUrl, logger);
+    // Not awaited: the service starts without the broker, and the relay keeps trying.
+    nats.ready().catch((error: unknown) => logger.warn({ err: error }, "NATS does not answer yet; the events wait in the outbox"));
+    publisher = nats;
+  } else {
+    logger.warn({}, "NATS_URL is not set: events are only logged (APP_ENV=local)");
+    publisher = new MemoryEventPublisher(logger);
+  }
+
   const app = buildApp({
     logger,
     useCases: {
@@ -83,7 +97,11 @@ async function main(): Promise<void> {
     },
     health: { ping: () => store.ping() },
   });
+  // Background loop: the relay publishes the outbox.
+  const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs });
+
   await app.listen({ host: "0.0.0.0", port: config.port });
+  relay.start();
 }
 
 main().catch((error: unknown) => {

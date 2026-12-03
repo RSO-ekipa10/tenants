@@ -79,6 +79,14 @@ export interface OutboxRow extends OutboxMessage {
 
 export interface OutboxRepository {
   add(message: OutboxMessage): Promise<void>;
+  /**
+   * Unpublished rows, oldest first, locked until the transaction ends. Call it inside a transaction: outside one the
+   * locks are gone as soon as the rows are read.
+   */
+  claimBatch(limit: number): Promise<OutboxRow[]>;
+  markPublished(id: string, at: Date): Promise<void>;
+  /** Counts a failed attempt and keeps its error; the row stays unpublished. */
+  markFailed(id: string, error: string): Promise<void>;
 }
 
 export interface Repositories {
@@ -95,6 +103,11 @@ export interface Store {
   transaction<T>(work: (repositories: Repositories) => Promise<T>): Promise<T>;
   /** Cheap check that the store answers (readiness). */
   ping(): Promise<void>;
+}
+
+/** The message broker. The message id lets the broker drop a repeated publish of the same event. */
+export interface EventPublisher {
+  publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void>;
 }
 
 export interface Clock {

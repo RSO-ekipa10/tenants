@@ -323,13 +323,16 @@ describe("a tenant's own endpoints", () => {
 });
 
 describe("correlation", () => {
-  it("answers with the caller's correlation id and writes it into the events", async () => {
+  it("answers with the caller's correlation id and carries it in the event all the way to the broker", async () => {
     const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Correlated", slug: "correlated" }, headers: { "x-correlation-id": "trace-abc.123" } });
     expect(created.headers["x-correlation-id"]).toBe("trace-abc.123");
+    const tenantId = created.body?.["tenant"].id as string;
 
-    const event = h.store.snapshot().outbox.find((row) => row.aggregateId === created.body?.["tenant"].id);
-    expect(event?.payload).toMatchObject({ correlationid: "trace-abc.123", tenantid: created.body?.["tenant"].id });
-    expect(event?.payload.causationid).toMatch(/^[0-9a-f-]{36}$/);
+    await h.relay.runOnce();
+    const message = h.publisher.published.find((published) => published.subject === `chance.tenants.TenantCreated.${tenantId}`);
+    expect(message?.event).toMatchObject({ correlationid: "trace-abc.123", tenantid: tenantId });
+    expect(message?.event.causationid).toMatch(/^[0-9a-f-]{36}$/);
+    expect(message?.messageId).toBe(message?.event.id);
   });
 
   it("makes a UUIDv7 when none is sent or the one sent is not acceptable", async () => {

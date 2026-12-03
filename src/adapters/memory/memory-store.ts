@@ -28,6 +28,13 @@ const done = <T>(value: T): Promise<T> => Promise.resolve(value);
 
 const membersOf = (state: StoreState, tenantId: string): Membership[] => state.memberships.filter((m) => m.tenantId === tenantId);
 
+/** Like an UPDATE ... WHERE id = $1: an unknown id changes nothing. */
+function updateOutboxRow(state: StoreState, id: string, change: (row: OutboxRow) => Partial<OutboxRow>): void {
+  const index = state.outbox.findIndex((row) => row.id === id);
+  const row = state.outbox[index];
+  if (row) state.outbox[index] = { ...row, ...change(row) };
+}
+
 /**
  * Repositories over whatever state the getter returns: the committed one, or a transaction's draft. Transactions run
  * one at a time here, so the lock options have nothing to do.
@@ -101,6 +108,19 @@ function repositoriesOver(state: () => StoreState): Repositories {
     outbox: {
       add(message) {
         state().outbox.push({ ...message, publishedAt: null, attempts: 0, lastError: null });
+        return done(undefined);
+      },
+      claimBatch(limit) {
+        const unpublished = state().outbox.filter((row) => row.publishedAt === null);
+        // Copies: the relay must see a row as it was claimed, not as it changes afterwards.
+        return done(pageOf(unpublished, (row) => ({ at: row.createdAt, key: row.id }), null, limit).map((row) => ({ ...row })));
+      },
+      markPublished(id, at) {
+        updateOutboxRow(state(), id, () => ({ publishedAt: at }));
+        return done(undefined);
+      },
+      markFailed(id, error) {
+        updateOutboxRow(state(), id, (row) => ({ attempts: row.attempts + 1, lastError: error }));
         return done(undefined);
       },
     },

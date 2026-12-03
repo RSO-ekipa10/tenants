@@ -4,6 +4,7 @@ import { ConfigError, loadConfig } from "../src/config.js";
 // Every setting production requires.
 const production = {
   DATABASE_URL: "postgres://tenants:secret@db:5432/tenants",
+  NATS_URL: "nats://nats:4222",
   AUTH_JWKS_URL: "https://chance.example/realms/chance/protocol/openid-connect/certs",
   AUTH_ISSUER: "https://chance.example/realms/chance",
   AUTH_AUDIENCE: "chance",
@@ -29,7 +30,9 @@ describe("loadConfig", () => {
       logLevel: "info",
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
+      natsUrl: production.NATS_URL,
       adminInviteTtlHours: 168,
+      outboxPollMs: 300,
       auth: {
         jwksUrl: production.AUTH_JWKS_URL,
         issuer: production.AUTH_ISSUER,
@@ -50,6 +53,7 @@ describe("loadConfig", () => {
       AUTH_ROLES_CLAIM: "resource_access.chance.roles",
       AUTH_TENANT_CLAIM: "org",
       INVITE_ADMIN_TTL_HOURS: "24",
+      OUTBOX_POLL_MS: "1000",
     });
     expect(config).toMatchObject({
       appEnv: "dev",
@@ -58,6 +62,7 @@ describe("loadConfig", () => {
       logLevel: "debug",
       databasePoolMax: 12,
       adminInviteTtlHours: 24,
+      outboxPollMs: 1000,
       auth: expect.objectContaining({ rolesClaim: "resource_access.chance.roles", tenantClaim: "org" }),
     });
   });
@@ -76,6 +81,7 @@ describe("loadConfig", () => {
   it("names every setting production lacks", () => {
     expect(problemsOf({})).toEqual([
       expect.stringContaining("DATABASE_URL is required"),
+      expect.stringContaining("NATS_URL is required"),
       expect.stringContaining("AUTH_JWKS_URL is required"),
       expect.stringContaining("AUTH_ISSUER is required"),
       expect.stringContaining("AUTH_AUDIENCE is required"),
@@ -83,7 +89,7 @@ describe("loadConfig", () => {
   });
 
   it("runs in memory with APP_ENV=local alone, and verifies tokens there too, against a Keycloak on port 8081", () => {
-    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({ isLocal: true, databaseUrl: null });
+    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({ isLocal: true, databaseUrl: null, natsUrl: null });
     expect(loadConfig({ APP_ENV: "local" }).auth).toMatchObject({
       jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
       issuer: "http://localhost:8081/realms/chance",
@@ -108,5 +114,14 @@ describe("loadConfig", () => {
 
   it.each(["0", "51", "many"])("refuses DATABASE_POOL_MAX=%s", (max) => {
     expect(problemsOf({ ...production, DATABASE_POOL_MAX: max })).toEqual([expect.stringContaining("DATABASE_POOL_MAX")]);
+  });
+
+  it.each(["49", "60001", "soon"])("refuses OUTBOX_POLL_MS=%s", (ms) => {
+    expect(problemsOf({ ...production, OUTBOX_POLL_MS: ms })).toEqual([expect.stringContaining("OUTBOX_POLL_MS")]);
+  });
+
+  it("takes a NATS URL with nats:// or tls:// only", () => {
+    expect(loadConfig({ ...production, NATS_URL: "tls://nats.example:4222" }).natsUrl).toBe("tls://nats.example:4222");
+    expect(problemsOf({ ...production, NATS_URL: "http://nats:4222" })).toEqual([expect.stringContaining("NATS_URL must be a URL starting with nats:// or tls://")]);
   });
 });

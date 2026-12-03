@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { openapi } from "../support/contracts.js";
-import { createHarness } from "../support/harness.js";
+import { memberJoinedEvent, memberRoleChangedEvent, natsSubject, tenantCreatedEvent } from "../../src/domain/events.js";
+import type { EventName } from "../../src/domain/events.js";
+import { asyncapi, eventErrors, openapi } from "../support/contracts.js";
+import { caller, createCore, createHarness } from "../support/harness.js";
 
 const METHODS = new Set(["get", "post", "put", "patch", "delete"]);
 
@@ -8,6 +10,13 @@ interface Operation {
   operationId?: string;
   security?: unknown[];
   responses: Record<string, { $ref?: string; content?: Record<string, unknown> }>;
+}
+
+/** The local references of a document ("#/...") that point at nothing. */
+function danglingRefs(document: Record<string, unknown>): string[] {
+  return [...JSON.stringify(document).matchAll(/"\$ref":"#\/([^"]+)"/g)]
+    .map(([, pointer = ""]) => pointer)
+    .filter((pointer) => pointer.split("/").reduce<unknown>((node, key) => (node as Record<string, unknown> | undefined)?.[key], document) === undefined);
 }
 
 /** Every operation of the contract as [METHOD, path, operation]. */
@@ -36,10 +45,7 @@ describe("contracts/openapi.yaml", () => {
     expect(ids.every(Boolean)).toBe(true);
     expect(new Set(ids).size).toBe(ids.length);
 
-    for (const [, pointer = ""] of JSON.stringify(openapi).matchAll(/"\$ref":"#\/([^"]+)"/g)) {
-      const target = pointer.split("/").reduce<unknown>((node, key) => (node as Record<string, unknown> | undefined)?.[key], openapi);
-      expect(target, `#/${pointer}`).toBeDefined();
-    }
+    expect(danglingRefs(openapi)).toEqual([]);
   });
 
   it("asks for a token everywhere except on the health probes", () => {
@@ -58,5 +64,66 @@ describe("contracts/openapi.yaml", () => {
         expect(Object.keys(resolved?.content ?? {}), `${method} ${path} ${status}`).toEqual(["application/problem+json"]);
       }
     }
+  });
+});
+
+describe("contracts/asyncapi.yaml", () => {
+  const ctx = { eventId: "018f3c1e-7a00-7000-8000-000000000001", now: new Date("2026-11-01T10:00:00.000Z"), correlationId: "corr-1", causationId: "req-1" };
+  const tenantId = "018f3c1e-7a00-7000-8000-0000000000aa";
+  const created = () => tenantCreatedEvent({ id: tenantId, name: "Acme", slug: "acme", createdAt: ctx.now }, ctx);
+
+  it("is AsyncAPI 3.0 with a channel and a send operation per event, and references that resolve", () => {
+    expect(asyncapi["asyncapi"]).toMatch(/^3\.0\./);
+    const events: EventName[] = ["TenantCreated", "MemberJoined", "MemberRoleChanged"];
+    const addresses = Object.values(asyncapi["channels"] as Record<string, { address: string }>).map((channel) => channel.address);
+    expect(addresses.sort()).toEqual(events.map((name) => natsSubject(name, "{tenantId}")).sort());
+    const actions = Object.values(asyncapi["operations"] as Record<string, { action: string }>).map((operation) => operation.action);
+    expect(actions).toEqual(["send", "send", "send"]);
+    expect(danglingRefs(asyncapi)).toEqual([]);
+  });
+
+  it("accepts what the event builders write", () => {
+    const joined = memberJoinedEvent({ tenantId, userId: "u-1", role: "trader", joinedAt: ctx.now }, ctx);
+    const change = { tenantId, userId: "u-1", oldRole: "trader", newRole: "tenant-admin", changedBy: "a-1", changedAt: ctx.now } as const;
+
+    expect(eventErrors("TenantCreatedEvent", created())).toEqual([]);
+    expect(eventErrors("MemberJoinedEvent", joined)).toEqual([]);
+    expect(eventErrors("MemberRoleChangedEvent", memberRoleChangedEvent(change, ctx))).toEqual([]);
+  });
+
+  it("accepts every event the use cases put into the outbox", async () => {
+    const { useCases, store } = createCore();
+    const { tenant, adminInvite } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    await useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+    const invite = await useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
+    await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") });
+    await useCases.changeMemberRole.execute({ tenantId: tenant.id, userId: "user-1", role: "tenant-admin", caller: caller("founder") });
+
+    const rows = store.snapshot().outbox;
+    expect(rows.map((row) => row.type)).toEqual([
+      "si.chance.tenants.TenantCreated.v1",
+      "si.chance.tenants.MemberJoined.v1",
+      "si.chance.tenants.MemberJoined.v1",
+      "si.chance.tenants.MemberRoleChanged.v1",
+    ]);
+    for (const row of rows) {
+      const schema = `${row.type.split(".")[3] ?? ""}Event`;
+      expect(eventErrors(schema, row.payload), row.type).toEqual([]);
+      expect(row.id).toBe(row.payload.id);
+    }
+  });
+
+  it("refuses an event that breaks it", () => {
+    const good = created();
+    const { tenantid: _dropped, ...withoutTenant } = good;
+    const broken: unknown[] = [
+      withoutTenant,
+      { ...good, specversion: "0.3" },
+      { ...good, id: "not-a-uuid" },
+      { ...good, type: "si.chance.tenants.MemberJoined.v1" },
+      // Personal data must not creep into an event as an extra field.
+      { ...good, data: { ...good.data, email: "someone@example.test" } },
+    ];
+    for (const event of broken) expect(eventErrors("TenantCreatedEvent", event)).not.toEqual([]);
   });
 });

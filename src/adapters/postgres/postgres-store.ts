@@ -1,10 +1,11 @@
 import pg from "pg";
+import type { CloudEvent } from "../../domain/events.js";
 import type { InviteCode } from "../../domain/invite.js";
 import type { Membership } from "../../domain/membership.js";
 import type { Role } from "../../domain/role.js";
 import type { Tenant, TenantStatus } from "../../domain/tenant.js";
 import { Conflict } from "../../usecases/errors.js";
-import type { Repositories, Store } from "../../usecases/ports.js";
+import type { OutboxRow, Repositories, Store } from "../../usecases/ports.js";
 import { alreadyMember, memberNotFound } from "../../usecases/support.js";
 
 /** A pool or one client of a transaction: the repositories run their statements on either. */
@@ -46,6 +47,18 @@ interface InviteRow {
   created_at: Date;
 }
 
+interface OutboxDbRow {
+  id: string;
+  aggregate_id: string;
+  subject: string;
+  type: string;
+  payload: CloudEvent<unknown>;
+  created_at: Date;
+  published_at: Date | null;
+  attempts: number;
+  last_error: string | null;
+}
+
 const toTenant = (row: TenantRow): Tenant => ({
   id: row.id,
   name: row.name,
@@ -72,6 +85,18 @@ const toInvite = (row: InviteRow): InviteCode => ({
   expiresAt: row.expires_at,
   createdBy: row.created_by,
   createdAt: row.created_at,
+});
+
+const toOutboxRow = (row: OutboxDbRow): OutboxRow => ({
+  id: row.id,
+  aggregateId: row.aggregate_id,
+  subject: row.subject,
+  type: row.type,
+  payload: row.payload,
+  createdAt: row.created_at,
+  publishedAt: row.published_at,
+  attempts: row.attempts,
+  lastError: row.last_error,
 });
 
 /** The first row mapped, or null. */
@@ -201,6 +226,24 @@ export function repositoriesOver(db: Queryable): Repositories {
           "INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)",
           [message.id, message.aggregateId, message.subject, message.type, JSON.stringify(message.payload), message.createdAt],
         );
+      },
+      async claimBatch(limit) {
+        // SKIP LOCKED: rows another relay has claimed are passed over instead of waited for.
+        const { rows } = await db.query<OutboxDbRow>(
+          `SELECT * FROM shared.outbox
+            WHERE published_at IS NULL
+            ORDER BY created_at, id
+            LIMIT $1
+            FOR UPDATE SKIP LOCKED`,
+          [limit],
+        );
+        return rows.map(toOutboxRow);
+      },
+      async markPublished(id, at) {
+        await db.query("UPDATE shared.outbox SET published_at = $2 WHERE id = $1", [id, at]);
+      },
+      async markFailed(id, error) {
+        await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
       },
     },
   };
