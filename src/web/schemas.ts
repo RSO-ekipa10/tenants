@@ -1,30 +1,105 @@
-// JSON schemas of the routes: they check the input and shape the output.
+// JSON schemas of the routes: they check the input and shape the output. They follow contracts/openapi.yaml, and the
+// contract tests compare the routes with that file.
+
+const role = { type: "string", enum: ["trader", "tenant-admin"] } as const;
+const uuid = { type: "string", format: "uuid" } as const;
+const dateTime = { type: "string", format: "date-time" } as const;
+const text = { type: "string" } as const;
+const nullableText = { type: ["string", "null"] } as const;
 
 const fieldError = {
   type: "object",
-  properties: { field: { type: "string" }, message: { type: "string" } },
+  properties: { field: text, message: text },
 } as const;
 
 export const problemSchema = {
   type: "object",
   properties: {
-    type: { type: "string" },
-    title: { type: "string" },
+    type: text,
+    title: text,
     status: { type: "integer" },
-    detail: { type: "string" },
-    instance: { type: "string" },
-    code: { type: "string" },
+    detail: text,
+    instance: text,
+    code: text,
     errors: { type: "array", items: fieldError },
   },
 } as const;
 
 const errorResponses = { "4xx": problemSchema, "5xx": problemSchema } as const;
 
+const tenant = {
+  type: "object",
+  properties: { id: uuid, name: text, slug: text, status: { type: "string", enum: ["active", "suspended"] }, createdBy: text, createdAt: dateTime },
+} as const;
+
+const invite = {
+  type: "object",
+  properties: { code: text, role, maxUses: { type: "integer" }, expiresAt: dateTime },
+} as const;
+
+const pageQuery = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    limit: { type: "integer", minimum: 1, maximum: 100 },
+    cursor: { type: "string", minLength: 1, maxLength: 512 },
+  },
+} as const;
+
+const pageOf = <Item>(items: Item) => ({ type: "object", properties: { items: { type: "array", items }, nextCursor: nullableText } }) as const;
+
+const tenantIdParams = { type: "object", required: ["id"], properties: { id: uuid } } as const;
+
 export const schemas = {
-  health: {
+  createTenant: {
+    body: {
+      type: "object",
+      additionalProperties: false,
+      required: ["name", "slug"],
+      properties: {
+        name: { type: "string", minLength: 1, maxLength: 100 },
+        slug: { type: "string", minLength: 3, maxLength: 40, pattern: "^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$" },
+      },
+    },
+    response: { 201: { type: "object", properties: { tenant, adminInvite: invite } }, ...errorResponses },
+  },
+  listTenants: {
+    querystring: pageQuery,
+    response: { 200: pageOf(tenant), ...errorResponses },
+  },
+  getMe: {
     response: {
-      200: { type: "object", properties: { status: { type: "string" } } },
+      200: {
+        type: "object",
+        properties: {
+          userId: text,
+          tenantId: nullableText,
+          role: { type: ["string", "null"], enum: ["trader", "tenant-admin", null] },
+          tokenTenantId: nullableText,
+          tokenNeedsRefresh: { type: "boolean" },
+        },
+      },
       ...errorResponses,
     },
+  },
+  createInvite: {
+    params: tenantIdParams,
+    body: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        role,
+        maxUses: { type: "integer", minimum: 1, maximum: 100 },
+        expiresInHours: { type: "integer", minimum: 1, maximum: 720 },
+      },
+    },
+    response: { 201: invite, ...errorResponses },
+  },
+  acceptInvite: {
+    params: { type: "object", required: ["code"], properties: { code: { type: "string", minLength: 16, maxLength: 128 } } },
+    response: { 200: { type: "object", properties: { tenantId: uuid, role } }, ...errorResponses },
+  },
+  health: {
+    response: { 200: { type: "object", properties: { status: text } }, ...errorResponses },
   },
 } as const;

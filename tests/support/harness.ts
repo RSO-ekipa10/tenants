@@ -1,17 +1,121 @@
 import { Writable } from "node:stream";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { createLogger } from "../../src/logger.js";
+import { AcceptInvite } from "../../src/usecases/accept-invite.js";
+import { CreateInvite } from "../../src/usecases/create-invite.js";
+import { CreateTenant } from "../../src/usecases/create-tenant.js";
+import { GetMe } from "../../src/usecases/get-me.js";
+import { ListTenants } from "../../src/usecases/list-tenants.js";
+import type { Caller, Clock, IdGenerator, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
 import { buildApp } from "../../src/web/app.js";
+import { AUDIENCE, ISSUER, createTestKeys } from "./tokens.js";
 
-/** The in-memory parts the application runs on. */
-export function createCore() {
-  const store = new MemoryStore();
-  return { store };
+const HOUR_MS = 3_600_000;
+
+/** A clock that moves only when the test says so. */
+export class TestClock implements Clock {
+  constructor(private current = new Date("2026-11-01T10:00:00.000Z")) {}
+
+  now(): Date {
+    return new Date(this.current);
+  }
+
+  advanceMs(ms: number): void {
+    this.current = new Date(this.current.getTime() + ms);
+  }
+
+  advanceHours(hours: number): void {
+    this.advanceMs(hours * HOUR_MS);
+  }
+
+  /** One millisecond on, so rows written one after the other sort in a known order. */
+  tick(): void {
+    this.advanceMs(1);
+  }
 }
 
-/** The application on the in-memory parts, ready for app.inject; its log lines are kept in logLines. */
+/** Valid UUIDs that count up (...0001, ...0002), and invite codes that do the same. */
+export class SequentialIds implements IdGenerator {
+  private ids = 0;
+  private codes = 0;
+
+  newId(): string {
+    return `00000000-0000-7000-8000-${String(++this.ids).padStart(12, "0")}`;
+  }
+
+  newInviteCode(): string {
+    return `invite-code-${String(++this.codes).padStart(8, "0")}`;
+  }
+}
+
+export class RecordingLogger implements Logger {
+  readonly lines: { level: "info" | "warn" | "error"; fields: object; message: string | undefined }[] = [];
+
+  info(fields: object, message?: string): void {
+    this.lines.push({ level: "info", fields, message });
+  }
+
+  warn(fields: object, message?: string): void {
+    this.lines.push({ level: "warn", fields, message });
+  }
+
+  error(fields: object, message?: string): void {
+    this.lines.push({ level: "error", fields, message });
+  }
+}
+
+/** The work of every transaction runs, then the commit fails: the store's own rollback is what gets tested. */
+export function storeFailingAtCommit(store: MemoryStore, message = "database is down"): Store {
+  return {
+    repositories: store.repositories,
+    transaction: (work) =>
+      store.transaction(async (repositories) => {
+        await work(repositories);
+        throw new Error(message);
+      }),
+    ping: () => store.ping(),
+  };
+}
+
+/** Transactions start only once `turn` resolves, like a request queued behind another one's row lock. */
+export function storeWaitingBeforeTransactions(store: MemoryStore, turn: Promise<void>): Store {
+  return {
+    repositories: store.repositories,
+    transaction: async (work) => {
+      await turn;
+      return store.transaction(work);
+    },
+    ping: () => store.ping(),
+  };
+}
+
+export const caller = (userId = "admin-1", request = 1): Caller => ({
+  userId,
+  correlationId: `corr-${request}`,
+  causationId: `req-${request}`,
+});
+
+/** The use cases over in-memory adapters, with the clock, ids and logger the tests can look into. */
+export function createCore() {
+  const store = new MemoryStore();
+  const clock = new TestClock();
+  const ids = new SequentialIds();
+  const logger = new RecordingLogger();
+  const deps: UseCaseDeps = { store, clock, ids, logger };
+  const useCases = {
+    createTenant: new CreateTenant(deps, 168),
+    listTenants: new ListTenants(store),
+    getMe: new GetMe(store),
+    createInvite: new CreateInvite(deps),
+    acceptInvite: new AcceptInvite(deps),
+  };
+  return { store, clock, ids, logger, deps, useCases };
+}
+
+/** The whole application over the core above, with real token checks against a local key; its log lines are kept. */
 export async function createHarness() {
   const core = createCore();
+  const keys = await createTestKeys();
   const logLines: string[] = [];
   const sink = new Writable({
     write(chunk: Buffer, _encoding, callback) {
@@ -21,8 +125,14 @@ export async function createHarness() {
   });
   const app = buildApp({
     logger: createLogger("info", sink),
+    useCases: core.useCases,
+    auth: { issuer: ISSUER, audience: AUDIENCE, getKey: keys.getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
     health: { ping: () => core.store.ping() },
   });
   await app.ready();
-  return { ...core, app, logLines };
+
+  /** The Authorization header of a token with these claims. */
+  const bearer = async (options?: Parameters<typeof keys.sign>[0]) => ({ authorization: `Bearer ${await keys.sign(options)}` });
+
+  return { ...core, app, keys, bearer, logLines };
 }

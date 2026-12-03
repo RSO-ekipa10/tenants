@@ -26,7 +26,7 @@
     },
     "env": {
       "type": "object",
-      "description": "Non-secret settings only; secrets belong in the Secret named by existingSecret.",
+      "description": "Non-secret settings only, rendered into the ConfigMap; no password or key belongs here.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
         "not": { "enum": ["PORT"] }

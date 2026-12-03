@@ -1,0 +1,76 @@
+import { natsSubject } from "../domain/events.js";
+import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
+import { Conflict, ValidationFailed } from "./errors.js";
+import type { Caller, IdGenerator, Keyset, OutboxMessage } from "./ports.js";
+
+export const DEFAULT_PAGE_SIZE = 20;
+export const MAX_PAGE_SIZE = 100;
+
+export const eventContext = (deps: { ids: IdGenerator }, caller: Caller, now: Date): EventContext => ({
+  eventId: deps.ids.newId(),
+  now,
+  correlationId: caller.correlationId,
+  causationId: caller.causationId,
+});
+
+export function outboxMessage(name: EventName, event: CloudEvent<unknown>, aggregateId: string, now: Date): OutboxMessage {
+  return { id: event.id, aggregateId, subject: natsSubject(name, event.tenantid), type: event.type, payload: event, createdAt: now };
+}
+
+export const alreadyMember = (): Conflict => new Conflict("already_member", "The user already is a member of this tenant");
+
+// A cursor is base64url of {"a": ISO time, "k": key}. Clients treat it as opaque but can still forge one, so every
+// part is checked: a bad cursor is a 400.
+export function encodeCursor(position: Keyset): string {
+  return Buffer.from(JSON.stringify({ a: position.at.toISOString(), k: position.key }), "utf8").toString("base64url");
+}
+
+/**
+ * Exactly what encodeCursor writes: 24 characters with milliseconds and "Z", not before 1970, and a real date
+ * ("2026-02-30T00:00:00.000Z" becomes March 2 in Date, so the round trip fails).
+ */
+function validCursorTime(text: string): Date | null {
+  const at = new Date(text);
+  if (text.length !== 24 || Number.isNaN(at.getTime()) || at.getTime() < 0 || at.toISOString() !== text) return null;
+  return at;
+}
+
+export function decodeCursor(cursor: string | undefined): Keyset | null {
+  if (cursor === undefined) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+  } catch {
+    parsed = null;
+  }
+  const { a, k } = (typeof parsed === "object" && parsed !== null ? parsed : {}) as { a?: unknown; k?: unknown };
+  const at = typeof a === "string" ? validCursorTime(a) : null;
+  if (at && typeof k === "string") return { at, key: k };
+  throw new ValidationFailed([{ field: "cursor", message: "The cursor is not valid" }]);
+}
+
+export interface PageInput {
+  limit?: number | undefined;
+  cursor?: string | undefined;
+}
+
+export interface PageOf<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+/** One page, read with one row more than the limit: that row tells whether another page follows. */
+export async function readPage<T>(
+  input: PageInput,
+  fetchRows: (limit: number, after: Keyset | null) => Promise<T[]>,
+  positionOf: (row: T) => Keyset,
+): Promise<PageOf<T>> {
+  const limit = input.limit ?? DEFAULT_PAGE_SIZE;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
+    throw new ValidationFailed([{ field: "limit", message: `limit must be an integer from 1 to ${MAX_PAGE_SIZE}` }]);
+  }
+  const rows = await fetchRows(limit + 1, decodeCursor(input.cursor));
+  const items = rows.slice(0, limit);
+  const last = items.at(-1);
+  return { items, nextCursor: rows.length > limit && last !== undefined ? encodeCursor(positionOf(last)) : null };
+}

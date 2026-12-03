@@ -10,9 +10,8 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
-      // Not measured: the composition root, files with interfaces only, and the adapters that only real
-      // infrastructure can exercise.
-      exclude: ["src/main.ts", "src/usecases/ports.ts", "src/adapters/postgres/**", "src/adapters/nats/**"],
+      // Not measured: the composition root and the file that holds only interfaces.
+      exclude: ["src/main.ts", "src/usecases/ports.ts"],
       reporter: ["text", "lcov", "json-summary"],
       reportsDirectory: "coverage",
       thresholds: { lines: 80, functions: 80, statements: 80 },

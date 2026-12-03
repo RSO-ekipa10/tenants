@@ -37,11 +37,15 @@ jobs:
     #   uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@<40-character SHA> # <tag>
     uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@main
     with:
-      service: tenants # also the Helm release name and the prefix of the Secret tenants-env
+      service: tenants # also the Helm release name
       deploy: false
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
       azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
       sha: ${{ inputs.sha }}
+      # The tokens carry the public address of the identity provider as their issuer.
+      public-host: ${{ vars.PUBLIC_HOST }}
+      host-values: |
+        env.AUTH_ISSUER=https://{host}/realms/chance
     secrets:
       # Named secrets only, no "inherit".
       dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}

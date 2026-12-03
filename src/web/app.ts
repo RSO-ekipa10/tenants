@@ -2,14 +2,39 @@ import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import type { Logger as PinoLogger } from "pino";
 import { v7 as uuidv7 } from "uuid";
+import { authenticate } from "./auth.js";
+import type { AuthOptions } from "./auth.js";
+import type { UseCases } from "./context.js";
 import { registerProblemHandlers } from "./problems.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import type { HealthChecks } from "./routes/health.js";
+import { registerInviteRoutes } from "./routes/invites.js";
+import { registerMeRoutes } from "./routes/me.js";
+import { registerTenantRoutes } from "./routes/tenants.js";
 
 export interface WebDeps {
   logger: PinoLogger;
+  useCases: UseCases;
+  auth: AuthOptions;
   health: HealthChecks;
 }
+
+export interface RegisteredRoute {
+  method: string;
+  url: string;
+}
+
+declare module "fastify" {
+  interface FastifyInstance {
+    /** Every registered route, for the contract tests. */
+    registeredRoutes: RegisteredRoute[];
+  }
+}
+
+// What a caller may send as X-Correlation-Id: nothing that could break a log line or a header.
+const CORRELATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+const correlationIdOf = (sent: string | string[] | undefined): string => (typeof sent === "string" && CORRELATION_ID.test(sent) ? sent : uuidv7());
 
 /** Builds the Fastify application without starting it; the tests drive it with app.inject. */
 export function buildApp(deps: WebDeps): FastifyInstance {
@@ -22,8 +47,32 @@ export function buildApp(deps: WebDeps): FastifyInstance {
     ajv: { customOptions: { allErrors: true, removeAdditional: false, coerceTypes: "array" } },
   });
 
+  const registeredRoutes: RegisteredRoute[] = [];
+  app.decorate("registeredRoutes", registeredRoutes);
+  app.addHook("onRoute", ({ method, url }) => {
+    for (const one of [method].flat()) registeredRoutes.push({ method: one, url });
+  });
+
+  app.decorateRequest("auth", null);
+  app.decorateRequest("correlationId", "");
+
+  // The caller's correlation id when it is acceptable, a new one otherwise; it goes back in the answer and into
+  // every log line of the request.
+  app.addHook("onRequest", (request, reply, done) => {
+    const correlationId = correlationIdOf(request.headers["x-correlation-id"]);
+    request.correlationId = correlationId;
+    reply.header("x-correlation-id", correlationId);
+    request.log = reply.log = request.log.child({ correlationId });
+    done();
+  });
+
   registerProblemHandlers(app);
+
+  const authHook = authenticate(deps.auth);
   registerHealthRoutes(app, deps.health);
+  registerMeRoutes(app, deps.useCases, authHook);
+  registerTenantRoutes(app, deps.useCases, authHook);
+  registerInviteRoutes(app, deps.useCases, authHook);
 
   return app;
 }

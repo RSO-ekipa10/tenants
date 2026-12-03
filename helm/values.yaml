@@ -15,6 +15,13 @@ service:
 env:
   APP_ENV: production
   LOG_LEVEL: info
+  # Keys from identity's Service inside the cluster; the issuer is the address the browser signs in at.
+  AUTH_JWKS_URL: http://identity:8080/realms/chance/protocol/openid-connect/certs
+  AUTH_ISSUER: http://localhost:8081/realms/chance
+  AUTH_AUDIENCE: chance
+  AUTH_ROLES_CLAIM: realm_access.roles
+  AUTH_TENANT_CLAIM: organization
+  INVITE_ADMIN_TTL_HOURS: "168"
 
 resources:
   requests:
