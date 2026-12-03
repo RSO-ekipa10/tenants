@@ -1,6 +1,7 @@
 import type { Membership } from "../domain/membership.js";
 import type { Role } from "../domain/role.js";
 import type { Store } from "./ports.js";
+import { identitySyncKey } from "./support.js";
 
 export interface GetMeInput {
   userId: string;
@@ -17,6 +18,11 @@ export interface Me {
   tokenTenantId: string | null;
   /** The token's tenant or role is not what the database says: the UI renews the token. */
   tokenNeedsRefresh: boolean;
+  /**
+   * The user's change is still queued for the identity provider, so a renewed token would still show the old state:
+   * renewing helps only once this is false.
+   */
+  identityPending: boolean;
 }
 
 /** The membership role a token carries: tenant-admin before trader; platform-admin is none. */
@@ -42,6 +48,7 @@ export class GetMe {
       role,
       tokenTenantId: input.tokenTenantId,
       tokenNeedsRefresh: tenantId !== input.tokenTenantId || role !== tokenMembershipRole(input.tokenRoles),
+      identityPending: await this.store.isIdentitySyncPending(identitySyncKey("member", input.userId)),
     };
   }
 

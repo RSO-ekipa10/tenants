@@ -89,20 +89,87 @@ export interface OutboxRepository {
   markFailed(id: string, error: string): Promise<void>;
 }
 
+export type IdentitySyncKind = "tenant" | "member";
+
+/** Something the identity provider has to be made to match: an organization, or one user's memberships and roles. */
+export interface IdentitySyncItem {
+  /** "tenant/<tenantId>" or "member/<userId>"; one item per user covers all of that user's memberships. */
+  key: string;
+  kind: IdentitySyncKind;
+  /** The tenant id or the user id of the key. */
+  target: string;
+  /**
+   * From one counter for all keys, so never issued twice, also not after the key was finished and queued again.
+   * Finishing or failing an item names this version, so a late call about an old claim cannot touch a newer change.
+   */
+  version: number;
+  /** Failed attempts so far; the worker's backoff grows with them. */
+  attempts: number;
+}
+
+export interface IdentitySyncRepository {
+  /**
+   * Queues the key, due at once, under a version higher than any issued before. A key already queued keeps its row
+   * with the new version, no failed attempts and no error, so a change made while the old version is being worked on
+   * is never lost. A lease stays as it is: the new version waits until that work is done, never runs beside it.
+   */
+  enqueue(kind: IdentitySyncKind, target: string, now: Date): Promise<void>;
+}
+
 export interface Repositories {
   tenants: TenantRepository;
   memberships: MembershipRepository;
   invites: InviteRepository;
   outbox: OutboxRepository;
+  identitySync: IdentitySyncRepository;
 }
 
-export interface Store {
+/** The identity-sync queue as the worker sees it. Every call stands on its own, outside a transaction. */
+export interface IdentitySyncQueue {
+  /**
+   * Leases up to `limit` items that are due at `now` and not leased at `now`, oldest first, until `leaseUntil`, in one
+   * statement: two workers never get the same item. The due time stays. An item neither completed nor failed can be
+   * claimed again once its lease has ended.
+   */
+  claimIdentitySync(limit: number, leaseUntil: Date, now: Date): Promise<IdentitySyncItem[]>;
+  /**
+   * Deletes the item if it still has `version`. A row with a newer version (a change came in during the work) stays
+   * and loses its lease, so the next poll takes it.
+   */
+  completeIdentitySync(key: string, version: number): Promise<void>;
+  /**
+   * If the item still has `version`: counts the failure, keeps the error and makes it due at `retryAt`. Either way the
+   * lease ends; a newer version keeps its own state.
+   */
+  failIdentitySync(key: string, version: number, error: string, retryAt: Date): Promise<void>;
+  /** True while the key is queued: the identity provider may not match the database yet. */
+  isIdentitySyncPending(key: string): Promise<boolean>;
+}
+
+export interface Store extends IdentitySyncQueue {
   /** Outside a transaction: every call stands on its own. */
   readonly repositories: Repositories;
   /** All the work done through the given repositories commits together, or none of it does. */
   transaction<T>(work: (repositories: Repositories) => Promise<T>): Promise<T>;
   /** Cheap check that the store answers (readiness). */
   ping(): Promise<void>;
+}
+
+/**
+ * The identity provider holds what the tokens say about tenants and roles. Only the identity-sync worker calls it, never
+ * a request. Every method is idempotent, so calling it again is safe. It fails with IdentityProviderUnavailable (try
+ * again soon) or IdentityProviderRejected (the provider answered no: trying again helps only once someone fixed why).
+ */
+export interface IdentityProvider {
+  /** The organization of the tenant exists and holds its two groups, "tenant-admin" and "trader". */
+  ensureOrganization(tenantId: string, name: string): Promise<void>;
+  addMember(tenantId: string, userId: string): Promise<void>;
+  /**
+   * The user is in exactly one of the organization's two role groups, the one of `role` (token contract v2: the tenant
+   * role is a group of the token's organization). Other organizations and the realm roles stay as they are. The user
+   * has to be a member already.
+   */
+  setRole(tenantId: string, userId: string, role: Role): Promise<void>;
 }
 
 /** The message broker. The message id lets the broker drop a repeated publish of the same event. */
@@ -127,6 +194,7 @@ export interface Logger {
   error(fields: object, message?: string): void;
 }
 
+/** What the requests' use cases need. The identity provider is not part of it: no request calls it. */
 export interface UseCaseDeps {
   store: Store;
   clock: Clock;

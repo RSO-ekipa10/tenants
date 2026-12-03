@@ -1,0 +1,156 @@
+import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../usecases/errors.js";
+import type { Clock, IdentitySyncItem, IdentitySyncQueue, Logger } from "../../usecases/ports.js";
+
+/** What the worker runs for an item; ReconcileIdentity is the real one. */
+export interface ItemReconciler {
+  execute(item: IdentitySyncItem): Promise<void>;
+}
+
+/** Items claimed per poll: each takes a few provider calls with a timeout, so a batch fits well inside the lease. */
+export const DEFAULT_BATCH_SIZE = 5;
+/** How long a claimed item stays this worker's. */
+export const DEFAULT_LEASE_MS = 120_000;
+
+export interface IdentitySyncWorkerOptions {
+  queue: IdentitySyncQueue;
+  reconcile: ItemReconciler;
+  clock: Clock;
+  logger: Logger;
+  /** The pause between polls while the queue has nothing due. */
+  pollMs: number;
+  batchSize?: number;
+  leaseMs?: number;
+  /** The wait after an item's first failure while the provider is unavailable; it doubles with each further one. */
+  retryInitialMs?: number;
+  /** The longest of those waits. */
+  retryMaxMs?: number;
+  /** The wait after the provider refused an item: only a fix helps, so it is long and does not grow. */
+  rejectedRetryMs?: number;
+}
+
+export interface RunResult {
+  claimed: number;
+  /** Reconciled and taken off the queue (or left for a newer version). */
+  done: number;
+  /** Put back for a later attempt. */
+  failed: number;
+}
+
+/**
+ * The loop that makes the identity provider follow the database (ADR-054). Each poll claims the due items, runs the
+ * reconciler for each and completes it; a failure puts the item back with a backoff: doubling for an unavailable
+ * provider (a warning), long and fixed for a provider that refused (an error with the status), so a missing permission
+ * does not keep the provider busy.
+ *
+ * The claim leases the items, so two instances never work on one, and the items of a crashed instance come back when
+ * the lease ends. The lease has to outlast a batch; the worker also starts no further item of a batch once the lease
+ * has passed, since another instance may have it by then. Doing an item twice is harmless: every provider call is
+ * idempotent. A late completion of an old claim is too: versions are never reused, so it matches no newer row.
+ */
+export class IdentitySyncWorker {
+  private readonly batchSize: number;
+  private readonly leaseMs: number;
+  private readonly retryInitialMs: number;
+  private readonly retryMaxMs: number;
+  private readonly rejectedRetryMs: number;
+  private loop: Promise<void> | null = null;
+  private stopping = false;
+  private wakeUp: (() => void) | null = null;
+
+  constructor(private readonly options: IdentitySyncWorkerOptions) {
+    this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
+    this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
+    this.retryInitialMs = options.retryInitialMs ?? 1000;
+    this.retryMaxMs = options.retryMaxMs ?? 300_000;
+    this.rejectedRetryMs = options.rejectedRetryMs ?? 300_000;
+  }
+
+  /** One poll: claims a batch and works through it item by item. */
+  async runOnce(): Promise<RunResult> {
+    const { queue, reconcile, clock, logger } = this.options;
+    const now = clock.now();
+    const leaseEnd = now.getTime() + this.leaseMs;
+    const items = await queue.claimIdentitySync(this.batchSize, new Date(leaseEnd), now);
+    const result: RunResult = { claimed: items.length, done: 0, failed: 0 };
+    for (const item of items) {
+      // On shutdown the rest of the batch is left: its lease ends and it is due again.
+      if (this.stopping) break;
+      if (clock.now().getTime() >= leaseEnd) {
+        logger.warn({ left: items.length - result.done - result.failed }, "The batch's lease has run out; its other items wait for the next claim");
+        break;
+      }
+      try {
+        await reconcile.execute(item);
+        await queue.completeIdentitySync(item.key, item.version);
+        result.done += 1;
+      } catch (error) {
+        result.failed += 1;
+        await this.retryLater(item, error);
+      }
+    }
+    return result;
+  }
+
+  /** Starts polling until stop(). */
+  start(): void {
+    if (this.loop) return;
+    this.stopping = false;
+    this.loop = this.poll();
+  }
+
+  /** Ends the loop; waits for the item in progress, not for the rest of its batch. */
+  async stop(): Promise<void> {
+    this.stopping = true;
+    this.wakeUp?.();
+    await this.loop;
+    this.loop = null;
+    this.stopping = false;
+  }
+
+  private async retryLater(item: IdentitySyncItem, error: unknown): Promise<void> {
+    const { queue, clock, logger } = this.options;
+    const unavailable = error instanceof IdentityProviderUnavailable;
+    const delayMs = unavailable ? Math.min(this.retryMaxMs, this.retryInitialMs * 2 ** Math.min(item.attempts, 20)) : this.rejectedRetryMs;
+    const fields = { key: item.key, attempts: item.attempts + 1, retryInMs: delayMs, err: error };
+    if (unavailable) {
+      logger.warn(fields, "The identity provider is unavailable; the item will be tried again");
+    } else if (error instanceof IdentityProviderRejected) {
+      logger.error({ ...fields, status: error.status }, "The identity provider refused the item; it is tried again slowly until the cause is fixed");
+    } else {
+      logger.error(fields, "Reconciling the item failed; it is tried again slowly");
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    await queue.failIdentitySync(item.key, item.version, message, new Date(clock.now().getTime() + delayMs));
+  }
+
+  private async poll(): Promise<void> {
+    const { pollMs, logger } = this.options;
+    let queueFailures = 0;
+    while (!this.stopping) {
+      let pauseMs = pollMs;
+      try {
+        const { claimed } = await this.runOnce();
+        queueFailures = 0;
+        // A full batch: there is probably more, so no pause.
+        if (claimed >= this.batchSize) pauseMs = 0;
+      } catch (error) {
+        queueFailures += 1;
+        pauseMs = Math.min(30_000, pollMs * 2 ** Math.min(queueFailures, 16));
+        logger.error({ err: error }, "The identity-sync worker could not use the queue");
+      }
+      if (pauseMs > 0 && !this.stopping) await this.pause(pauseMs);
+    }
+  }
+
+  private pause(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        this.wakeUp = null;
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      this.wakeUp = done;
+    });
+  }
+}

@@ -29,6 +29,8 @@ export interface Config {
   adminInviteTtlHours: number;
   /** The relay's pause between two looks at an empty outbox. */
   outboxPollMs: number;
+  /** The identity-sync worker's pause between two looks at a queue with nothing due. */
+  identitySyncPollMs: number;
 }
 
 export class ConfigError extends Error {
@@ -110,6 +112,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     auth,
     adminInviteTtlHours: integer("INVITE_ADMIN_TTL_HOURS", 168, 1, 720),
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
+    identitySyncPollMs: integer("IDENTITY_SYNC_POLL_MS", 1000, 100, 60_000),
   };
   if (problems.length > 0) throw new ConfigError(problems);
   return config;

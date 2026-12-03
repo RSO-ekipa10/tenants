@@ -23,10 +23,13 @@ const roleChanges = (state: StoreState) => state.outbox.filter((row) => row.type
 const dataOf = (state: StoreState) => roleChanges(state).map((row) => row.payload.data as MemberRoleChangedData);
 const roleOf = (state: StoreState, userId: string) => state.memberships.find((m) => m.userId === userId)?.role;
 const adminsIn = (state: StoreState) => state.memberships.filter((m) => m.role === "tenant-admin").length;
+const queued = (state: StoreState, key: string) => state.identitySync.find((row) => row.key === key);
 
 describe("ChangeMemberRole", () => {
-  it("promotes a trader and writes MemberRoleChanged with both roles", async () => {
-    const { store, tenant, change } = await acme();
+  it("promotes a trader, writes MemberRoleChanged with both roles and queues the member again", async () => {
+    const { store, tenant, change, clock } = await acme();
+    const joined = queued(store.snapshot(), "member/user-1");
+    clock.tick();
 
     await expect(change("user-1", "tenant-admin", caller("admin-1", 9))).resolves.toMatchObject({ userId: "user-1", role: "tenant-admin" });
 
@@ -41,6 +44,10 @@ describe("ChangeMemberRole", () => {
       causationid: "req-9",
       data: { userId: "user-1", oldRole: "trader", newRole: "tenant-admin", changedBy: "admin-1" },
     });
+    // A newer version of the same item, due now: a worker still on the join must not finish this change with it.
+    const requeued = queued(state, "member/user-1");
+    expect(requeued).toMatchObject({ kind: "member", target: "user-1", dueAt: clock.now(), attempts: 0 });
+    expect(requeued?.version).toBeGreaterThan(joined?.version ?? Infinity);
   });
 
   it("answers a role the member already has with the row as it is, and writes nothing", async () => {

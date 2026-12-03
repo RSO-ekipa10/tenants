@@ -14,7 +14,7 @@ export interface ChangeMemberRoleInput {
 }
 
 /**
- * Sets a member's role and writes MemberRoleChanged, in one transaction.
+ * Sets a member's role, writes MemberRoleChanged and queues the user for the identity provider, in one transaction.
  *
  * The tenant row is locked before anything is read, which makes it a mutex for the role changes of that tenant.
  * Everything after the lock sees the current rows: whether the role is unchanged, how many admins there are, and the
@@ -27,7 +27,7 @@ export class ChangeMemberRole {
   execute(input: ChangeMemberRoleInput): Promise<Membership> {
     const { tenantId, userId, role, caller } = input;
 
-    return this.deps.store.transaction(async ({ tenants, memberships, outbox }) => {
+    return this.deps.store.transaction(async ({ tenants, memberships, outbox, identitySync }) => {
       // An unknown tenant looks like an unknown member: the path names a member.
       if ((await tenants.findById(tenantId, { lock: true })) === null) throw memberNotFound();
       const member = await memberships.find(tenantId, userId);
@@ -43,6 +43,8 @@ export class ChangeMemberRole {
       const event = memberRoleChangedEvent(change, eventContext(this.deps, caller, now));
       const updated = await memberships.updateRole(tenantId, userId, role, now);
       await outbox.add(outboxMessage("MemberRoleChanged", event, userId, now));
+      // The new role group in the identity provider follows from the worker; tokens show it after their next refresh.
+      await identitySync.enqueue("member", userId, now);
       return updated;
     });
   }

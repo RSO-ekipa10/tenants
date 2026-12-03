@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { responseErrors } from "../support/contracts.js";
 import { createHarness } from "../support/harness.js";
 import type { TokenOptions } from "../support/tokens.js";
@@ -223,7 +223,7 @@ describe("a tenant's own endpoints", () => {
     expectContract("/v1/invites/{code}/accept", "post", joined);
 
     const stale = await call("GET", "/v1/me", { token: { sub: "founder" } });
-    expect(stale.body).toEqual({ userId: "founder", tenantId, role: "tenant-admin", tokenTenantId: null, tokenNeedsRefresh: true });
+    expect(stale.body).toEqual({ userId: "founder", tenantId, role: "tenant-admin", tokenTenantId: null, tokenNeedsRefresh: true, identityPending: true });
     expectContract("/v1/me", "get", stale);
 
     const renewed = await call("GET", "/v1/me", { token: admin() });
@@ -319,6 +319,40 @@ describe("a tenant's own endpoints", () => {
     expect((await call("PUT", `/v1/tenants/${otherId}/members/founder/role`, { token: admin(), body: { role: "trader" } })).status).toBe(404);
     expect((await call("GET", `/v1/tenants/${tenantId}/members`, { token: trader })).status).toBe(403);
     expect((await call("PUT", `/v1/tenants/${tenantId}/members/member-a/role`, { token: trader, body: { role: "tenant-admin" } })).status).toBe(403);
+  });
+});
+
+describe("identity sync", () => {
+  /** Runs the worker until nothing is due; what fails stays queued for later. */
+  async function drain(): Promise<void> {
+    while ((await h.identitySync.runOnce()).claimed > 0);
+  }
+
+  afterEach(() => {
+    h.identity.available = true;
+  });
+
+  it("keeps answering while the identity provider is down, and /v1/me shows when it has caught up", async () => {
+    h.identity.available = false;
+    const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Vandelay", slug: "vandelay" } });
+    expect(created.status).toBe(201);
+    const tenantId = created.body?.["tenant"].id as string;
+    const joined = await call("POST", `/v1/invites/${created.body?.["adminInvite"].code as string}/accept`, { token: { sub: "art" } });
+    expect(joined.status).toBe(200);
+
+    await drain();
+    expect((await call("GET", "/v1/me", { token: { sub: "art" } })).body).toMatchObject({ tenantId, identityPending: true });
+    expect(h.identity.organizations.has(tenantId)).toBe(false);
+
+    h.identity.available = true;
+    // Past every retry wait.
+    h.clock.advanceMs(300_000);
+    await drain();
+
+    const me = await call("GET", "/v1/me", { token: { sub: "art" } });
+    expect(me.body).toMatchObject({ tenantId, identityPending: false });
+    expectContract("/v1/me", "get", me);
+    expect(h.identity.roleOf(tenantId, "art")).toBe("tenant-admin");
   });
 });
 

@@ -1,7 +1,7 @@
 import { natsSubject } from "../domain/events.js";
 import type { CloudEvent, EventContext, EventName } from "../domain/events.js";
 import { Conflict, NotFound, ValidationFailed } from "./errors.js";
-import type { Caller, IdGenerator, Keyset, OutboxMessage } from "./ports.js";
+import type { Caller, IdGenerator, IdentitySyncKind, Keyset, OutboxMessage } from "./ports.js";
 
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
@@ -18,6 +18,9 @@ export const eventContext = (deps: { ids: IdGenerator }, caller: Caller, now: Da
 export function outboxMessage(name: EventName, event: CloudEvent<unknown>, aggregateId: string, now: Date): OutboxMessage {
   return { id: event.id, aggregateId, subject: natsSubject(name, event.tenantid), type: event.type, payload: event, createdAt: now };
 }
+
+/** The queue key of a tenant's organization or of a user's memberships. */
+export const identitySyncKey = (kind: IdentitySyncKind, target: string): string => `${kind}/${target}`;
 
 export const alreadyMember = (): Conflict => new Conflict("already_member", "The user already is a member of this tenant");
 export const tenantNotFound = (): NotFound => new NotFound("tenant_not_found", "Tenant not found");

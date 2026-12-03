@@ -5,8 +5,8 @@ import type { Membership } from "../../domain/membership.js";
 import type { Role } from "../../domain/role.js";
 import type { Tenant, TenantStatus } from "../../domain/tenant.js";
 import { Conflict } from "../../usecases/errors.js";
-import type { OutboxRow, Repositories, Store } from "../../usecases/ports.js";
-import { alreadyMember, memberNotFound } from "../../usecases/support.js";
+import type { IdentitySyncItem, IdentitySyncKind, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
+import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/support.js";
 
 /** A pool or one client of a transaction: the repositories run their statements on either. */
 type Queryable = Pick<pg.Pool, "query">;
@@ -58,6 +58,23 @@ interface OutboxDbRow {
   attempts: number;
   last_error: string | null;
 }
+
+interface IdentitySyncDbRow {
+  key: string;
+  kind: IdentitySyncKind;
+  target: string;
+  // bigint: pg hands it over as a string.
+  version: string;
+  attempts: number;
+}
+
+const toIdentitySyncItem = (row: IdentitySyncDbRow): IdentitySyncItem => ({
+  key: row.key,
+  kind: row.kind,
+  target: row.target,
+  version: Number(row.version),
+  attempts: row.attempts,
+});
 
 const toTenant = (row: TenantRow): Tenant => ({
   id: row.id,
@@ -246,6 +263,24 @@ export function repositoriesOver(db: Queryable): Repositories {
         await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
       },
     },
+    identitySync: {
+      async enqueue(kind, target, now) {
+        // A queued key gets a new version and is due again; lease_until is left alone, so a run in progress keeps the
+        // key to itself. EXCLUDED.version is the value the insert already drew from the sequence: a second nextval
+        // here would skip one with every update.
+        await db.query(
+          `INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $4, $4)
+           ON CONFLICT (key) DO UPDATE
+             SET version = EXCLUDED.version,
+                 due_at = EXCLUDED.due_at,
+                 attempts = 0,
+                 last_error = NULL,
+                 updated_at = EXCLUDED.updated_at`,
+          [identitySyncKey(kind, target), kind, target, now],
+        );
+      },
+    },
   };
 }
 
@@ -274,6 +309,49 @@ export class PostgresStore implements Store {
 
   async ping(): Promise<void> {
     await this.pool.query("SELECT 1");
+  }
+
+  async claimIdentitySync(limit: number, leaseUntil: Date, now: Date): Promise<IdentitySyncItem[]> {
+    // SKIP LOCKED in the subquery: two workers claiming at once take different rows instead of waiting for each other.
+    const { rows } = await this.pool.query<IdentitySyncDbRow>(
+      `UPDATE shared.identity_sync
+          SET lease_until = $3
+        WHERE key IN (SELECT key FROM shared.identity_sync
+                       WHERE due_at <= $2 AND (lease_until IS NULL OR lease_until <= $2)
+                       ORDER BY due_at, key
+                       LIMIT $1
+                       FOR UPDATE SKIP LOCKED)
+       RETURNING key, kind, target, version, attempts`,
+      [limit, now, leaseUntil],
+    );
+    return rows.map(toIdentitySyncItem);
+  }
+
+  async completeIdentitySync(key: string, version: number): Promise<void> {
+    // The row goes only with the version that was worked on. A newer version stays and loses the lease, so the next
+    // poll takes it at once rather than after the lease. (Both parts of the statement see the row as it was before.)
+    await this.pool.query(
+      `WITH finished AS (DELETE FROM shared.identity_sync WHERE key = $1 AND version = $2 RETURNING key)
+       UPDATE shared.identity_sync SET lease_until = NULL WHERE key = $1 AND version <> $2`,
+      [key, version],
+    );
+  }
+
+  async failIdentitySync(key: string, version: number, error: string, retryAt: Date): Promise<void> {
+    await this.pool.query(
+      `UPDATE shared.identity_sync
+          SET attempts = CASE WHEN version = $2 THEN attempts + 1 ELSE attempts END,
+              last_error = CASE WHEN version = $2 THEN $3::text ELSE last_error END,
+              due_at = CASE WHEN version = $2 THEN $4::timestamptz ELSE due_at END,
+              lease_until = NULL
+        WHERE key = $1`,
+      [key, version, error, retryAt],
+    );
+  }
+
+  async isIdentitySyncPending(key: string): Promise<boolean> {
+    const { rowCount } = await this.pool.query("SELECT 1 FROM shared.identity_sync WHERE key = $1", [key]);
+    return (rowCount ?? 0) > 0;
   }
 }
 

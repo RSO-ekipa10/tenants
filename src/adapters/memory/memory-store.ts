@@ -2,17 +2,27 @@ import type { InviteCode } from "../../domain/invite.js";
 import type { Membership } from "../../domain/membership.js";
 import type { Tenant } from "../../domain/tenant.js";
 import { Conflict, NotFound } from "../../usecases/errors.js";
-import type { Keyset, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
-import { alreadyMember, memberNotFound } from "../../usecases/support.js";
+import type { IdentitySyncItem, Keyset, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
+import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/support.js";
+
+/** A row of the identity-sync queue, as the table holds it. */
+export interface IdentitySyncRow extends IdentitySyncItem {
+  dueAt: Date;
+  leaseUntil: Date | null;
+  lastError: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
 
 export interface StoreState {
   tenants: Tenant[];
   memberships: Membership[];
   invites: InviteCode[];
   outbox: OutboxRow[];
+  identitySync: IdentitySyncRow[];
 }
 
-const emptyState = (): StoreState => ({ tenants: [], memberships: [], invites: [], outbox: [] });
+const emptyState = (): StoreState => ({ tenants: [], memberships: [], invites: [], outbox: [], identitySync: [] });
 
 const compare = (a: Keyset, b: Keyset): number => a.at.getTime() - b.at.getTime() || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
 
@@ -37,9 +47,10 @@ function updateOutboxRow(state: StoreState, id: string, change: (row: OutboxRow)
 
 /**
  * Repositories over whatever state the getter returns: the committed one, or a transaction's draft. Transactions run
- * one at a time here, so the lock options have nothing to do.
+ * one at a time here, so the lock options have nothing to do. `nextVersion` is the queue's sequence: like a database
+ * sequence it lives outside the transactions, so a rolled-back enqueue still uses its number up.
  */
-function repositoriesOver(state: () => StoreState): Repositories {
+function repositoriesOver(state: () => StoreState, nextVersion: () => number): Repositories {
   return {
     tenants: {
       insert(tenant) {
@@ -124,23 +135,82 @@ function repositoriesOver(state: () => StoreState): Repositories {
         return done(undefined);
       },
     },
+    identitySync: {
+      enqueue(kind, target, now) {
+        const key = identitySyncKey(kind, target);
+        const rows = state().identitySync;
+        const index = rows.findIndex((row) => row.key === key);
+        const fresh = { version: nextVersion(), dueAt: now, attempts: 0, lastError: null, updatedAt: now };
+        const current = rows[index];
+        // The lease of a queued row stays: the new version waits for the work in progress.
+        if (current) rows[index] = { ...current, ...fresh };
+        else rows.push({ key, kind, target, ...fresh, leaseUntil: null, createdAt: now });
+        return done(undefined);
+      },
+    },
   };
 }
+
+const asItem = ({ key, kind, target, version, attempts }: IdentitySyncRow): IdentitySyncItem => ({ key, kind, target, version, attempts });
 
 /** The store of the unit tests and of local runs without a database. */
 export class MemoryStore implements Store {
   private state = emptyState();
-  // One transaction at a time, each on a copy that replaces the state only when the work succeeds.
+  private lastVersion = 0;
+  private readonly nextVersion = (): number => (this.lastVersion += 1);
+  // One transaction or queue call at a time; a transaction works on a copy that replaces the state only when it
+  // succeeds, so a queue call in between would otherwise be overwritten by its commit.
   private tail: Promise<unknown> = Promise.resolve();
-  readonly repositories: Repositories = repositoriesOver(() => this.state);
+  readonly repositories: Repositories = repositoriesOver(() => this.state, this.nextVersion);
 
   transaction<T>(work: (repositories: Repositories) => Promise<T>): Promise<T> {
-    const run = this.tail.then(async () => {
+    return this.inTurn(async () => {
       const draft = structuredClone(this.state);
-      const result = await work(repositoriesOver(() => draft));
+      const result = await work(repositoriesOver(() => draft, this.nextVersion));
       this.state = draft;
       return result;
     });
+  }
+
+  claimIdentitySync(limit: number, leaseUntil: Date, now: Date): Promise<IdentitySyncItem[]> {
+    return this.inTurn(() => {
+      const claimable = this.state.identitySync
+        .filter((row) => row.dueAt <= now && (row.leaseUntil === null || row.leaseUntil <= now))
+        .sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime() || a.key.localeCompare(b.key))
+        .slice(0, limit);
+      for (const row of claimable) row.leaseUntil = leaseUntil;
+      return claimable.map(asItem);
+    });
+  }
+
+  completeIdentitySync(key: string, version: number): Promise<void> {
+    return this.inTurn(() => {
+      const rows = this.state.identitySync;
+      const row = rows.find((candidate) => candidate.key === key);
+      if (row?.version === version) rows.splice(rows.indexOf(row), 1);
+      else if (row) row.leaseUntil = null;
+    });
+  }
+
+  failIdentitySync(key: string, version: number, error: string, retryAt: Date): Promise<void> {
+    return this.inTurn(() => {
+      const row = this.state.identitySync.find((candidate) => candidate.key === key);
+      if (!row) return;
+      row.leaseUntil = null;
+      if (row.version !== version) return;
+      row.attempts += 1;
+      row.lastError = error;
+      row.dueAt = retryAt;
+    });
+  }
+
+  isIdentitySyncPending(key: string): Promise<boolean> {
+    return this.inTurn(() => this.state.identitySync.some((row) => row.key === key));
+  }
+
+  /** Runs after everything queued before it. */
+  private inTurn<T>(work: () => T | Promise<T>): Promise<T> {
+    const run = this.tail.then(work);
     this.tail = run.catch(() => undefined);
     return run;
   }

@@ -4,10 +4,10 @@ import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import { Conflict, ValidationFailed } from "../../src/usecases/errors.js";
 import { caller, createCore, storeFailingAtCommit } from "../support/harness.js";
 
-const EMPTY = { tenants: [], memberships: [], invites: [], outbox: [] };
+const EMPTY = { tenants: [], memberships: [], invites: [], outbox: [], identitySync: [] };
 
 describe("CreateTenant", () => {
-  it("stores the tenant, a one-time admin invite and TenantCreated together", async () => {
+  it("stores the tenant, a one-time admin invite, TenantCreated and its identity-sync item together", async () => {
     const { useCases, store } = createCore();
 
     const { tenant, adminInvite } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
@@ -38,6 +38,9 @@ describe("CreateTenant", () => {
       causationid: "req-1",
       data: { tenantId: tenant.id, name: "Acme", slug: "acme" },
     });
+    expect(state.identitySync).toEqual([
+      expect.objectContaining({ key: `tenant/${tenant.id}`, kind: "tenant", target: tenant.id, dueAt: tenant.createdAt, leaseUntil: null, attempts: 0 }),
+    ]);
   });
 
   it("refuses a slug that is taken and changes nothing", async () => {
@@ -70,6 +73,7 @@ describe("CreateTenant", () => {
     expect(state.tenants.map((tenant) => tenant.name)).toEqual(["Winner"]);
     expect(state.invites).toHaveLength(1);
     expect(state.outbox).toHaveLength(1);
+    expect(state.identitySync).toHaveLength(1);
   });
 
   it("writes nothing when the transaction fails", async () => {

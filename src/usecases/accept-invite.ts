@@ -20,8 +20,8 @@ const notFound = () => new NotFound("invite_not_found", "Invite not found");
 
 /**
  * A user joins the invite's tenant; members of other tenants too, one membership per tenant. The usual refusals are
- * answered before any transaction. The transaction locks the invite row, checks it again, adds the membership,
- * counts the use and writes MemberJoined.
+ * answered before any transaction. The transaction locks the invite row, checks it again, adds the membership, counts
+ * the use, writes MemberJoined and queues the user for the identity provider, which the worker updates afterwards.
  */
 export class AcceptInvite {
   constructor(private readonly deps: UseCaseDeps) {}
@@ -52,6 +52,7 @@ export class AcceptInvite {
         await repositories.invites.incrementUses(codeHash);
         const event = memberJoinedEvent(membership, eventContext(this.deps, input.caller, now));
         await repositories.outbox.add(outboxMessage("MemberJoined", event, userId, now));
+        await repositories.identitySync.enqueue("member", userId, now);
         return answer(membership);
       });
     } catch (error) {

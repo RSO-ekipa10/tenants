@@ -1,5 +1,7 @@
 import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
+import { IdentitySyncWorker } from "./adapters/identity-sync/worker.js";
+import { FakeIdentityProvider } from "./adapters/memory/fake-identity-provider.js";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
@@ -16,7 +18,8 @@ import { CreateTenant } from "./usecases/create-tenant.js";
 import { GetMe } from "./usecases/get-me.js";
 import { ListMembers } from "./usecases/list-members.js";
 import { ListTenants } from "./usecases/list-tenants.js";
-import type { EventPublisher, Store, UseCaseDeps } from "./usecases/ports.js";
+import type { EventPublisher, IdentityProvider, Store, UseCaseDeps } from "./usecases/ports.js";
+import { ReconcileIdentity } from "./usecases/reconcile-identity.js";
 import { buildApp } from "./web/app.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
@@ -76,6 +79,9 @@ async function main(): Promise<void> {
     publisher = new MemoryEventPublisher(logger);
   }
 
+  // Until the Keycloak adapter is configured the provider lives in memory: the queue and the worker still run.
+  const identity: IdentityProvider = new FakeIdentityProvider();
+
   const app = buildApp({
     logger,
     useCases: {
@@ -97,11 +103,19 @@ async function main(): Promise<void> {
     },
     health: { ping: () => store.ping() },
   });
-  // Background loop: the relay publishes the outbox.
+  // Background loops: the relay publishes the outbox, the worker makes the identity provider follow the database.
   const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs });
+  const identitySync = new IdentitySyncWorker({
+    queue: store,
+    reconcile: new ReconcileIdentity({ store, identity }),
+    clock: systemClock,
+    logger,
+    pollMs: config.identitySyncPollMs,
+  });
 
   await app.listen({ host: "0.0.0.0", port: config.port });
   relay.start();
+  identitySync.start();
 }
 
 main().catch((error: unknown) => {

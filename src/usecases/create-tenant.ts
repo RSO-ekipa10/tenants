@@ -26,7 +26,11 @@ export interface CreateTenantResult {
   adminInvite: IssuedInvite;
 }
 
-/** A platform admin creates a tenant: the tenant, its one-time admin invite and TenantCreated in one transaction. */
+/**
+ * A platform admin creates a tenant: the tenant, its one-time admin invite, TenantCreated and an identity-sync item in
+ * one transaction. The identity provider is not called; the worker creates the organization afterwards (ADR-054), so a
+ * failed request leaves nothing in the provider and a provider outage does not fail the request.
+ */
 export class CreateTenant {
   constructor(
     private readonly deps: UseCaseDeps,
@@ -54,6 +58,7 @@ export class CreateTenant {
       await repositories.tenants.insert(tenant);
       await repositories.invites.insert(invite);
       await repositories.outbox.add(outboxMessage("TenantCreated", event, tenant.id, now));
+      await repositories.identitySync.enqueue("tenant", tenant.id, now);
     });
 
     return { tenant, adminInvite: { code, role: invite.role, maxUses: invite.maxUses, expiresAt: invite.expiresAt } };

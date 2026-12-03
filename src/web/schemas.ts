@@ -91,6 +91,7 @@ export const schemas = {
           role: { type: ["string", "null"], enum: ["trader", "tenant-admin", null] },
           tokenTenantId: nullableText,
           tokenNeedsRefresh: { type: "boolean" },
+          identityPending: { type: "boolean" },
         },
       },
       ...errorResponses,

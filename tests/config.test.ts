@@ -33,6 +33,7 @@ describe("loadConfig", () => {
       natsUrl: production.NATS_URL,
       adminInviteTtlHours: 168,
       outboxPollMs: 300,
+      identitySyncPollMs: 1000,
       auth: {
         jwksUrl: production.AUTH_JWKS_URL,
         issuer: production.AUTH_ISSUER,
@@ -54,6 +55,7 @@ describe("loadConfig", () => {
       AUTH_TENANT_CLAIM: "org",
       INVITE_ADMIN_TTL_HOURS: "24",
       OUTBOX_POLL_MS: "1000",
+      IDENTITY_SYNC_POLL_MS: "250",
     });
     expect(config).toMatchObject({
       appEnv: "dev",
@@ -63,6 +65,7 @@ describe("loadConfig", () => {
       databasePoolMax: 12,
       adminInviteTtlHours: 24,
       outboxPollMs: 1000,
+      identitySyncPollMs: 250,
       auth: expect.objectContaining({ rolesClaim: "resource_access.chance.roles", tenantClaim: "org" }),
     });
   });
@@ -118,6 +121,10 @@ describe("loadConfig", () => {
 
   it.each(["49", "60001", "soon"])("refuses OUTBOX_POLL_MS=%s", (ms) => {
     expect(problemsOf({ ...production, OUTBOX_POLL_MS: ms })).toEqual([expect.stringContaining("OUTBOX_POLL_MS")]);
+  });
+
+  it.each(["99", "60001", "now"])("refuses IDENTITY_SYNC_POLL_MS=%s", (ms) => {
+    expect(problemsOf({ ...production, IDENTITY_SYNC_POLL_MS: ms })).toEqual([expect.stringContaining("IDENTITY_SYNC_POLL_MS")]);
   });
 
   it("takes a NATS URL with nats:// or tls:// only", () => {
