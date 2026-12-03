@@ -22,9 +22,13 @@ export interface Config {
   /** Null only with APP_ENV=local: the data then stays in memory. */
   databaseUrl: string | null;
   databasePoolMax: number;
+  /** Null only with APP_ENV=local: the events are then logged, not published. */
+  natsUrl: string | null;
   auth: AuthConfig;
   /** How long the admin invite of a new tenant stays usable. */
   adminInviteTtlHours: number;
+  /** The relay's pause between two looks at an empty outbox. */
+  outboxPollMs: number;
 }
 
 export class ConfigError extends Error {
@@ -61,22 +65,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const appEnv = text("APP_ENV") ?? "production";
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(appEnv)) problems.push("APP_ENV must be lowercase letters, digits and dashes");
   const isLocal = appEnv === "local";
-  /** Production needs the value; a local run falls back to `local`. */
-  const required = (name: string, local: string, what: string): string => {
+  /** Production needs the value; a local run may leave it out and gets null. */
+  const unlessLocal = (name: string, what: string): string | null => {
     const value = text(name);
-    if (value !== undefined) return value;
-    if (!isLocal) problems.push(`${name} is required (${what}); only APP_ENV=local may leave it out`);
-    return local;
+    if (value === undefined && !isLocal) problems.push(`${name} is required (${what}); only APP_ENV=local may leave it out`);
+    return value ?? null;
   };
+  /** Production needs the value; a local run falls back to `local`. */
+  const required = (name: string, local: string, what: string): string => unlessLocal(name, what) ?? local;
   /** The value when its protocol is one of these; the problem is named, never the value (it may hold a password). */
-  const urlOf = (name: string, value: string, protocols: readonly string[]): string => {
-    const protocol = URL.canParse(value) ? new URL(value).protocol : "";
-    if (!protocols.includes(protocol)) problems.push(`${name} must be a URL starting with ${protocols.map((p) => `${p}//`).join(" or ")}`);
+  const urlOf = <T extends string | null>(name: string, value: T, protocols: readonly string[]): T => {
+    const protocol = value !== null && URL.canParse(value) ? new URL(value).protocol : "";
+    if (value !== null && !protocols.includes(protocol)) {
+      problems.push(`${name} must be a URL starting with ${protocols.map((p) => `${p}//`).join(" or ")}`);
+    }
     return value;
   };
   const httpUrl = (name: string, value: string): string => urlOf(name, value, ["http:", "https:"]);
-  const databaseText = text("DATABASE_URL");
-  if (databaseText === undefined && !isLocal) problems.push("DATABASE_URL is required (the connection string of the service's PostgreSQL database); only APP_ENV=local may leave it out");
+  const databaseUrl = urlOf("DATABASE_URL", unlessLocal("DATABASE_URL", "the connection string of the service's PostgreSQL database"), [
+    "postgres:",
+    "postgresql:",
+  ]);
+  const natsUrl = urlOf("NATS_URL", unlessLocal("NATS_URL", "the NATS server"), ["nats:", "tls:"]);
 
   const logLevel = text("LOG_LEVEL") ?? "info";
   if (!LOG_LEVELS.includes(logLevel)) problems.push(`LOG_LEVEL must be one of: ${LOG_LEVELS.join(", ")}`);
@@ -94,10 +104,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     isLocal,
     port: integer("PORT", 8080, 1, 65535),
     logLevel,
-    databaseUrl: databaseText === undefined ? null : urlOf("DATABASE_URL", databaseText, ["postgres:", "postgresql:"]),
+    databaseUrl,
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
+    natsUrl,
     auth,
     adminInviteTtlHours: integer("INVITE_ADMIN_TTL_HOURS", 168, 1, 720),
+    outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
   };
   if (problems.length > 0) throw new ConfigError(problems);
   return config;

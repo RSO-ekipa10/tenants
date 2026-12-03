@@ -20,6 +20,8 @@ env:
   APP_ENV: production
   LOG_LEVEL: info
   DATABASE_POOL_MAX: "5"
+  NATS_URL: nats://nats:4222
+  OUTBOX_POLL_MS: "300"
   # Keys from identity's Service inside the cluster; the issuer is the address the browser signs in at.
   AUTH_JWKS_URL: http://identity:8080/realms/chance/protocol/openid-connect/certs
   AUTH_ISSUER: http://localhost:8081/realms/chance
