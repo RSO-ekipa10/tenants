@@ -5,6 +5,7 @@ import type { CreateInvite } from "../usecases/create-invite.js";
 import type { CreateTenant } from "../usecases/create-tenant.js";
 import type { GetMe } from "../usecases/get-me.js";
 import type { ListMembers } from "../usecases/list-members.js";
+import type { ListMyOrganizations } from "../usecases/list-my-organizations.js";
 import type { ListTenants } from "../usecases/list-tenants.js";
 import type { Caller } from "../usecases/ports.js";
 import { requireAuth } from "./auth.js";
@@ -13,6 +14,7 @@ export interface UseCases {
   createTenant: CreateTenant;
   listTenants: ListTenants;
   getMe: GetMe;
+  listMyOrganizations: ListMyOrganizations;
   createInvite: CreateInvite;
   acceptInvite: AcceptInvite;
   listMembers: ListMembers;

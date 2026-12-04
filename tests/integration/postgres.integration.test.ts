@@ -19,6 +19,7 @@ import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import { GetMe } from "../../src/usecases/get-me.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
+import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import type { OutboxMessage, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
@@ -264,6 +265,29 @@ describe("use cases over PostgreSQL", () => {
     expect(await count("SELECT 1 FROM shared.memberships WHERE user_id = 'user-1'")).toBe(2);
     expect((await pool.query("SELECT sum(uses)::int AS used FROM shared.invite_codes")).rows).toEqual([{ used: 2 }]);
     expect(await count("SELECT 1 FROM shared.identity_sync WHERE kind = 'member'")).toBe(1);
+  });
+
+  it("list a user's organizations in the order of joining, page by page", async () => {
+    const deps = depsOver(store);
+    const create = new CreateTenant(deps, 168);
+    const accept = new AcceptInvite(deps);
+    const joined: string[] = [];
+    for (const slug of ["one", "two", "three"]) {
+      const { tenant, adminInvite } = await create.execute({ name: slug, slug, caller: caller("platform-1") });
+      await accept.execute({ code: adminInvite.code, caller: caller("user-1") });
+      joined.push(tenant.id);
+      (deps.clock as TestClock).tick();
+    }
+    const list = new ListMyOrganizations(store);
+
+    const first = await list.execute({ userId: "user-1", limit: 2 });
+    const second = await list.execute({ userId: "user-1", limit: 2, cursor: first.nextCursor ?? undefined });
+
+    expect([...first.items, ...second.items].map((item) => item.tenantId)).toEqual(joined);
+    expect(second.nextCursor).toBeNull();
+    expect(first.items.every((item) => item.role === "tenant-admin" && item.alias === item.tenantId)).toBe(true);
+    expect(first.identityPending).toBe(true);
+    expect((await list.execute({ userId: "nobody" })).items).toEqual([]);
   });
 
   it("show the joined membership with its tenant to GetMe", async () => {

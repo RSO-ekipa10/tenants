@@ -12,6 +12,7 @@ import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import { GetMe } from "../../src/usecases/get-me.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
+import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import type { Caller, Clock, IdGenerator, IdentitySyncQueue, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
@@ -130,6 +131,7 @@ export function createCore() {
     createTenant: new CreateTenant(deps, 168),
     listTenants: new ListTenants(store),
     getMe: new GetMe(store),
+    listMyOrganizations: new ListMyOrganizations(store),
     createInvite: new CreateInvite(deps),
     acceptInvite: new AcceptInvite(deps),
     listMembers: new ListMembers(store),

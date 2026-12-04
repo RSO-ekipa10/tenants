@@ -6,9 +6,12 @@ info:
     Tenant registry of Chance: organizations, invite codes, memberships and roles.
 
     - Every endpoint except the health probes needs a bearer JWT of the identity provider.
-    - A token names one organization or none. The tenant of a tenant-scoped call comes from the token only (claim
-      `organization`), never from the request: a tenant-scoped path whose `{id}` is not the token's tenant answers
-      `404`.
+    - A user may belong to several organizations, one membership in each with a role of its own. A token names one
+      organization or none (the web app signs in with the scope `chance-organization:<alias>`). The tenant of a
+      tenant-scoped call comes from the token only (claim `organization`), never from the request: a tenant-scoped
+      path whose `{id}` is not the token's tenant answers `404`. `GET /v1/me/organizations` and
+      `POST /v1/invites/{code}/accept` also work with a token without an organization: that is how a user finds and
+      joins the organizations to sign in to.
     - The role in an organization is a group of that organization in the identity provider (`tenant-admin` or
       `trader`); tenant roles are never realm roles.
     - Errors are RFC 9457 `application/problem+json`.
@@ -25,7 +28,7 @@ tags:
   - name: Tenants
     description: Platform administration of organizations
   - name: Me
-    description: The caller's own membership
+    description: The caller's own memberships
   - name: Members
     description: Invites and members of one tenant
   - name: Health
@@ -101,7 +104,8 @@ paths:
       description: |
         Any valid token. `tenantId` and `role` come from the memberships table: the membership in the token's
         organization or, for a token without one, the user's only membership if there is exactly one (so a client
-        that has just joined learns that its token is behind). `tokenNeedsRefresh` is true when the token's tenant
+        that has just joined learns that its token is behind), null if there are none or several (the client then
+        picks one from `GET /v1/me/organizations`). `tokenNeedsRefresh` is true when the token's tenant
         or role differs from that membership; the web UI then renews the token. `identityPending` is true while the
         user's last change waits for the identity provider: a token renewed before then still shows the old state.
       responses:
@@ -111,6 +115,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/me/organizations:
+    get:
+      tags: [Me]
+      operationId: listMyOrganizations
+      summary: The organizations I belong to
+      description: |
+        Any valid token, with or without an organization: the list comes from the memberships table, so a user who
+        signed in without one finds the organizations to sign in to (scope `chance-organization:<alias>`). Oldest
+        membership first, in pages of `limit` (at most 100; nothing bounds how many organizations a user joins).
+        `identityPending` is true while the identity provider may still lack one of the memberships: signing in to an
+        organization joined a moment ago can fail until it is false.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: One page of the caller's organizations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
@@ -538,6 +569,40 @@ components:
         identityPending:
           type: boolean
           description: The user's last change is not in the identity provider yet; renew the token once it is false
+    Organization:
+      type: object
+      required: [alias, tenantId, name, slug, role, joinedAt]
+      properties:
+        alias:
+          type: string
+          description: The organization's alias in the identity provider, the part after `chance-organization:` in the sign-in scope; the same as `tenantId`
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Display name of the organization
+        slug:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        joinedAt:
+          type: string
+          format: date-time
+    OrganizationPage:
+      type: object
+      required: [items, nextCursor, identityPending]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Organization'
+        nextCursor:
+          type: [string, 'null']
+          description: Null on the last page
+        identityPending:
+          type: boolean
+          description: The user's last change is not in the identity provider yet (see `GET /v1/me`)
     CreateInviteRequest:
       type: object
       additionalProperties: false

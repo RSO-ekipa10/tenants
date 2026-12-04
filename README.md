@@ -14,6 +14,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `POST /v1/tenants` | platform admin | Create a tenant; the answer holds its one-time `tenant-admin` invite code |
 | `GET /v1/tenants` | platform admin | List the tenants, oldest first, with a cursor |
 | `GET /v1/me` | any valid token | My membership in the token's organization (a token without one shows the only membership, if there is exactly one); `tokenNeedsRefresh` tells the web UI to renew the token after a change, `identityPending` that the identity provider has not caught up with it yet |
+| `GET /v1/me/organizations` | any valid token | The organizations I belong to with my role in each, oldest membership first, in pages; the web app picks the one to sign in to (scope `chance-organization:<alias>`, the alias is the tenant id) |
 | `POST /v1/tenants/{id}/invites` | tenant admin of `{id}` | Create an invite code (role, uses, lifetime) |
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |

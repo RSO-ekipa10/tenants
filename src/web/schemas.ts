@@ -46,6 +46,11 @@ const member = {
   properties: { userId: text, role, joinedAt: dateTime },
 } as const;
 
+const organization = {
+  type: "object",
+  properties: { alias: text, tenantId: uuid, name: text, slug: text, role, joinedAt: dateTime },
+} as const;
+
 const membership = {
   type: "object",
   properties: { tenantId: uuid, userId: text, role, joinedAt: dateTime, updatedAt: dateTime },
@@ -94,6 +99,13 @@ export const schemas = {
           identityPending: { type: "boolean" },
         },
       },
+      ...errorResponses,
+    },
+  },
+  listMyOrganizations: {
+    querystring: pageQuery,
+    response: {
+      200: { type: "object", properties: { ...pageOf(organization).properties, identityPending: { type: "boolean" } } },
       ...errorResponses,
     },
   },

@@ -19,6 +19,7 @@ import { CreateInvite } from "./usecases/create-invite.js";
 import { CreateTenant } from "./usecases/create-tenant.js";
 import { GetMe } from "./usecases/get-me.js";
 import { ListMembers } from "./usecases/list-members.js";
+import { ListMyOrganizations } from "./usecases/list-my-organizations.js";
 import { ListTenants } from "./usecases/list-tenants.js";
 import type { EventPublisher, IdentityProvider, Store, UseCaseDeps } from "./usecases/ports.js";
 import { ReconcileIdentity } from "./usecases/reconcile-identity.js";
@@ -99,6 +100,7 @@ async function main(): Promise<void> {
       createTenant: new CreateTenant(deps, config.adminInviteTtlHours),
       listTenants: new ListTenants(store),
       getMe: new GetMe(store),
+      listMyOrganizations: new ListMyOrganizations(store),
       createInvite: new CreateInvite(deps),
       acceptInvite: new AcceptInvite(deps),
       listMembers: new ListMembers(store),
