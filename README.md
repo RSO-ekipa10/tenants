@@ -53,7 +53,9 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) (AsyncAPI 3
 Each event is a CloudEvent 1.0 on NATS JetStream, in the stream `TENANTS` under `chance.tenants.<Event>.<tenantId>`.
 The use case writes it to the `outbox` table in the transaction of the change itself, and a relay inside the service
 publishes the table's rows in order and marks them (transactional outbox). A change therefore never lands without its
-event, and no event goes out for a change that was rolled back. The service starts without the broker; until NATS
+event, and no event goes out for a change that was rolled back. With several replicas (a rolling update runs two) only
+one relay publishes at a time: its claim holds a PostgreSQL advisory lock until its transaction ends, and the claims of
+the others come back empty meanwhile, so a tenant's events keep their order. The service starts without the broker; until NATS
 answers, the events wait in the table.
 
 ## Identity provider

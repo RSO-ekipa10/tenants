@@ -20,7 +20,9 @@ export interface RunResult {
 
 /**
  * The relay of the transactional outbox (REL-01, ADR-031). Each poll claims a batch of unpublished rows in one
- * transaction, publishes them oldest first and marks each one published. The first failed publish ends the batch, so a
+ * transaction, publishes them oldest first and marks each one published. With several replicas only one relay gets
+ * rows at a time: the claim of the others comes back empty until its transaction ends, so the order holds across
+ * instances too. The first failed publish ends the batch, so a
  * later event never overtakes an earlier one: the row counts the attempt and the loop backs off. Delivery is at least
  * once, and the event id is the message id that the broker and the consumers drop repeats by.
  */

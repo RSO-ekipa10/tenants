@@ -343,6 +343,52 @@ describe("outbox", () => {
     return { id, aggregateId: T1, subject: `chance.tenants.TenantCreated.${T1}`, type: payload.type, payload, createdAt };
   };
 
+  const addEvents = (count: number) =>
+    store.transaction(async (r) => {
+      for (let n = 1; n <= count; n += 1) await r.outbox.add(message(n));
+    });
+
+  it("lets one relay claim at a time: a second claim gets nothing until the first transaction ends", async () => {
+    await addEvents(3);
+
+    const [first, second] = await store.transaction(async (r) => {
+      const claimed = await r.outbox.claimBatch(2);
+      return [claimed, await store.transaction((other) => other.outbox.claimBatch(2))];
+    });
+
+    expect(first?.map((row) => row.id)).toEqual([message(1).id, message(2).id]);
+    expect(second).toEqual([]);
+    await expect(store.transaction((r) => r.outbox.claimBatch(5))).resolves.toHaveLength(3);
+  });
+
+  it("frees the lock when the claiming transaction fails", async () => {
+    await addEvents(1);
+    await expect(
+      store.transaction(async (r) => {
+        await r.outbox.claimBatch(5);
+        throw new Error("the publish broke down");
+      }),
+    ).rejects.toThrow("the publish broke down");
+
+    await expect(store.transaction((r) => r.outbox.claimBatch(5))).resolves.toHaveLength(1);
+  });
+
+  it("keeps the order with two relays running at once", async () => {
+    await addEvents(12);
+    const publisher = new MemoryEventPublisher();
+    const publish = publisher.publish.bind(publisher);
+    // Slow enough that the other relay polls while a batch is still on its way.
+    publisher.publish = async (subject, event, messageId) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await publish(subject, event, messageId);
+    };
+    const relays = [1, 2].map(() => new OutboxRelay({ store, publisher, clock: new TestClock(), logger, pollMs: 10, batchSize: 3 }));
+
+    while (publisher.published.length < 12) await Promise.all(relays.map((relay) => relay.runOnce()));
+
+    expect(publisher.published.map((published) => published.messageId)).toEqual(Array.from({ length: 12 }, (_, n) => message(n + 1).id));
+  });
+
   it("is drained in order by the relay, which records a failed attempt and marks what it published", async () => {
     // Written in reverse: the claim orders by created_at, not by insertion.
     await store.transaction(async (r) => {

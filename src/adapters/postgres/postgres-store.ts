@@ -8,6 +8,9 @@ import { Conflict } from "../../usecases/errors.js";
 import type { IdentitySyncItem, IdentitySyncKind, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
 import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/support.js";
 
+// The advisory lock of the outbox claim. Advisory keys share one space per database; the migration lock is 726_001.
+export const OUTBOX_RELAY_LOCK_KEY = 726_002;
+
 /** A pool or one client of a transaction: the repositories run their statements on either. */
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -245,7 +248,12 @@ export function repositoriesOver(db: Queryable): Repositories {
         );
       },
       async claimBatch(limit) {
-        // SKIP LOCKED: rows another relay has claimed are passed over instead of waited for.
+        // One relay at a time, or two replicas (a rolling update runs two) publish batches side by side and a tenant's
+        // events can arrive out of order. The lock ends with the transaction, also when the connection breaks, so a
+        // crashed relay cannot keep it; outside a transaction it would end at once.
+        const { rows: lock } = await db.query<{ held: boolean }>("SELECT pg_try_advisory_xact_lock($1) AS held", [OUTBOX_RELAY_LOCK_KEY]);
+        if (lock[0]?.held !== true) return [];
+        // SKIP LOCKED as well: a row that a transaction outside the relay holds is passed over instead of waited for.
         const { rows } = await db.query<OutboxDbRow>(
           `SELECT * FROM shared.outbox
             WHERE published_at IS NULL

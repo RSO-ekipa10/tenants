@@ -80,8 +80,9 @@ export interface OutboxRow extends OutboxMessage {
 export interface OutboxRepository {
   add(message: OutboxMessage): Promise<void>;
   /**
-   * Unpublished rows, oldest first, locked until the transaction ends. Call it inside a transaction: outside one the
-   * locks are gone as soon as the rows are read.
+   * Unpublished rows, oldest first, locked until the transaction ends; none while another transaction has a claim, so
+   * only one relay publishes at a time. Call it inside a transaction: outside one the locks are gone as soon as the
+   * rows are read.
    */
   claimBatch(limit: number): Promise<OutboxRow[]>;
   markPublished(id: string, at: Date): Promise<void>;
