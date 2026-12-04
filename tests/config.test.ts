@@ -12,6 +12,9 @@ const production = {
   KEYCLOAK_REALM: "chance",
   KEYCLOAK_CLIENT_ID: "tenants",
   KEYCLOAK_CLIENT_SECRET: "kc-secret-value",
+  MARKETS_BASE_URL: "http://markets:8080",
+  MARKETS_ADMISSION_CLIENT_ID: "tenants-markets",
+  MARKETS_ADMISSION_CLIENT_SECRET: "markets-secret-value",
 };
 
 const problemsOf = (env: NodeJS.ProcessEnv): string[] => {
@@ -40,6 +43,8 @@ describe("loadConfig", () => {
       identitySyncPollMs: 500,
       shutdownDelayMs: 5000,
       keycloak: { url: "http://identity:8080", realm: "chance", clientId: "tenants", clientSecret: "kc-secret-value" },
+      marketsUrl: "http://markets:8080",
+      marketsClient: { clientId: "tenants-markets", clientSecret: "markets-secret-value" },
       auth: {
         jwksUrl: production.AUTH_JWKS_URL,
         issuer: production.AUTH_ISSUER,
@@ -97,6 +102,7 @@ describe("loadConfig", () => {
       expect.stringContaining("AUTH_ISSUER is required"),
       expect.stringContaining("AUTH_AUDIENCE is required"),
       expect.stringContaining("KEYCLOAK_URL is required"),
+      expect.stringContaining("MARKETS_BASE_URL is required"),
     ]);
   });
 
@@ -111,8 +117,24 @@ describe("loadConfig", () => {
     expect(problems.join("\n")).not.toContain("kc-secret-value");
   });
 
+  it("needs a client of its own for the calls to markets once Keycloak and markets are both set, never the admin client", () => {
+    const { MARKETS_ADMISSION_CLIENT_ID: _id, MARKETS_ADMISSION_CLIENT_SECRET: _secret, ...withoutClient } = production;
+    expect(problemsOf(withoutClient)).toEqual(
+      ["MARKETS_ADMISSION_CLIENT_ID", "MARKETS_ADMISSION_CLIENT_SECRET"].map((name) => `${name} is required when KEYCLOAK_URL and MARKETS_BASE_URL are set`),
+    );
+    const problems = problemsOf({ ...production, MARKETS_ADMISSION_CLIENT_ID: "tenants" });
+    expect(problems).toEqual([expect.stringContaining("MARKETS_ADMISSION_CLIENT_ID must name another client than KEYCLOAK_CLIENT_ID")]);
+    expect(problems.join("\n")).not.toContain("secret-value");
+    // A local run with markets but without Keycloak has no token to send, so it needs no client either.
+    expect(loadConfig({ APP_ENV: "local", MARKETS_BASE_URL: "http://localhost:8082" })).toMatchObject({ marketsUrl: "http://localhost:8082", marketsClient: null });
+  });
+
+  it("takes MARKETS_BASE_URL with http:// or https:// only", () => {
+    expect(problemsOf({ ...production, MARKETS_BASE_URL: "markets:8080" })).toEqual([expect.stringContaining("MARKETS_BASE_URL must be a URL starting with http:// or https://")]);
+  });
+
   it("runs in memory with APP_ENV=local alone, and verifies tokens there too, against a Keycloak on port 8081", () => {
-    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({ isLocal: true, databaseUrl: null, natsUrl: null, keycloak: null });
+    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({ isLocal: true, databaseUrl: null, natsUrl: null, keycloak: null, marketsUrl: null, marketsClient: null });
     expect(loadConfig({ APP_ENV: "local" }).auth).toMatchObject({
       jwksUrl: "http://localhost:8081/realms/chance/protocol/openid-connect/certs",
       issuer: "http://localhost:8081/realms/chance",

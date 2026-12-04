@@ -180,6 +180,28 @@ export interface EventPublisher {
   publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void>;
 }
 
+/** The kinds of share link markets knows (contracts/markets-admission.openapi.yaml). */
+export type ShareLinkType = "members" | "profiles" | "everyone";
+
+export interface ShareAdmissionRequest {
+  /** The share-link token: a secret, never logged and never put into a URL. */
+  token: string;
+  userEmail: string | null;
+  emailVerified: boolean;
+}
+
+export type ShareAdmissionOutcome =
+  | { kind: "answered"; decision: "join" | "members_only" | "denied"; linkType: ShareLinkType; tenantId: string; marketId: string }
+  /** No valid link has this token. */
+  | { kind: "not_found" }
+  /** Markets could not be asked, or answered something else than agreed: nothing is known and nothing changed. */
+  | { kind: "unavailable"; reason: string };
+
+/** Markets' admission check of share links. It never throws: a failure is an outcome too. */
+export interface ShareAdmission {
+  admit(request: ShareAdmissionRequest): Promise<ShareAdmissionOutcome>;
+}
+
 export interface Clock {
   now(): Date;
 }

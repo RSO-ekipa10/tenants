@@ -21,6 +21,15 @@ export interface KeycloakConfig {
   clientSecret: string;
 }
 
+/**
+ * The client of the calls to markets: one of its own (audience "chance", no Admin API role), never the admin client
+ * above, whose token the Admin API accepts (ADR-059).
+ */
+export interface MarketsClientConfig {
+  clientId: string;
+  clientSecret: string;
+}
+
 export interface Config {
   /** "local" allows in-memory replacements; any other value (default "production") requires every setting. */
   appEnv: string;
@@ -35,6 +44,10 @@ export interface Config {
   auth: AuthConfig;
   /** Null only with APP_ENV=local: the identity provider is then a fake in memory. */
   keycloak: KeycloakConfig | null;
+  /** markets, asked about share links. Null only with APP_ENV=local: share joins then answer 503. */
+  marketsUrl: string | null;
+  /** Null when Keycloak or markets is not configured, which only APP_ENV=local allows. */
+  marketsClient: MarketsClientConfig | null;
   /** How long the admin invite of a new tenant stays usable. */
   adminInviteTtlHours: number;
   /** The relay's pause between two looks at an empty outbox. */
@@ -129,6 +142,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (realm && clientId && clientSecret) keycloak = { url, realm, clientId, clientSecret };
   }
 
+  const marketsUrl = unlessLocal("MARKETS_BASE_URL", "markets, asked about share links");
+  if (marketsUrl !== null) httpUrl("MARKETS_BASE_URL", marketsUrl);
+  // A client of its own: the admin client's token never goes to another service, where anyone who sees the request
+  // would hold a bearer token the Admin API accepts.
+  let marketsClient: MarketsClientConfig | null = null;
+  if (keycloakUrl !== null && marketsUrl !== null) {
+    const [clientId, clientSecret] = ["MARKETS_ADMISSION_CLIENT_ID", "MARKETS_ADMISSION_CLIENT_SECRET"].map((name) => {
+      const value = text(name);
+      if (value === undefined) problems.push(`${name} is required when KEYCLOAK_URL and MARKETS_BASE_URL are set`);
+      return value;
+    });
+    if (clientId !== undefined && clientId === text("KEYCLOAK_CLIENT_ID")) {
+      problems.push("MARKETS_ADMISSION_CLIENT_ID must name another client than KEYCLOAK_CLIENT_ID, whose token the Admin API accepts");
+    } else if (clientId && clientSecret) {
+      marketsClient = { clientId, clientSecret };
+    }
+  }
+
   const config: Config = {
     appEnv,
     isLocal,
@@ -139,6 +170,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     natsUrl,
     auth,
     keycloak,
+    marketsUrl,
+    marketsClient,
     adminInviteTtlHours: integer("INVITE_ADMIN_TTL_HOURS", 168, 1, 720),
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
     identitySyncPollMs: integer("IDENTITY_SYNC_POLL_MS", 500, 50, 60_000),

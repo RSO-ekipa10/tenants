@@ -1,0 +1,136 @@
+openapi: 3.1.0
+info:
+  title: Chance markets share-link admission (called by tenants)
+  version: 0.1.0
+  description: |
+    The internal endpoint of markets that tenants asks when a signed-in user presents a share link (tenants'
+    `POST /v1/share-joins`). This file is the agreed shape of the call: tenants tests against a fake that checks every
+    request it gets and every answer it gives against this file, and markets builds the endpoint to the same shapes.
+
+    - Not routed by the gateway. The caller is a service with a client-credentials token of the client
+      `tenants-markets` (audience `chance`), which markets checks like its other internal calls.
+    - The share-link token is a secret: 32 random bytes in base64url (43 characters). It travels only in the body of
+      this call, never in a path or a query, and neither side logs it. Markets compares its SHA-256 with the stored
+      hash in constant time.
+    - The call changes nothing in markets; it only says what the link lets this caller do, so it may be repeated.
+    - The answer tells no more than the link type allows. A token that is unknown, expired or revoked and a market no
+      longer shared all answer the same `404`, so the endpoint is no oracle for guessing tokens.
+    - Markets does not know the memberships and tenants does not know the links: markets decides by the link type and
+      the caller's e-mail address, and tenants adds the membership itself.
+servers:
+  - url: http://markets:8080
+    description: The service in the cluster; markets may serve this path on an internal port of its own.
+security:
+  - serviceToken: []
+
+paths:
+  /v1/internal/share-links/admission:
+    post:
+      operationId: admitShareLink
+      summary: What does this share link let this caller do?
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdmissionRequest'
+      responses:
+        '200':
+          description: The link exists and is valid; `decision` says what the caller may do
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdmissionResponse'
+        '400':
+          description: The request body is not valid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: The service token is missing or not valid
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: The service token is of a client that may not call this endpoint
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No valid link has this token (unknown, expired, revoked, or its market is no longer shared)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+components:
+  securitySchemes:
+    serviceToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Client-credentials token of the client `tenants-markets`, audience `chance`.
+  schemas:
+    AdmissionRequest:
+      type: object
+      additionalProperties: false
+      required: [token, userEmail, emailVerified]
+      properties:
+        token:
+          type: string
+          description: The share-link token as the sharer got it (32 random bytes, base64url, 43 characters)
+          pattern: '^[A-Za-z0-9_-]{43}$'
+        userEmail:
+          type: [string, 'null']
+          description: |
+            The caller's e-mail address from the `email` claim of the caller's token, null when it has none. Only links
+            of type `profiles` read it, and only when `emailVerified` is true.
+          maxLength: 320
+        emailVerified:
+          type: boolean
+          description: The `email_verified` claim of the caller's token; false when the token has none
+    AdmissionResponse:
+      type: object
+      additionalProperties: false
+      required: [decision, linkType, tenantId, marketId]
+      properties:
+        decision:
+          type: string
+          enum: [join, members_only, denied]
+          description: |
+            - `join`: the caller may become a trader in the market's organization (type `everyone`, or type `profiles`
+              with the caller's verified e-mail address on the list).
+            - `members_only`: the link is for members of the organization (type `members`): tenants lets a member
+              through and adds nobody.
+            - `denied`: the link is valid but not for this caller (type `profiles`, address not on the list or not
+              verified).
+        linkType:
+          type: string
+          enum: [members, profiles, everyone]
+        tenantId:
+          type: string
+          format: uuid
+          description: The organization (tenant) of the market; its alias is the same text
+        marketId:
+          type: string
+          format: uuid
+    Problem:
+      type: object
+      description: RFC 9457 problem details
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
