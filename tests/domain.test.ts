@@ -171,10 +171,14 @@ describe("integration events", () => {
     });
   });
 
-  it("writes MemberJoined with ids and the role only", () => {
-    const event = memberJoinedEvent({ tenantId: "t-1", userId: "u-1", role: "tenant-admin", joinedAt: NOW }, ctx);
+  it("writes MemberJoined with ids, the role and how the user joined, never a name or an address", () => {
+    const membership = { tenantId: "t-1", userId: "u-1", role: "tenant-admin", joinedAt: NOW } as const;
+    const event = memberJoinedEvent(membership, ctx, { via: "invite" });
     expect(event).toMatchObject({ type: "si.chance.tenants.MemberJoined.v1", subject: "member/u-1", tenantid: "t-1" });
-    expect(event.data).toEqual({ tenantId: "t-1", userId: "u-1", role: "tenant-admin", joinedAt: "2026-11-01T10:00:00.000Z" });
+    expect(event.data).toEqual({ tenantId: "t-1", userId: "u-1", role: "tenant-admin", joinedAt: "2026-11-01T10:00:00.000Z", via: "invite" });
+
+    const shared = memberJoinedEvent(membership, ctx, { via: "share_link", marketId: "m-1" });
+    expect(shared.data).toMatchObject({ via: "share_link", marketId: "m-1" });
   });
 
   it("writes MemberRoleChanged with both roles and who changed them", () => {

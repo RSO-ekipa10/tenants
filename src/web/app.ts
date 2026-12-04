@@ -11,6 +11,7 @@ import { registerHealthRoutes } from "./routes/health.js";
 import type { HealthChecks } from "./routes/health.js";
 import { registerInviteRoutes } from "./routes/invites.js";
 import { registerMeRoutes } from "./routes/me.js";
+import { registerShareJoinRoutes } from "./routes/share-joins.js";
 import { registerTenantRoutes } from "./routes/tenants.js";
 
 export interface WebDeps {
@@ -81,6 +82,7 @@ export function buildApp(deps: WebDeps): FastifyInstance {
   registerMeRoutes(app, deps.useCases, authHook);
   registerTenantRoutes(app, deps.useCases, authHook);
   registerInviteRoutes(app, deps.useCases, authHook);
+  registerShareJoinRoutes(app, deps.useCases, authHook);
 
   return app;
 }

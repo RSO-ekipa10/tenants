@@ -7,6 +7,7 @@ import type { GetMe } from "../usecases/get-me.js";
 import type { ListMembers } from "../usecases/list-members.js";
 import type { ListMyOrganizations } from "../usecases/list-my-organizations.js";
 import type { ListTenants } from "../usecases/list-tenants.js";
+import type { ShareJoin } from "../usecases/share-join.js";
 import type { Caller } from "../usecases/ports.js";
 import { requireAuth } from "./auth.js";
 
@@ -19,6 +20,7 @@ export interface UseCases {
   acceptInvite: AcceptInvite;
   listMembers: ListMembers;
   changeMemberRole: ChangeMemberRole;
+  shareJoin: ShareJoin;
 }
 
 /** The caller and the request, as the use cases write them into their events. */

@@ -190,6 +190,14 @@ components:
         joinedAt:
           type: string
           format: date-time
+        via:
+          type: string
+          enum: [invite, share_link]
+          description: How the user joined. Optional; events written before it existed lack it.
+        marketId:
+          type: string
+          format: uuid
+          description: The market whose share link was used; only with `via` `share_link`.
     MemberRoleChangedData:
       type: object
       additionalProperties: false

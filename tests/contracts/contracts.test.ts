@@ -94,11 +94,17 @@ describe("contracts/asyncapi.yaml", () => {
   });
 
   it("accepts what the event builders write", () => {
-    const joined = memberJoinedEvent({ tenantId, userId: "u-1", role: "trader", joinedAt: ctx.now }, ctx);
+    const membership = { tenantId, userId: "u-1", role: "trader", joinedAt: ctx.now } as const;
+    const joined = memberJoinedEvent(membership, ctx, { via: "invite" });
+    const shared = memberJoinedEvent(membership, ctx, { via: "share_link", marketId: "018f3c1e-7a00-7000-8000-0000000000bb" });
     const change = { tenantId, userId: "u-1", oldRole: "trader", newRole: "tenant-admin", changedBy: "a-1", changedAt: ctx.now } as const;
 
     expect(eventErrors("TenantCreatedEvent", created())).toEqual([]);
     expect(eventErrors("MemberJoinedEvent", joined)).toEqual([]);
+    expect(eventErrors("MemberJoinedEvent", shared)).toEqual([]);
+    // Events written before "via" existed stay valid.
+    const { via: _via, ...older } = joined.data;
+    expect(eventErrors("MemberJoinedEvent", { ...joined, data: older })).toEqual([]);
     expect(eventErrors("MemberRoleChangedEvent", memberRoleChangedEvent(change, ctx))).toEqual([]);
   });
 

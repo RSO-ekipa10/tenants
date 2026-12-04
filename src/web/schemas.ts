@@ -132,6 +132,18 @@ export const schemas = {
     body: { type: "object", additionalProperties: false, required: ["role"], properties: { role } },
     response: { 200: membership, ...errorResponses },
   },
+  shareJoin: {
+    body: {
+      type: "object",
+      additionalProperties: false,
+      required: ["token"],
+      properties: { token: { type: "string", pattern: "^[A-Za-z0-9_-]{43}$" } },
+    },
+    response: {
+      200: { type: "object", properties: { alias: text, tenantId: uuid, name: text, marketId: uuid, role, joined: { type: "boolean" } } },
+      ...errorResponses,
+    },
+  },
   acceptInvite: {
     params: { type: "object", required: ["code"], properties: { code: { type: "string", minLength: 16, maxLength: 128 } } },
     response: { 200: { type: "object", properties: { tenantId: uuid, role } }, ...errorResponses },

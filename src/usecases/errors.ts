@@ -1,7 +1,7 @@
 import { DomainError } from "../domain/errors.js";
 
 // Errors of the use cases, free of HTTP; only src/web turns them into status codes (GP-6.28).
-export type UseCaseErrorKind = "validation" | "not_found" | "conflict" | "gone";
+export type UseCaseErrorKind = "validation" | "forbidden" | "not_found" | "conflict" | "gone" | "unavailable";
 
 export interface FieldError {
   field: string;
@@ -36,6 +36,20 @@ export class NotFound extends UseCaseError {
 export class Conflict extends UseCaseError {
   constructor(code: string, message: string) {
     super("conflict", code, message);
+  }
+}
+
+/** The caller is known but may not do this; 403 at the edge. */
+export class Forbidden extends UseCaseError {
+  constructor(code: string, message: string) {
+    super("forbidden", code, message);
+  }
+}
+
+/** A service this request needs cannot be asked; nothing changed and the caller may repeat it. 503 at the edge. */
+export class DependencyUnavailable extends UseCaseError {
+  constructor(code: string, message: string) {
+    super("unavailable", code, message);
   }
 }
 

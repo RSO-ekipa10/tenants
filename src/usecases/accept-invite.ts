@@ -50,7 +50,7 @@ export class AcceptInvite {
         const membership = newMembership({ tenantId: locked.tenantId, userId, role: locked.role, now });
         await repositories.memberships.insert(membership);
         await repositories.invites.incrementUses(codeHash);
-        const event = memberJoinedEvent(membership, eventContext(this.deps, input.caller, now));
+        const event = memberJoinedEvent(membership, eventContext(this.deps, input.caller, now), { via: "invite" });
         await repositories.outbox.add(outboxMessage("MemberJoined", event, userId, now));
         await repositories.identitySync.enqueue("member", userId, now);
         return answer(membership);

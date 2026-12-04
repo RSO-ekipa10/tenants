@@ -4,6 +4,7 @@
 #   APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants NATS_URL=nats://localhost:4222 npm start
 # The password is for local development only; the real one is in the Secret tenants-env.
 # No identity provider here: without KEYCLOAK_URL, APP_ENV=local keeps a fake one in memory.
+# No markets either: without MARKETS_BASE_URL every share join answers 503.
 name: chance-tenants
 
 services:

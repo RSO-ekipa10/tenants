@@ -23,6 +23,8 @@ import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import type { OutboxMessage, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
+import { ShareJoin } from "../../src/usecases/share-join.js";
+import { FakeMarkets, shareToken } from "../support/fake-markets.js";
 import { RecordingLogger, SequentialIds, TestClock, caller } from "../support/harness.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
@@ -288,6 +290,25 @@ describe("use cases over PostgreSQL", () => {
     expect(first.items.every((item) => item.role === "tenant-admin" && item.alias === item.tenantId)).toBe(true);
     expect(first.identityPending).toBe(true);
     expect((await list.execute({ userId: "nobody" })).items).toEqual([]);
+  });
+
+  it("make one membership of a share join and an invite of the same user for the same tenant at the same moment", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
+    const markets = new FakeMarkets();
+    markets.links.set(shareToken(1), { linkType: "everyone", tenantId: tenant.id, marketId: "018f3c1e-7a00-7000-8000-0000000000bb" });
+
+    const [shared, invited] = await Promise.all([
+      new ShareJoin(deps, markets).execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("user-1", 1) }),
+      new AcceptInvite(deps).execute({ code: invite.code, caller: caller("user-1", 2) }),
+    ]);
+
+    // Whichever committed first decides the role; both answers name it.
+    const rows = (await pool.query<{ role: string }>("SELECT role FROM shared.memberships WHERE user_id = 'user-1'")).rows;
+    expect(rows).toHaveLength(1);
+    expect([shared.role, invited.role]).toEqual([rows[0]?.role, rows[0]?.role]);
+    expect(await count("SELECT 1 FROM shared.outbox WHERE type = 'si.chance.tenants.MemberJoined.v1'")).toBe(1);
   });
 
   it("show the joined membership with its tenant to GetMe", async () => {

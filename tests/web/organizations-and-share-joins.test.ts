@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { responseErrors } from "../support/contracts.js";
 import { caller, createHarness } from "../support/harness.js";
+import { shareToken } from "../support/fake-markets.js";
 import type { TokenOptions } from "../support/tokens.js";
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
@@ -8,9 +9,9 @@ type Harness = Awaited<ReturnType<typeof createHarness>>;
 let h: Harness;
 const tenantIds: string[] = [];
 
-async function call(method: "GET" | "POST", url: string, token: TokenOptions | null = { sub: "multi" }) {
-  const response = await h.app.inject({ method, url, headers: token === null ? {} : await h.bearer(token) });
-  return { status: response.statusCode, body: JSON.parse(response.body) as Record<string, any> };
+async function call(method: "GET" | "POST", url: string, token: TokenOptions | null = { sub: "multi" }, body?: object) {
+  const response = await h.app.inject({ method, url, headers: token === null ? {} : await h.bearer(token), ...(body === undefined ? {} : { payload: body }) });
+  return { status: response.statusCode, headers: response.headers, body: JSON.parse(response.body) as Record<string, any> };
 }
 
 beforeAll(async () => {
@@ -74,5 +75,70 @@ describe("GET /v1/me/organizations", () => {
       expect(responseErrors("/v1/me/organizations", "get", answer.status, answer.body), query).toEqual([]);
     }
     expect((await call("GET", "/v1/me/organizations", null)).status).toBe(401);
+  });
+});
+
+describe("POST /v1/share-joins", () => {
+  const MARKET = "018f3c1e-7a00-7000-8000-0000000000bb";
+  const join = (token: string, claims: TokenOptions = { sub: "guest" }) => call("POST", "/v1/share-joins", claims, { token });
+  const expectContract = (answer: Awaited<ReturnType<typeof join>>) =>
+    expect(responseErrors("/v1/share-joins", "post", answer.status, answer.body)).toEqual([]);
+
+  beforeAll(() => {
+    h.markets.links.set(shareToken(1), { linkType: "everyone", tenantId: tenantIds[0] ?? "", marketId: MARKET });
+    h.markets.links.set(shareToken(2), { linkType: "members", tenantId: tenantIds[0] ?? "", marketId: MARKET });
+    h.markets.links.set(shareToken(3), { linkType: "profiles", tenantId: tenantIds[1] ?? "", marketId: MARKET, emails: ["vip@example.com"] });
+  });
+
+  it("joins the market's organization as a trader, and answers a repeat with joined false", async () => {
+    const first = await join(shareToken(1));
+    expect(first).toMatchObject({ status: 200, body: { alias: tenantIds[0], tenantId: tenantIds[0], name: "ALPHA", marketId: MARKET, role: "trader", joined: true } });
+    expectContract(first);
+
+    expect((await join(shareToken(1))).body).toMatchObject({ role: "trader", joined: false });
+  });
+
+  it("reads the e-mail claims of the token for a link to chosen profiles", async () => {
+    const vip = { sub: "vip", claims: { email: "vip@example.com", email_verified: true } };
+    expect((await join(shareToken(3), vip)).body).toMatchObject({ tenantId: tenantIds[1], joined: true });
+    expect(h.markets.requests.at(-1)).toMatchObject({ userEmail: "vip@example.com", emailVerified: true });
+
+    // A verified claim that is not the boolean true is no verification.
+    const unverified = await join(shareToken(3), { sub: "other", claims: { email: "vip@example.com", email_verified: "true" } });
+    expect(unverified).toMatchObject({ status: 403, body: { code: "share_link_not_permitted" } });
+    expectContract(unverified);
+  });
+
+  it("answers 403 to a link for members only, 404 to an unknown token and 503 with Retry-After when markets is out of reach", async () => {
+    const membersOnly = await join(shareToken(2), { sub: "outsider" });
+    expect(membersOnly).toMatchObject({ status: 403, body: { code: "share_link_members_only" } });
+    // "guest" joined through the link for everyone above, so the members' link lets them in.
+    expect((await join(shareToken(2))).body).toMatchObject({ role: "trader", joined: false });
+
+    const unknown = await join(shareToken(404));
+    expect(unknown).toMatchObject({ status: 404, body: { code: "share_link_not_found" } });
+    expectContract(unknown);
+
+    h.markets.failWith = "markets answered 502";
+    try {
+      const unavailable = await join(shareToken(1), { sub: "late" });
+      expect(unavailable).toMatchObject({ status: 503, headers: { "retry-after": "5" }, body: { code: "market_service_unavailable" } });
+      expectContract(unavailable);
+    } finally {
+      h.markets.failWith = null;
+    }
+  });
+
+  it("answers 400 to a token of the wrong shape or an extra field, and 401 without a bearer token", async () => {
+    for (const body of [{ token: "short" }, { token: shareToken(1), tenantId: tenantIds[0] }, {}]) {
+      const answer = await call("POST", "/v1/share-joins", { sub: "guest" }, body);
+      expect(answer.status, JSON.stringify(body)).toBe(400);
+      expectContract(answer);
+    }
+    expect((await call("POST", "/v1/share-joins", null, { token: shareToken(1) })).status).toBe(401);
+  });
+
+  it("never writes the link's token into a log line", () => {
+    expect(h.logLines.join("")).not.toContain(shareToken(1));
   });
 });

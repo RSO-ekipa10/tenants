@@ -37,7 +37,7 @@
       "description": "Non-secret settings only, rendered into the ConfigMap; secrets belong in the Secret of existingSecret.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
-        "not": { "enum": ["DATABASE_URL", "KEYCLOAK_CLIENT_SECRET", "PORT"] }
+        "not": { "enum": ["DATABASE_URL", "KEYCLOAK_CLIENT_SECRET", "MARKETS_ADMISSION_CLIENT_SECRET", "PORT"] }
       },
       "additionalProperties": { "type": "string" }
     },

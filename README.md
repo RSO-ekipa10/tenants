@@ -19,6 +19,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
 | `POST /v1/invites/{code}/accept` | any valid token | Join the invite's tenant, also as a member of other tenants (one membership per user and tenant, each with its own role); accepting again as a member gives the same membership back |
+| `POST /v1/share-joins` | any valid token | Join the organization of a shared market with the link's token (in the body): markets says what the link allows, tenants adds a `trader` membership; a member gets the membership back, a link for members only or for other addresses answers 403, an unknown one 404, markets out of reach 503 |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only and answers `503 shutting_down` from the start of a shutdown |
 
 The tenant always comes from the token, never from the request: a path `{id}` that is not the token's tenant is
@@ -48,7 +49,7 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) (AsyncAPI 3
 | Event | Written when |
 |---|---|
 | `si.chance.tenants.TenantCreated.v1` | a platform admin creates a tenant |
-| `si.chance.tenants.MemberJoined.v1` | a user accepts an invite |
+| `si.chance.tenants.MemberJoined.v1` | a user accepts an invite or joins through a share link (`via` says which; `marketId` names the shared market) |
 | `si.chance.tenants.MemberRoleChanged.v1` | a tenant admin changes a member's role |
 
 Each event is a CloudEvent 1.0 on NATS JetStream, in the stream `TENANTS` under `chance.tenants.<Event>.<tenantId>`.
@@ -104,6 +105,9 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | The realm of the organizations (`chance`) |
 | `KEYCLOAK_CLIENT_ID` | required with `KEYCLOAK_URL` | no | The confidential client whose service account manages the organizations (`tenants`) |
 | `KEYCLOAK_CLIENT_SECRET` | required with `KEYCLOAK_URL` | yes | Its client secret |
+| `MARKETS_BASE_URL` | required | no | markets, asked about share links (in the cluster `http://markets:8080`); without it (local only) every share join answers 503 |
+| `MARKETS_ADMISSION_CLIENT_ID` | required with `KEYCLOAK_URL` and `MARKETS_BASE_URL` | no | The client of the calls to markets (`tenants-markets`); never the admin client above, whose token the Admin API accepts |
+| `MARKETS_ADMISSION_CLIENT_SECRET` | required with `KEYCLOAK_URL` and `MARKETS_BASE_URL` | yes | Its client secret (identity's `TENANTS_MARKETS_CLIENT_SECRET`) |
 | `AUTH_JWKS_URL` | required | no | JWKS of the identity provider, for the token signatures |
 | `AUTH_ISSUER` | required | no | Expected `iss` of the tokens |
 | `AUTH_AUDIENCE` | required | no | Expected `aud` of the tokens |

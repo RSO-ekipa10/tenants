@@ -29,7 +29,10 @@ export interface Problem {
   errors?: FieldError[];
 }
 
-const STATUS_OF: Record<UseCaseErrorKind, number> = { validation: 400, not_found: 404, conflict: 409, gone: 410 };
+const STATUS_OF: Record<UseCaseErrorKind, number> = { validation: 400, forbidden: 403, not_found: 404, conflict: 409, gone: 410, unavailable: 503 };
+
+// A service the request needs did not answer; its circuit stays open 10 s, so a repeat that soon may well pass.
+const DEPENDENCY_RETRY_AFTER_SECONDS = "5";
 
 function problem(request: FastifyRequest, status: number, code: string, detail: string, errors: readonly FieldError[] = []): Problem {
   return {
@@ -81,7 +84,8 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       return send(reply, problem(request, error.status, error.code, error.message), error.headers);
     }
     if (error instanceof UseCaseError) {
-      return send(reply, problem(request, STATUS_OF[error.kind], error.code, error.message, error.fields));
+      const headers: Record<string, string> = error.kind === "unavailable" ? { "retry-after": DEPENDENCY_RETRY_AFTER_SECONDS } : {};
+      return send(reply, problem(request, STATUS_OF[error.kind], error.code, error.message, error.fields), headers);
     }
     if (error.validation) {
       const errors = fieldErrors(error);
