@@ -41,7 +41,12 @@ export interface Config {
   outboxPollMs: number;
   /** The identity-sync worker's pause between two looks at a queue with nothing due. */
   identitySyncPollMs: number;
+  /** How long the service keeps serving after SIGTERM, with readiness at 503, before it closes. */
+  shutdownDelayMs: number;
 }
+
+/** The longest drain delay: with the 10 s the closing may then take, the shutdown ends inside the chart's 30 s. */
+export const MAX_SHUTDOWN_DELAY_MS = 15_000;
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
@@ -137,6 +142,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     adminInviteTtlHours: integer("INVITE_ADMIN_TTL_HOURS", 168, 1, 720),
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
     identitySyncPollMs: integer("IDENTITY_SYNC_POLL_MS", 500, 50, 60_000),
+    // Locally nothing routes to the service, so nothing has to drain.
+    shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),
   };
   if (problems.length > 0) throw new ConfigError(problems);
   return config;

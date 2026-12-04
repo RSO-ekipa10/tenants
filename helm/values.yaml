@@ -34,6 +34,9 @@ env:
   AUTH_ROLES_CLAIM: realm_access.roles
   AUTH_TENANT_CLAIM: organization
   INVITE_ADMIN_TTL_HOURS: "168"
+  # After SIGTERM readiness answers 503 and the service keeps serving this long, until the Service has stopped sending
+  # it requests; at most 15000, so the shutdown ends inside terminationGracePeriodSeconds.
+  SHUTDOWN_DELAY_MS: "5000"
 
 resources:
   requests:

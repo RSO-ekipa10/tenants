@@ -12,6 +12,7 @@ import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
+import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { AcceptInvite } from "./usecases/accept-invite.js";
 import { ChangeMemberRole } from "./usecases/change-member-role.js";
 import { CreateInvite } from "./usecases/create-invite.js";
@@ -58,8 +59,9 @@ async function main(): Promise<void> {
   logger.info({ appEnv: config.appEnv }, "Starting tenants");
 
   let store: Store;
+  let pool: pg.Pool | null = null;
   if (config.databaseUrl !== null) {
-    const pool = createPool(config.databaseUrl, config.databasePoolMax);
+    pool = createPool(config.databaseUrl, config.databasePoolMax);
     pool.on("error", (error) => logger.error({ err: error }, "An idle database connection failed"));
     await migrate(pool, logger);
     store = new PostgresStore(pool);
@@ -68,10 +70,12 @@ async function main(): Promise<void> {
     store = new MemoryStore();
   }
   const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, logger };
+  let draining = false;
 
   let publisher: EventPublisher;
+  let nats: NatsEventPublisher | null = null;
   if (config.natsUrl !== null) {
-    const nats = new NatsEventPublisher(config.natsUrl, logger);
+    nats = new NatsEventPublisher(config.natsUrl, logger);
     // Not awaited: the service starts without the broker, and the relay keeps trying.
     nats.ready().catch((error: unknown) => logger.warn({ err: error }, "NATS does not answer yet; the events wait in the outbox"));
     publisher = nats;
@@ -109,7 +113,8 @@ async function main(): Promise<void> {
       // every request with it, so it gives up after 3 s and the request is answered 503.
       getKey: createRemoteJWKSet(new URL(config.auth.jwksUrl), { timeoutDuration: 3000 }),
     },
-    health: { ping: () => store.ping() },
+    // Set by the shutdown; until the server closes, the requests are still served.
+    health: { ping: () => store.ping(), isDraining: () => draining },
   });
   // Background loops: the relay publishes the outbox, the worker makes the identity provider follow the database.
   const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs });
@@ -120,6 +125,24 @@ async function main(): Promise<void> {
     logger,
     pollMs: config.identitySyncPollMs,
   });
+
+  const shutdown = createShutdown(
+    {
+      drain: () => {
+        draining = true;
+      },
+      // The server first: the requests it finishes may still write outbox rows and sync items.
+      steps: [
+        { name: "server", run: () => app.close() },
+        { name: "outbox relay", run: () => relay.stop() },
+        { name: "identity sync", run: () => identitySync.stop() },
+        { name: "NATS", run: async () => nats?.close() },
+        { name: "database pool", run: async () => pool?.end() },
+      ],
+    },
+    { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
+  );
+  registerShutdownSignals(process, shutdown);
 
   await app.listen({ host: "0.0.0.0", port: config.port });
   relay.start();

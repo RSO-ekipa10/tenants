@@ -5,6 +5,8 @@ import { schemas } from "../schemas.js";
 export interface HealthChecks {
   /** Resolves when the service's own database answers; rejects otherwise. */
   ping(): Promise<void>;
+  /** True from the moment the shutdown began: readiness then answers 503 while the service still serves. */
+  isDraining(): boolean;
 }
 
 /** Kubernetes probes. No token needed; the gateway does not route them. */
@@ -15,8 +17,10 @@ export function registerHealthRoutes(app: FastifyInstance, checks: HealthChecks)
   // Up as soon as the service listens.
   app.get("/health/startup", options, () => ({ status: "up" }));
 
-  // Ready = the own database answers, nothing more: an outage of a dependency must not take this pod out.
+  // Ready = not shutting down, and the own database answers; nothing more: an outage of a dependency must not take
+  // this pod out. During the drain the load balancer sees 503 and stops sending requests before the server closes.
   app.get("/health/ready", options, async (request) => {
+    if (checks.isDraining()) throw new HttpError(503, "shutting_down", "The service is shutting down");
     try {
       await checks.ping();
     } catch (error) {

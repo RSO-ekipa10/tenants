@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, loadConfig } from "../src/config.js";
+import { ConfigError, MAX_SHUTDOWN_DELAY_MS, loadConfig } from "../src/config.js";
 
 // Every setting production requires.
 const production = {
@@ -38,6 +38,7 @@ describe("loadConfig", () => {
       adminInviteTtlHours: 168,
       outboxPollMs: 300,
       identitySyncPollMs: 500,
+      shutdownDelayMs: 5000,
       keycloak: { url: "http://identity:8080", realm: "chance", clientId: "tenants", clientSecret: "kc-secret-value" },
       auth: {
         jwksUrl: production.AUTH_JWKS_URL,
@@ -61,6 +62,7 @@ describe("loadConfig", () => {
       INVITE_ADMIN_TTL_HOURS: "24",
       OUTBOX_POLL_MS: "1000",
       IDENTITY_SYNC_POLL_MS: "250",
+      SHUTDOWN_DELAY_MS: "0",
     });
     expect(config).toMatchObject({
       appEnv: "dev",
@@ -71,6 +73,7 @@ describe("loadConfig", () => {
       adminInviteTtlHours: 24,
       outboxPollMs: 1000,
       identitySyncPollMs: 250,
+      shutdownDelayMs: 0,
       auth: expect.objectContaining({ rolesClaim: "resource_access.chance.roles", tenantClaim: "org" }),
     });
   });
@@ -147,5 +150,23 @@ describe("loadConfig", () => {
   it("takes a NATS URL with nats:// or tls:// only", () => {
     expect(loadConfig({ ...production, NATS_URL: "tls://nats.example:4222" }).natsUrl).toBe("tls://nats.example:4222");
     expect(problemsOf({ ...production, NATS_URL: "http://nats:4222" })).toEqual([expect.stringContaining("NATS_URL must be a URL starting with nats:// or tls://")]);
+  });
+});
+
+describe("SHUTDOWN_DELAY_MS", () => {
+  it("is 5 s by default, and 0 in a local run that nothing routes to", () => {
+    expect(loadConfig(production).shutdownDelayMs).toBe(5000);
+    expect(loadConfig({ APP_ENV: "local" }).shutdownDelayMs).toBe(0);
+    expect(loadConfig({ APP_ENV: "local", SHUTDOWN_DELAY_MS: "2000" }).shutdownDelayMs).toBe(2000);
+  });
+
+  it("takes 0 up to the limit that keeps the shutdown inside the 30 s of the chart", () => {
+    expect(loadConfig({ ...production, SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS) }).shutdownDelayMs).toBe(15_000);
+    // With the 10 s the steps may take, the hard limit still comes before Kubernetes' SIGKILL.
+    expect(MAX_SHUTDOWN_DELAY_MS + 10_000).toBeLessThan(30_000);
+  });
+
+  it.each(["15001", "-1", "1.5", "soon"])("refuses %s", (ms) => {
+    expect(problemsOf({ ...production, SHUTDOWN_DELAY_MS: ms })).toEqual([expect.stringContaining("SHUTDOWN_DELAY_MS")]);
   });
 });

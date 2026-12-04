@@ -117,7 +117,7 @@ describe("jose's remote key set against a key server", () => {
         rolesClaim: "realm_access.roles",
         tenantClaim: "organization",
       },
-      health: { ping: () => core.store.ping() },
+      health: { ping: () => core.store.ping(), isDraining: () => false },
     });
     try {
       const token = options.token ?? (await (await keys).sign({ sub: "remote" }));

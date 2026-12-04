@@ -466,4 +466,33 @@ describe("health", () => {
     expect(ready.json()).toMatchObject({ code: "not_ready" });
     expect(live.statusCode).toBe(200);
   });
+
+  it("is not ready while draining, without asking the store, and still serves requests and stays alive", async () => {
+    const ping = h.store.ping.bind(h.store);
+    let pinged = false;
+    h.store.ping = () => {
+      pinged = true;
+      return ping();
+    };
+    h.setDraining(true);
+    try {
+      const ready = await h.app.inject({ method: "GET", url: "/health/ready" });
+      expect(ready.statusCode).toBe(503);
+      expect(ready.headers["content-type"]).toContain("application/problem+json");
+      expect(ready.json()).toMatchObject({ code: "shutting_down" });
+      expect(pinged).toBe(false);
+
+      expect((await h.app.inject({ method: "GET", url: "/health/live" })).statusCode).toBe(200);
+      expect((await call("GET", "/v1/me", { token: { sub: "late-caller" } })).status).toBe(200);
+    } finally {
+      h.setDraining(false);
+      h.store.ping = ping;
+    }
+  });
+
+  it("is ready again when the drain flag is off", async () => {
+    h.setDraining(true);
+    h.setDraining(false);
+    expect((await h.app.inject({ method: "GET", url: "/health/ready" })).statusCode).toBe(200);
+  });
 });

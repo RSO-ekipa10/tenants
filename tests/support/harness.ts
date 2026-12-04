@@ -141,12 +141,17 @@ export function createCore() {
 /**
  * The whole application over the core above, with real token checks against a local key; its log lines are kept. The
  * relay is not started: a test drains the outbox into `publisher` with `relay.runOnce()` when it wants to.
- * `failKeys(error)` makes the key lookup fail with that error, as a remote key set would, until `failKeys(null)`.
+ * `failKeys(error)` makes the key lookup fail with that error, as a remote key set would, until `failKeys(null)`;
+ * `setDraining(true)` is what the shutdown does to readiness.
  */
 export async function createHarness() {
   const core = createCore();
   const keys = await createTestKeys();
   let keyFailure: unknown = null;
+  let draining = false;
+  const setDraining = (value: boolean): void => {
+    draining = value;
+  };
   const failKeys = (error: unknown): void => {
     keyFailure = error;
   };
@@ -164,7 +169,7 @@ export async function createHarness() {
     logger: createLogger("info", sink),
     useCases: core.useCases,
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
-    health: { ping: () => core.store.ping() },
+    health: { ping: () => core.store.ping(), isDraining: () => draining },
   });
   await app.ready();
   const publisher = new MemoryEventPublisher();
@@ -173,5 +178,5 @@ export async function createHarness() {
   /** The Authorization header of a token with these claims. */
   const bearer = async (options?: Parameters<typeof keys.sign>[0]) => ({ authorization: `Bearer ${await keys.sign(options)}` });
 
-  return { ...core, app, keys, failKeys, bearer, logLines, publisher, relay };
+  return { ...core, app, keys, failKeys, setDraining, bearer, logLines, publisher, relay };
 }

@@ -18,7 +18,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
 | `POST /v1/invites/{code}/accept` | any valid token | Join the invite's tenant; accepting again as a member gives the same membership back |
-| `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only |
+| `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only and answers `503 shutting_down` from the start of a shutdown |
 
 The tenant always comes from the token, never from the request: a path `{id}` that is not the token's tenant is
 answered `404`, so nobody learns whether another tenant exists. Roles follow token contract v2: `platform-admin` is a
@@ -109,9 +109,25 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `AUTH_ROLES_CLAIM` | `realm_access.roles` | no | Claim path of the realm roles; only `platform-admin` counts from there |
 | `AUTH_TENANT_CLAIM` | `organization` | no | Claim of the organization, whose alias is the tenant id; the token holds one, and its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the tenant role |
 | `INVITE_ADMIN_TTL_HOURS` | `168` | no | How long the first admin's invite stays usable (1 to 720) |
+| `SHUTDOWN_DELAY_MS` | `5000` (`0` when `APP_ENV=local`) | no | How long the service keeps serving after SIGTERM, with readiness at `503`, before it closes (0 to 15000; see "Shutdown") |
 
 With `APP_ENV=local` the three `AUTH_` settings default to a Keycloak on `http://localhost:8081` (realm `chance`,
 audience `chance`); tokens are verified there too.
+
+## Shutdown
+
+On SIGTERM (Kubernetes) or SIGINT the service stops in two parts, so a rolling update fails no request that was already
+on its way:
+
+1. **Drain.** From the signal on, `GET /health/ready` answers `503 shutting_down`. For `SHUTDOWN_DELAY_MS` (5 s by
+   default) the service keeps serving and its loops keep running: the time Kubernetes needs to take the Pod out of the
+   Service's endpoints.
+2. **Close.** It stops taking connections and finishes the requests in flight, then stops the outbox relay and the
+   identity-sync worker (each finishes the batch or item it is on), closes NATS and the database pool, and exits with
+   `0`. A step that fails, or closing that takes more than 10 s after the delay, exits with `1`.
+
+A second signal changes nothing. The chart's `terminationGracePeriodSeconds: 30` leaves room for the longest delay
+(15 s) plus the 10 s of closing before Kubernetes kills the process.
 
 ## Run locally
 
@@ -161,6 +177,7 @@ schema the contract gives it, or when an event that the use cases write does not
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |
+| `src/shutdown.ts` | The shutdown: drain, delay, the closing steps in order, the hard limit; its steps come in from `main.ts`, so it is tested with fake timers | the logger port |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 
 The lint fails when an inner layer imports an outer one.

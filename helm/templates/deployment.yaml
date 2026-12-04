@@ -18,6 +18,9 @@ spec:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       automountServiceAccountToken: false
+      # Kubernetes' default, written out: the drain delay (SHUTDOWN_DELAY_MS, at most 15 s) and the 10 s the service
+      # then gives itself to close must fit in before SIGKILL.
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
