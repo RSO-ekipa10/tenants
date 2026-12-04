@@ -134,6 +134,13 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         updateOutboxRow(state(), id, (row) => ({ attempts: row.attempts + 1, lastError: error }));
         return done(undefined);
       },
+      purgePublished(olderThan) {
+        const rows = state().outbox;
+        const kept = rows.filter((row) => row.publishedAt === null || row.publishedAt >= olderThan);
+        const purged = rows.length - kept.length;
+        rows.splice(0, rows.length, ...kept);
+        return done(purged);
+      },
     },
     identitySync: {
       enqueue(kind, target, now) {

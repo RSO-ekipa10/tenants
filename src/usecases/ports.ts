@@ -88,6 +88,8 @@ export interface OutboxRepository {
   markPublished(id: string, at: Date): Promise<void>;
   /** Counts a failed attempt and keeps its error; the row stays unpublished. */
   markFailed(id: string, error: string): Promise<void>;
+  /** Deletes the rows published before `olderThan`, never an unpublished one; returns how many went. */
+  purgePublished(olderThan: Date): Promise<number>;
 }
 
 export type IdentitySyncKind = "tenant" | "member";

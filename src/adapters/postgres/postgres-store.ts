@@ -270,12 +270,18 @@ export function repositoriesOver(db: Queryable): Repositories {
       async markFailed(id, error) {
         await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
       },
+      async purgePublished(olderThan) {
+        // No index for this: the tenants outbox gets a few rows a day, and the scan runs once an hour.
+        const { rowCount } = await db.query("DELETE FROM shared.outbox WHERE published_at < $1", [olderThan]);
+        return rowCount ?? 0;
+      },
     },
     identitySync: {
       async enqueue(kind, target, now) {
         // A queued key gets a new version and is due again; lease_until is left alone, so a run in progress keeps the
-        // key to itself. EXCLUDED.version is the value the insert already drew from the sequence: a second nextval
-        // here would skip one with every update.
+        // key to itself. EXCLUDED.version is the value the insert already drew from the sequence (a second nextval
+        // would skip one with every update). Two enqueues at once may store their numbers out of order; that is fine,
+        // since a version is only ever compared for equality and no number is drawn twice.
         await db.query(
           `INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at)
            VALUES ($1, $2, $3, $4, $4, $4)

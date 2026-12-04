@@ -389,6 +389,32 @@ describe("outbox", () => {
     expect(publisher.published.map((published) => published.messageId)).toEqual(Array.from({ length: 12 }, (_, n) => message(n + 1).id));
   });
 
+  it("deletes the rows published before the cutoff, and never an unpublished one", async () => {
+    await addEvents(3);
+    const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+    await store.transaction(async (r) => {
+      await r.outbox.markPublished(message(1).id, at(1));
+      await r.outbox.markPublished(message(2).id, at(10));
+    });
+
+    await expect(store.repositories.outbox.purgePublished(at(5))).resolves.toBe(1);
+    await expect(store.repositories.outbox.purgePublished(at(60))).resolves.toBe(1);
+
+    const { rows } = await pool.query<{ id: string; published_at: Date | null }>("SELECT id, published_at FROM shared.outbox");
+    expect(rows).toEqual([{ id: message(3).id, published_at: null }]);
+  });
+
+  it("is purged by the relay once the retention has passed", async () => {
+    await addEvents(2);
+    const clock = new TestClock();
+    const relay = new OutboxRelay({ store, publisher: new MemoryEventPublisher(), clock, logger, pollMs: 10, retentionMs: 60_000 });
+    await relay.runOnce();
+
+    clock.advanceMs(60_001);
+    await expect(relay.purgeIfDue()).resolves.toBe(2);
+    expect(await count("SELECT 1 FROM shared.outbox")).toBe(0);
+  });
+
   it("is drained in order by the relay, which records a failed attempt and marks what it published", async () => {
     // Written in reverse: the claim orders by created_at, not by insertion.
     await store.transaction(async (r) => {
