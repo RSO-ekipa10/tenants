@@ -157,6 +157,17 @@ describe("platform admin endpoints", () => {
     expectContract("/v1/tenants", "post", again);
   });
 
+  it.each([
+    ["a control character", "Acme\u0000Corp"],
+    ["a line break", "Acme\nCorp"],
+    ["half of a surrogate pair", "Acme \ud83d"],
+  ])("answers 400 for a name with %s, before it reaches the store", async (_case, name) => {
+    const refused = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name, slug: "bad-name" } });
+    expect(refused).toMatchObject({ status: 400, body: { code: "validation_failed", errors: [{ field: "name" }] } });
+    expectContract("/v1/tenants", "post", refused);
+    expect(h.store.snapshot().tenants.some((tenant) => tenant.slug === "bad-name")).toBe(false);
+  });
+
   it("answers 400 naming every invalid field, whether the schema or the domain finds it", async () => {
     const bySchema = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "", slug: "Bad Slug", extra: 1 } });
     expect(bySchema).toMatchObject({ status: 400, body: { code: "validation_failed" } });
@@ -310,6 +321,28 @@ describe("a tenant's own endpoints", () => {
     expect((await roleOf("%07", { role: "trader" })).status).toBe(400);
   });
 
+  it("answers 400, never a database error, for a user id in the path that no user can have", async () => {
+    const roleOf = (userId: string) => call("PUT", `/v1/tenants/${tenantId}/members/${userId}/role`, { token: admin(), body: { role: "trader" } });
+
+    for (const userId of ["%00", "a%0Ab", "x".repeat(256), encodeURIComponent("😀".repeat(256))]) {
+      const answer = await roleOf(userId);
+      expect(answer, userId.slice(0, 12)).toMatchObject({ status: 400, body: { code: "validation_failed" } });
+    }
+    // The longest id there can be still reaches the use case, also with every character percent-encoded.
+    expect((await roleOf("x".repeat(255))).body).toMatchObject({ code: "member_not_found" });
+    expect((await roleOf(encodeURIComponent("😀".repeat(255)))).body).toMatchObject({ code: "member_not_found" });
+  });
+
+  it("answers a path parameter far over the limit, and a URL that does not decode, as problem details", async () => {
+    const tooLong = await call("PUT", `/v1/tenants/${tenantId}/members/${"x".repeat(5000)}/role`, { token: admin(), body: { role: "trader" } });
+    expect(tooLong.headers["content-type"]).toContain("application/problem+json");
+    expect(tooLong).toMatchObject({ status: 414, body: { code: "uri_too_long", detail: "A path parameter is too long" } });
+
+    const undecodable = await call("GET", `/v1/tenants/${tenantId}/members/%E0%A4%A`, { token: admin() });
+    expect(undecodable.headers["content-type"]).toContain("application/problem+json");
+    expect(undecodable).toMatchObject({ status: 400, body: { code: "bad_request", detail: "The request URL is invalid" } });
+  });
+
   it("answers 404, never 403, on the members of another tenant", async () => {
     const other = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Hooli", slug: "hooli" } });
     const otherId = other.body?.["tenant"].id as string;
@@ -319,6 +352,31 @@ describe("a tenant's own endpoints", () => {
     expect((await call("PUT", `/v1/tenants/${otherId}/members/founder/role`, { token: admin(), body: { role: "trader" } })).status).toBe(404);
     expect((await call("GET", `/v1/tenants/${tenantId}/members`, { token: trader })).status).toBe(403);
     expect((await call("PUT", `/v1/tenants/${tenantId}/members/member-a/role`, { token: trader, body: { role: "tenant-admin" } })).status).toBe(403);
+  });
+});
+
+describe("crafted cursors", () => {
+  const forged = (content: unknown) => Buffer.from(JSON.stringify(content), "utf8").toString("base64url");
+  const at = "2026-11-01T10:00:00.000Z";
+
+  it.each([
+    ["a key that is no tenant id", { a: at, k: "acme" }],
+    ["a key with a quote", { a: at, k: "' OR 1=1 --" }],
+    ["a time that is no time", { a: "now", k: "00000000-0000-7000-8000-000000000001" }],
+  ])("answers 400 on the tenant list for %s", async (_case, content) => {
+    const answer = await call("GET", `/v1/tenants?cursor=${forged(content)}`, { token: PLATFORM });
+    expect(answer).toMatchObject({ status: 400, body: { errors: [{ field: "cursor" }] } });
+  });
+
+  it("answers 400 on the member list for a key that no user id can be", async () => {
+    const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Cursors", slug: "cursors" } });
+    const tenantId = created.body?.["tenant"].id as string;
+    const admin: TokenOptions = { sub: "cursor-admin", roles: ["tenant-admin"], organization: [tenantId] };
+
+    for (const key of ["", "nul\u0000", "x".repeat(256)]) {
+      const answer = await call("GET", `/v1/tenants/${tenantId}/members?cursor=${forged({ a: at, k: key })}`, { token: admin });
+      expect(answer, JSON.stringify(key).slice(0, 12)).toMatchObject({ status: 400, body: { errors: [{ field: "cursor" }] } });
+    }
   });
 });
 

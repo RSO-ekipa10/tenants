@@ -283,6 +283,26 @@ describe("use cases over PostgreSQL", () => {
     await expect(store.repositories.memberships.countAdmins(T2)).resolves.toBe(0);
   });
 
+  it("answer crafted cursors with a validation error, never with a database error", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const forged = (key: string) => Buffer.from(JSON.stringify({ a: "2026-11-01T10:00:00.000Z", k: key }), "utf8").toString("base64url");
+
+    // Each of these would have reached PostgreSQL as a uuid or text parameter it refuses.
+    await expect(new ListTenants(store).execute({ cursor: forged("not-a-uuid") })).rejects.toMatchObject({ kind: "validation", fields: [{ field: "cursor" }] });
+    for (const key of ["nul\u0000", "x".repeat(256)]) {
+      await expect(new ListMembers(store).execute({ tenantId: tenant.id, cursor: forged(key) })).rejects.toMatchObject({ kind: "validation" });
+    }
+  });
+
+  it("refuse a tenant name with NUL before the database sees it", async () => {
+    await expect(new CreateTenant(depsOver(store), 168).execute({ name: "Acme\u0000", slug: "acme", caller: caller("platform-1") })).rejects.toMatchObject({
+      kind: "validation",
+      fields: [{ field: "name" }],
+    });
+    expect(await count("SELECT 1 FROM shared.tenants")).toBe(0);
+  });
+
   it("page through tenants with a keyset cursor", async () => {
     const deps = depsOver(store);
     const create = new CreateTenant(deps, 168);

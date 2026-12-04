@@ -26,8 +26,9 @@ export const alreadyMember = (): Conflict => new Conflict("already_member", "The
 export const tenantNotFound = (): NotFound => new NotFound("tenant_not_found", "Tenant not found");
 export const memberNotFound = (): NotFound => new NotFound("member_not_found", "Member not found");
 
-// A cursor is base64url of {"a": ISO time, "k": key}. Clients treat it as opaque but can still forge one, so every
-// part is checked: a bad cursor is a 400.
+// A cursor is base64url of {"a": ISO time, "k": key}. Clients treat it as opaque but can still forge one, and its parts
+// become SQL parameters cast to timestamptz, uuid or text, so every part is checked: a bad cursor is a 400, never a
+// database error.
 export function encodeCursor(position: Keyset): string {
   return Buffer.from(JSON.stringify({ a: position.at.toISOString(), k: position.key }), "utf8").toString("base64url");
 }
@@ -42,7 +43,18 @@ function validCursorTime(text: string): Date | null {
   return at;
 }
 
-export function decodeCursor(cursor: string | undefined): Keyset | null {
+/** Whether a cursor's key can be a key of the list it pages through. */
+export type CursorKeyRule = (key: string) => boolean;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONTROL = /\p{Cc}/u;
+
+/** The tenant list is keyed by tenant id. */
+export const tenantCursorKey: CursorKeyRule = (key) => UUID.test(key);
+/** The member list is keyed by user id, which never holds a control character (NUL would break the query). */
+export const memberCursorKey: CursorKeyRule = (key) => key.length >= 1 && key.length <= USER_ID_MAX_LENGTH && !CONTROL.test(key);
+
+export function decodeCursor(cursor: string | undefined, keyFits: CursorKeyRule): Keyset | null {
   if (cursor === undefined) return null;
   let parsed: unknown;
   try {
@@ -52,7 +64,7 @@ export function decodeCursor(cursor: string | undefined): Keyset | null {
   }
   const { a, k } = (typeof parsed === "object" && parsed !== null ? parsed : {}) as { a?: unknown; k?: unknown };
   const at = typeof a === "string" ? validCursorTime(a) : null;
-  if (at && typeof k === "string") return { at, key: k };
+  if (at && typeof k === "string" && keyFits(k)) return { at, key: k };
   throw new ValidationFailed([{ field: "cursor", message: "The cursor is not valid" }]);
 }
 
@@ -66,17 +78,19 @@ export interface PageOf<T> {
   nextCursor: string | null;
 }
 
+export interface PageSource<T> {
+  rows: (limit: number, after: Keyset | null) => Promise<T[]>;
+  positionOf: (row: T) => Keyset;
+  cursorKey: CursorKeyRule;
+}
+
 /** One page, read with one row more than the limit: that row tells whether another page follows. */
-export async function readPage<T>(
-  input: PageInput,
-  fetchRows: (limit: number, after: Keyset | null) => Promise<T[]>,
-  positionOf: (row: T) => Keyset,
-): Promise<PageOf<T>> {
+export async function readPage<T>(input: PageInput, { rows: fetchRows, positionOf, cursorKey }: PageSource<T>): Promise<PageOf<T>> {
   const limit = input.limit ?? DEFAULT_PAGE_SIZE;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
     throw new ValidationFailed([{ field: "limit", message: `limit must be an integer from 1 to ${MAX_PAGE_SIZE}` }]);
   }
-  const rows = await fetchRows(limit + 1, decodeCursor(input.cursor));
+  const rows = await fetchRows(limit + 1, decodeCursor(input.cursor, cursorKey));
   const items = rows.slice(0, limit);
   const last = items.at(-1);
   return { items, nextCursor: rows.length > limit && last !== undefined ? encodeCursor(positionOf(last)) : null };

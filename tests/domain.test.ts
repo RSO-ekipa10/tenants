@@ -41,8 +41,22 @@ describe("name", () => {
     expect(violation(() => validateName(" \t "))).toMatchObject({ code: "invalid_name" });
   });
 
-  it("keeps letters and symbols beyond ASCII", () => {
+  it("keeps letters and symbols beyond ASCII, a surrogate pair included", () => {
     expect(validateName("Čebelarstvo Žnidaršič – Ptuj 🐝")).toBe("Čebelarstvo Žnidaršič – Ptuj 🐝");
+    expect(validateName("\ud83d\udc1d Hive")).toBe("🐝 Hive");
+  });
+
+  it.each([
+    ["NUL", "Acme\u0000"],
+    ["a tab inside", "Acme\tTraders"],
+    ["a line break inside", "Acme\nTraders"],
+    ["DEL", "Acme\u007f"],
+    ["a C1 control", "Acme\u0085Traders"],
+    ["the first half of a surrogate pair alone", "Acme \ud83d"],
+    ["the second half alone", "\udc1d Acme"],
+    ["two halves the wrong way round", "Acme \udc1d\ud83d"],
+  ])("refuses a name with %s", (_case, name) => {
+    expect(violation(() => validateName(name))).toMatchObject({ code: "invalid_name", field: "name" });
   });
 });
 

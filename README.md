@@ -29,6 +29,10 @@ Status codes worth knowing:
 
 - `401` with `WWW-Authenticate: Bearer`: no token, a malformed header, or a token that is wrong (signature, issuer,
   audience, expiry) or names more than one organization.
+- `400` before anything reaches the database: a cursor that the service did not write (a key that is no tenant id or
+  user id, a time that is not exactly a time it writes), a tenant name with a control character or half of a surrogate
+  pair, a user id in the path that is empty, longer than 255 characters or holds a control character. A URL that does
+  not decode is a `400` and a path parameter far over that length a `414`, both as problem details.
 - `503 identity_provider_unavailable` with `Retry-After: 5`: the identity provider's signing keys cannot be fetched
   (down, too slow, or answering something that is no key set), so no token can be checked. The token may be fine: try
   again rather than signing in again. A key id the key set lacks stays `401`.
