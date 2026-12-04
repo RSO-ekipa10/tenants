@@ -16,8 +16,14 @@ spec:
       annotations:
         # Environment is read at start only, so a ConfigMap change has to restart the Pods.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
+      # Kubernetes' default, written out: the drain delay (SHUTDOWN_DELAY_MS, at most 15 s) and the 10 s the service
+      # then gives itself to close must fit in before SIGKILL.
+      terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -26,7 +32,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: tenants
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ with .Values.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http

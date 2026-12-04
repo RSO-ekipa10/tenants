@@ -80,13 +80,16 @@ export interface OutboxRow extends OutboxMessage {
 export interface OutboxRepository {
   add(message: OutboxMessage): Promise<void>;
   /**
-   * Unpublished rows, oldest first, locked until the transaction ends. Call it inside a transaction: outside one the
-   * locks are gone as soon as the rows are read.
+   * Unpublished rows, oldest first, locked until the transaction ends; none while another transaction has a claim, so
+   * only one relay publishes at a time. Call it inside a transaction: outside one the locks are gone as soon as the
+   * rows are read.
    */
   claimBatch(limit: number): Promise<OutboxRow[]>;
   markPublished(id: string, at: Date): Promise<void>;
   /** Counts a failed attempt and keeps its error; the row stays unpublished. */
   markFailed(id: string, error: string): Promise<void>;
+  /** Deletes the rows published before `olderThan`, never an unpublished one; returns how many went. */
+  purgePublished(olderThan: Date): Promise<number>;
 }
 
 export type IdentitySyncKind = "tenant" | "member";

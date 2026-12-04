@@ -16,16 +16,26 @@ export interface Tenant {
 export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 export const NAME_MAX_LENGTH = 100;
 
+// Category Cc: C0 and C1 controls, tab, line breaks and NUL, which a PostgreSQL text column cannot hold at all.
+const CONTROL = /\p{Cc}/u;
+// Category Cs: with the u flag only half of a surrogate pair matches (JSON can carry "\ud800" alone); a whole pair is
+// one code point and passes. Half a pair is no text: the database would refuse it or store a replacement character.
+const HALF_SURROGATE = /\p{Cs}/u;
+
 export function validateSlug(slug: string): string {
   if (SLUG_PATTERN.test(slug)) return slug;
   throw new DomainError("invalid_slug", "Slug must be 3 to 40 lowercase letters, digits and dashes, with no dash at either end", "slug");
 }
 
-/** The name without surrounding whitespace, 1 to 100 characters. */
+/** The name without surrounding whitespace: 1 to 100 characters of text, no control characters. */
 export function validateName(name: string): string {
   const trimmed = name.trim();
-  if (trimmed.length >= 1 && trimmed.length <= NAME_MAX_LENGTH) return trimmed;
-  throw new DomainError("invalid_name", `Name must have 1 to ${NAME_MAX_LENGTH} characters`, "name");
+  if (trimmed.length < 1 || trimmed.length > NAME_MAX_LENGTH) {
+    throw new DomainError("invalid_name", `Name must have 1 to ${NAME_MAX_LENGTH} characters`, "name");
+  }
+  if (CONTROL.test(trimmed)) throw new DomainError("invalid_name", "Name must not contain control characters", "name");
+  if (HALF_SURROGATE.test(trimmed)) throw new DomainError("invalid_name", "Name must be valid text, without half of a surrogate pair", "name");
+  return trimmed;
 }
 
 export function newTenant(input: { id: string; name: string; slug: string; createdBy: string; now: Date }): Tenant {

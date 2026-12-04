@@ -18,7 +18,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
 | `POST /v1/invites/{code}/accept` | any valid token | Join the invite's tenant; accepting again as a member gives the same membership back |
-| `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only |
+| `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only and answers `503 shutting_down` from the start of a shutdown |
 
 The tenant always comes from the token, never from the request: a path `{id}` that is not the token's tenant is
 answered `404`, so nobody learns whether another tenant exists. Roles follow token contract v2: `platform-admin` is a
@@ -29,6 +29,13 @@ Status codes worth knowing:
 
 - `401` with `WWW-Authenticate: Bearer`: no token, a malformed header, or a token that is wrong (signature, issuer,
   audience, expiry) or names more than one organization.
+- `400` before anything reaches the database: a cursor that the service did not write (a key that is no tenant id or
+  user id, a time that is not exactly a time it writes), a tenant name with a control character or half of a surrogate
+  pair, a user id in the path that is empty, longer than 255 characters or holds a control character. A URL that does
+  not decode is a `400` and a path parameter far over that length a `414`, both as problem details.
+- `503 identity_provider_unavailable` with `Retry-After: 5`: the identity provider's signing keys cannot be fetched
+  (down, too slow, or answering something that is no key set), so no token can be checked. The token may be fine: try
+  again rather than signing in again. A key id the key set lacks stays `401`.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
 
@@ -46,7 +53,10 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) (AsyncAPI 3
 Each event is a CloudEvent 1.0 on NATS JetStream, in the stream `TENANTS` under `chance.tenants.<Event>.<tenantId>`.
 The use case writes it to the `outbox` table in the transaction of the change itself, and a relay inside the service
 publishes the table's rows in order and marks them (transactional outbox). A change therefore never lands without its
-event, and no event goes out for a change that was rolled back. The service starts without the broker; until NATS
+event, and no event goes out for a change that was rolled back. With several replicas (a rolling update runs two) only
+one relay publishes at a time: its claim holds a PostgreSQL advisory lock until its transaction ends, and the claims of
+the others come back empty meanwhile, so a tenant's events keep their order. Published rows are deleted once they are
+older than the stream's max age (30 days), at most once an hour. The service starts without the broker; until NATS
 answers, the events wait in the table.
 
 ## Identity provider
@@ -99,9 +109,25 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `AUTH_ROLES_CLAIM` | `realm_access.roles` | no | Claim path of the realm roles; only `platform-admin` counts from there |
 | `AUTH_TENANT_CLAIM` | `organization` | no | Claim of the organization, whose alias is the tenant id; the token holds one, and its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the tenant role |
 | `INVITE_ADMIN_TTL_HOURS` | `168` | no | How long the first admin's invite stays usable (1 to 720) |
+| `SHUTDOWN_DELAY_MS` | `5000` (`0` when `APP_ENV=local`) | no | How long the service keeps serving after SIGTERM, with readiness at `503`, before it closes (0 to 15000; see "Shutdown") |
 
 With `APP_ENV=local` the three `AUTH_` settings default to a Keycloak on `http://localhost:8081` (realm `chance`,
 audience `chance`); tokens are verified there too.
+
+## Shutdown
+
+On SIGTERM (Kubernetes) or SIGINT the service stops in two parts, so a rolling update fails no request that was already
+on its way:
+
+1. **Drain.** From the signal on, `GET /health/ready` answers `503 shutting_down`. For `SHUTDOWN_DELAY_MS` (5 s by
+   default) the service keeps serving and its loops keep running: the time Kubernetes needs to take the Pod out of the
+   Service's endpoints.
+2. **Close.** It stops taking connections and finishes the requests in flight, then stops the outbox relay and the
+   identity-sync worker (each finishes the batch or item it is on), closes NATS and the database pool, and exits with
+   `0`. A step that fails, or closing that takes more than 10 s after the delay, exits with `1`.
+
+A second signal changes nothing. The chart's `terminationGracePeriodSeconds: 30` leaves room for the longest delay
+(15 s) plus the 10 s of closing before Kubernetes kills the process.
 
 ## Run locally
 
@@ -151,6 +177,7 @@ schema the contract gives it, or when an event that the use cases write does not
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |
+| `src/shutdown.ts` | The shutdown: drain, delay, the closing steps in order, the hard limit; its steps come in from `main.ts`, so it is tested with fake timers | the logger port |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 
 The lint fails when an inner layer imports an outer one.
@@ -159,9 +186,48 @@ The lint fails when an inner layer imports an outer one.
 
 Pull requests run lint, type check, tests with coverage and chart checks; a push to `main` also builds the image once
 and pushes it to Docker Hub. The steps live in the organization's shared workflow; see
-[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The Helm deploy to the prod namespace, with its smoke
-test and automatic rollback, is switched off for now (`deploy: false`).
+[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). Its Helm deploy to the prod namespace, with a smoke test
+and an automatic rollback, is still switched off (`deploy: false`). When it runs, it pins the image by digest
+(`image.digest`: the Pods run exactly the image that was built and tested, whatever happens to the tag) and adds the
+Pod annotation `checksum/app-env`, so a changed Secret `tenants-env` restarts the Pods as a changed ConfigMap does.
 
 `AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>/realms/chance`
 from the organization variable `PUBLIC_HOST` (plan INF-01). A deploy without it stops at start with "AUTH_ISSUER is
 required", so the Pod restarts and the release rolls back, instead of answering every token with 401.
+
+## Notes for the next services
+
+Traps this service ran into, each handled in the file named. They hold for any service built the same way.
+
+- **Fastify's Ajv coerces types** (`coerceTypes: "array"` here, for the query strings): a body field `"5"` passes as the
+  number 5. A service that takes amounts turns coercion off for its bodies.
+- **pg returns `bigint` and `count(*)` as strings**: the queue versions and the admin count go through `Number(...)`
+  (`src/adapters/postgres/postgres-store.ts`).
+- **The in-memory store swaps a transaction's draft in at commit**, so every method that writes outside a transaction
+  (the queue's claim, complete and fail) runs on the same promise chain as the transactions, or the commit overwrites
+  its write (`src/adapters/memory/memory-store.ts`).
+- **`INSERT ... ON CONFLICT DO UPDATE` evaluates column defaults for the row it does not insert**: `EXCLUDED.version`
+  holds a fresh `nextval`, so the update reuses it instead of drawing a second number. Versions are only compared for
+  equality; tests compare them, never expect consecutive numbers.
+- **A lease needs a column of its own** (`lease_until`): in the due time, the next enqueue of the key would reset it and
+  a second worker could start on the same key (`migrations/002_identity_sync.sql`).
+- **`SELECT ... FOR UPDATE` on a parent row also blocks inserts of its children**, through their foreign key's share
+  lock: a join waits while a role change of that tenant holds the tenant row. `FOR NO KEY UPDATE` would not block it.
+- **jose's remote key set** throws `JWKSTimeout`, `JWKSInvalid`, its bare `JOSEError` (a status other than 200, a body
+  that is no JSON) and fetch's `TypeError` when it cannot get the keys: a 503. `JWKSNoMatchingKey` is the token's
+  fault: a 401. Only the key resolver is wrapped, since the same classes also come from the token checks
+  (`src/web/auth.ts`).
+- **Keycloak's organization group calls are not idempotent**: joining a group the user is in answers 409, leaving one
+  the user is not in answers 400. The adapter reads the member's groups first and changes only what differs
+  (`src/adapters/keycloak/keycloak-identity-provider.ts`).
+- **cockatiel's open circuit throws `BrokenCircuitError`**, which no network check matches: it is classified as
+  unavailable on its own. A refused cached token is retried without counting against the breaker.
+- **`new Date("2026-02-30T00:00:00.000Z")` is a valid date in V8** (March 2): a cursor time counts only when
+  `toISOString()` gives back the same text (`src/usecases/support.ts`).
+- **Fastify answers a path parameter over `maxParamLength` (default 100) with a bare 414** before the schema and the
+  error handler run; the limit is set above what a valid id can be encoded to (`src/web/app.ts`). Its other early
+  errors reach `frameworkErrors`, not the error handler (`src/web/problems.ts`).
+- **`/\p{Cs}/u` matches half of a surrogate pair only**: JSON can carry `"\ud800"` alone, which PostgreSQL refuses or
+  turns into a replacement character; `/\p{Cc}/u` finds NUL, which a `text` column cannot hold at all.
+- **Signal listeners with `process.once`**: after the first signal a second one finds no listener and Node ends the
+  process at once, in the middle of the shutdown. `src/shutdown.ts` registers them with `on` and ignores repeats.

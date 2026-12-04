@@ -8,6 +8,9 @@ import { Conflict } from "../../usecases/errors.js";
 import type { IdentitySyncItem, IdentitySyncKind, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
 import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/support.js";
 
+// The advisory lock of the outbox claim. Advisory keys share one space per database; the migration lock is 726_001.
+export const OUTBOX_RELAY_LOCK_KEY = 726_002;
+
 /** A pool or one client of a transaction: the repositories run their statements on either. */
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -245,7 +248,12 @@ export function repositoriesOver(db: Queryable): Repositories {
         );
       },
       async claimBatch(limit) {
-        // SKIP LOCKED: rows another relay has claimed are passed over instead of waited for.
+        // One relay at a time, or two replicas (a rolling update runs two) publish batches side by side and a tenant's
+        // events can arrive out of order. The lock ends with the transaction, also when the connection breaks, so a
+        // crashed relay cannot keep it; outside a transaction it would end at once.
+        const { rows: lock } = await db.query<{ held: boolean }>("SELECT pg_try_advisory_xact_lock($1) AS held", [OUTBOX_RELAY_LOCK_KEY]);
+        if (lock[0]?.held !== true) return [];
+        // SKIP LOCKED as well: a row that a transaction outside the relay holds is passed over instead of waited for.
         const { rows } = await db.query<OutboxDbRow>(
           `SELECT * FROM shared.outbox
             WHERE published_at IS NULL
@@ -262,12 +270,18 @@ export function repositoriesOver(db: Queryable): Repositories {
       async markFailed(id, error) {
         await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
       },
+      async purgePublished(olderThan) {
+        // No index for this: the tenants outbox gets a few rows a day, and the scan runs once an hour.
+        const { rowCount } = await db.query("DELETE FROM shared.outbox WHERE published_at < $1", [olderThan]);
+        return rowCount ?? 0;
+      },
     },
     identitySync: {
       async enqueue(kind, target, now) {
         // A queued key gets a new version and is due again; lease_until is left alone, so a run in progress keeps the
-        // key to itself. EXCLUDED.version is the value the insert already drew from the sequence: a second nextval
-        // here would skip one with every update.
+        // key to itself. EXCLUDED.version is the value the insert already drew from the sequence (a second nextval
+        // would skip one with every update). Two enqueues at once may store their numbers out of order; that is fine,
+        // since a version is only ever compared for equality and no number is drawn twice.
         await db.query(
           `INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at)
            VALUES ($1, $2, $3, $4, $4, $4)

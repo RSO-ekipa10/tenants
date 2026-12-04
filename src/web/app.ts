@@ -5,7 +5,8 @@ import { v7 as uuidv7 } from "uuid";
 import { authenticate } from "./auth.js";
 import type { AuthOptions } from "./auth.js";
 import type { UseCases } from "./context.js";
-import { registerProblemHandlers } from "./problems.js";
+import { USER_ID_MAX_LENGTH } from "../usecases/support.js";
+import { frameworkErrorHandler, registerProblemHandlers } from "./problems.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import type { HealthChecks } from "./routes/health.js";
 import { registerInviteRoutes } from "./routes/invites.js";
@@ -36,6 +37,11 @@ const CORRELATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const correlationIdOf = (sent: string | string[] | undefined): string => (typeof sent === "string" && CORRELATION_ID.test(sent) ? sent : uuidv7());
 
+// Fastify answers a path parameter longer than this with a bare 414 before any schema runs. A user id may have 255 code
+// points, and one outside the first plane is up to 12 characters percent-encoded, so the limit lets every id through
+// to the schema, which answers 400 for one that is too long.
+const MAX_PARAM_LENGTH = 12 * USER_ID_MAX_LENGTH;
+
 /** Builds the Fastify application without starting it; the tests drive it with app.inject. */
 export function buildApp(deps: WebDeps): FastifyInstance {
   const logger: FastifyBaseLogger = deps.logger;
@@ -44,6 +50,8 @@ export function buildApp(deps: WebDeps): FastifyInstance {
     genReqId: () => uuidv7(),
     exposeHeadRoutes: false,
     bodyLimit: 16 * 1024,
+    routerOptions: { maxParamLength: MAX_PARAM_LENGTH },
+    frameworkErrors: frameworkErrorHandler,
     ajv: { customOptions: { allErrors: true, removeAdditional: false, coerceTypes: "array" } },
   });
 

@@ -283,6 +283,26 @@ describe("use cases over PostgreSQL", () => {
     await expect(store.repositories.memberships.countAdmins(T2)).resolves.toBe(0);
   });
 
+  it("answer crafted cursors with a validation error, never with a database error", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const forged = (key: string) => Buffer.from(JSON.stringify({ a: "2026-11-01T10:00:00.000Z", k: key }), "utf8").toString("base64url");
+
+    // Each of these would have reached PostgreSQL as a uuid or text parameter it refuses.
+    await expect(new ListTenants(store).execute({ cursor: forged("not-a-uuid") })).rejects.toMatchObject({ kind: "validation", fields: [{ field: "cursor" }] });
+    for (const key of ["nul\u0000", "x".repeat(256)]) {
+      await expect(new ListMembers(store).execute({ tenantId: tenant.id, cursor: forged(key) })).rejects.toMatchObject({ kind: "validation" });
+    }
+  });
+
+  it("refuse a tenant name with NUL before the database sees it", async () => {
+    await expect(new CreateTenant(depsOver(store), 168).execute({ name: "Acme\u0000", slug: "acme", caller: caller("platform-1") })).rejects.toMatchObject({
+      kind: "validation",
+      fields: [{ field: "name" }],
+    });
+    expect(await count("SELECT 1 FROM shared.tenants")).toBe(0);
+  });
+
   it("page through tenants with a keyset cursor", async () => {
     const deps = depsOver(store);
     const create = new CreateTenant(deps, 168);
@@ -322,6 +342,78 @@ describe("outbox", () => {
     } as const;
     return { id, aggregateId: T1, subject: `chance.tenants.TenantCreated.${T1}`, type: payload.type, payload, createdAt };
   };
+
+  const addEvents = (count: number) =>
+    store.transaction(async (r) => {
+      for (let n = 1; n <= count; n += 1) await r.outbox.add(message(n));
+    });
+
+  it("lets one relay claim at a time: a second claim gets nothing until the first transaction ends", async () => {
+    await addEvents(3);
+
+    const [first, second] = await store.transaction(async (r) => {
+      const claimed = await r.outbox.claimBatch(2);
+      return [claimed, await store.transaction((other) => other.outbox.claimBatch(2))];
+    });
+
+    expect(first?.map((row) => row.id)).toEqual([message(1).id, message(2).id]);
+    expect(second).toEqual([]);
+    await expect(store.transaction((r) => r.outbox.claimBatch(5))).resolves.toHaveLength(3);
+  });
+
+  it("frees the lock when the claiming transaction fails", async () => {
+    await addEvents(1);
+    await expect(
+      store.transaction(async (r) => {
+        await r.outbox.claimBatch(5);
+        throw new Error("the publish broke down");
+      }),
+    ).rejects.toThrow("the publish broke down");
+
+    await expect(store.transaction((r) => r.outbox.claimBatch(5))).resolves.toHaveLength(1);
+  });
+
+  it("keeps the order with two relays running at once", async () => {
+    await addEvents(12);
+    const publisher = new MemoryEventPublisher();
+    const publish = publisher.publish.bind(publisher);
+    // Slow enough that the other relay polls while a batch is still on its way.
+    publisher.publish = async (subject, event, messageId) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await publish(subject, event, messageId);
+    };
+    const relays = [1, 2].map(() => new OutboxRelay({ store, publisher, clock: new TestClock(), logger, pollMs: 10, batchSize: 3 }));
+
+    while (publisher.published.length < 12) await Promise.all(relays.map((relay) => relay.runOnce()));
+
+    expect(publisher.published.map((published) => published.messageId)).toEqual(Array.from({ length: 12 }, (_, n) => message(n + 1).id));
+  });
+
+  it("deletes the rows published before the cutoff, and never an unpublished one", async () => {
+    await addEvents(3);
+    const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+    await store.transaction(async (r) => {
+      await r.outbox.markPublished(message(1).id, at(1));
+      await r.outbox.markPublished(message(2).id, at(10));
+    });
+
+    await expect(store.repositories.outbox.purgePublished(at(5))).resolves.toBe(1);
+    await expect(store.repositories.outbox.purgePublished(at(60))).resolves.toBe(1);
+
+    const { rows } = await pool.query<{ id: string; published_at: Date | null }>("SELECT id, published_at FROM shared.outbox");
+    expect(rows).toEqual([{ id: message(3).id, published_at: null }]);
+  });
+
+  it("is purged by the relay once the retention has passed", async () => {
+    await addEvents(2);
+    const clock = new TestClock();
+    const relay = new OutboxRelay({ store, publisher: new MemoryEventPublisher(), clock, logger, pollMs: 10, retentionMs: 60_000 });
+    await relay.runOnce();
+
+    clock.advanceMs(60_001);
+    await expect(relay.purgeIfDue()).resolves.toBe(2);
+    expect(await count("SELECT 1 FROM shared.outbox")).toBe(0);
+  });
 
   it("is drained in order by the relay, which records a failed attempt and marks what it published", async () => {
     // Written in reverse: the claim orders by created_at, not by insertion.

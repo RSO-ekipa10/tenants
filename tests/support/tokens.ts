@@ -1,4 +1,4 @@
-import { SignJWT, generateKeyPair } from "jose";
+import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import type { JWTVerifyGetKey } from "jose";
 
 export const ISSUER = "http://localhost:8081/realms/test";
@@ -27,6 +27,8 @@ export interface TokenOptions {
   audience?: string;
   /** Seconds from now; negative means expired already. */
   expiresIn?: number;
+  /** The key id in the header; KEY_ID, the one jwks() publishes, by default. */
+  kid?: string;
 }
 
 const GROUP_OF: ReadonlyMap<string, string> = new Map([
@@ -45,7 +47,7 @@ function organizationClaim({ organization, roles = [], groups = [] }: TokenOptio
   return organization;
 }
 
-/** A local key pair: the tokens are really signed and verified; only the JWKS download is left out. */
+/** A local key pair: the tokens are really signed and verified; only the JWKS download is left out (jwks() is its body). */
 export async function createTestKeys() {
   const trusted = await generateKeyPair("RS256");
   const stranger = await generateKeyPair("RS256");
@@ -56,7 +58,7 @@ export async function createTestKeys() {
     const claims: Record<string, unknown> = { realm_access: { roles: realmRoles } };
     if (options.organization !== undefined) claims["organization"] = organizationClaim(options);
     return new SignJWT({ ...claims, ...options.claims })
-      .setProtectedHeader({ alg: "RS256", kid: KEY_ID })
+      .setProtectedHeader({ alg: "RS256", kid: options.kid ?? KEY_ID })
       .setSubject(options.sub ?? "user-1")
       .setIssuer(options.issuer ?? ISSUER)
       .setAudience(options.audience ?? AUDIENCE)
@@ -68,5 +70,8 @@ export async function createTestKeys() {
   /** Signed with a key the service does not trust. */
   const signWithOtherKey = (options: TokenOptions = {}) => sign(options, stranger.privateKey);
 
-  return { getKey, sign, signWithOtherKey };
+  /** What a key server publishes for the trusted key. */
+  const jwks = async () => ({ keys: [{ ...(await exportJWK(trusted.publicKey)), kid: KEY_ID, alg: "RS256", use: "sig" }] });
+
+  return { getKey, sign, signWithOtherKey, jwks };
 }

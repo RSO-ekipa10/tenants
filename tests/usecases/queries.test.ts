@@ -4,7 +4,7 @@ import { newMembership } from "../../src/domain/membership.js";
 import { newTenant } from "../../src/domain/tenant.js";
 import { ValidationFailed } from "../../src/usecases/errors.js";
 import { tokenMembershipRole } from "../../src/usecases/get-me.js";
-import { decodeCursor, encodeCursor } from "../../src/usecases/support.js";
+import { USER_ID_MAX_LENGTH, decodeCursor, encodeCursor, memberCursorKey, tenantCursorKey } from "../../src/usecases/support.js";
 import { caller, createCore } from "../support/harness.js";
 
 const KEY = "00000000-0000-7000-8000-000000000001";
@@ -61,13 +61,13 @@ describe("ListTenants", () => {
 describe("cursors", () => {
   it("come back as the position they were made from", () => {
     const position = { at: new Date("2026-11-01T10:00:00.123Z"), key: KEY };
-    expect(decodeCursor(encodeCursor(position))).toEqual(position);
-    expect(decodeCursor(undefined)).toBeNull();
+    expect(decodeCursor(encodeCursor(position), tenantCursorKey)).toEqual(position);
+    expect(decodeCursor(undefined, tenantCursorKey)).toBeNull();
   });
 
   it("take the first and the last instant they can hold", () => {
     for (const at of ["1970-01-01T00:00:00.000Z", "9999-12-31T23:59:59.999Z"]) {
-      expect(decodeCursor(forged({ a: at, k: KEY }))).toEqual({ at: new Date(at), key: KEY });
+      expect(decodeCursor(forged({ a: at, k: KEY }), tenantCursorKey)).toEqual({ at: new Date(at), key: KEY });
     }
   });
 
@@ -89,11 +89,26 @@ describe("cursors", () => {
     ["a JSON list", ["2026-11-01T10:00:00.000Z", KEY]],
     ["a JSON string", "2026-11-01T10:00:00.000Z"],
   ])("refuse %s", (_case, content) => {
-    expect(() => decodeCursor(forged(content))).toThrowError(ValidationFailed);
+    expect(() => decodeCursor(forged(content), tenantCursorKey)).toThrowError(ValidationFailed);
   });
 
   it("refuse bytes that are no JSON", () => {
-    expect(() => decodeCursor(Buffer.from("{a:", "utf8").toString("base64url"))).toThrowError(ValidationFailed);
+    expect(() => decodeCursor(Buffer.from("{a:", "utf8").toString("base64url"), tenantCursorKey)).toThrowError(ValidationFailed);
+  });
+
+  const at = "2026-11-01T10:00:00.000Z";
+
+  it.each(["not-a-uuid", "", `${KEY}x`, "00000000-0000-7000-8000-00000000000g"])("of the tenant list refuse the key %j", (key) => {
+    expect(() => decodeCursor(forged({ a: at, k: key }), tenantCursorKey)).toThrowError(ValidationFailed);
+  });
+
+  it("of the member list take any user id, and refuse an empty, an overlong or a control-character key", () => {
+    for (const key of ["user-1", "f:3c2e…:ldap", "ü".repeat(USER_ID_MAX_LENGTH)]) {
+      expect(decodeCursor(forged({ a: at, k: key }), memberCursorKey)).toEqual({ at: new Date(at), key });
+    }
+    for (const key of ["", "x".repeat(USER_ID_MAX_LENGTH + 1), "user\u0000", "line\nbreak", "del\u007f"]) {
+      expect(() => decodeCursor(forged({ a: at, k: key }), memberCursorKey), JSON.stringify(key)).toThrowError(ValidationFailed);
+    }
   });
 });
 

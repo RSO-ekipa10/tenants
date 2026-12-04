@@ -57,6 +57,22 @@ function fieldErrors(error: FastifyError): FieldError[] {
   });
 }
 
+/**
+ * Fastify's own errors before a route matches (a path parameter over the limit, a URL that does not decode), as problem
+ * details too. The detail is fixed: Fastify's message repeats the whole URL.
+ */
+export function frameworkErrorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply): void {
+  const status = typeof error.statusCode === "number" ? error.statusCode : 500;
+  if (status === 414) {
+    send(reply, problem(request, 414, "uri_too_long", "A path parameter is too long"));
+  } else if (status >= 400 && status < 500) {
+    send(reply, problem(request, status, "bad_request", "The request URL is invalid"));
+  } else {
+    request.log.error({ err: error }, "Fastify failed before a route matched");
+    send(reply, problem(request, 500, "internal_error", "The service failed to handle the request"));
+  }
+}
+
 export function registerProblemHandlers(app: FastifyInstance): void {
   app.setNotFoundHandler((request, reply) => send(reply, problem(request, 404, "not_found", "No such resource")));
 

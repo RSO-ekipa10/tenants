@@ -55,6 +55,16 @@ describe("contracts/openapi.yaml", () => {
     expect(open.sort()).toEqual(["/health/live", "/health/ready", "/health/startup"]);
   });
 
+  it("documents 503 with Retry-After on every operation that needs a token, through one shared response", () => {
+    const withToken = operations().filter(([, , operation]) => !(Array.isArray(operation.security) && operation.security.length === 0));
+
+    expect(withToken.length).toBeGreaterThan(0);
+    for (const [method, path, operation] of withToken) {
+      expect(operation.responses["503"], `${method} ${path}`).toEqual({ $ref: "#/components/responses/ServiceUnavailable" });
+    }
+    expect(Object.keys(openapi["components"].responses.ServiceUnavailable.headers)).toEqual(["Retry-After"]);
+  });
+
   it("answers every error status with application/problem+json", () => {
     const shared = openapi["components"].responses as Record<string, { content: Record<string, unknown> }>;
     for (const [method, path, operation] of operations()) {

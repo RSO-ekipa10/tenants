@@ -146,4 +146,69 @@ describe("OutboxRelay", () => {
 
     expect(logger.lines.filter((line) => line.level === "error")).toHaveLength(2);
   });
+
+  describe("purge", () => {
+    const DAY = 86_400_000;
+
+    it("deletes the published rows past the retention, and keeps the newer and the unpublished ones", async () => {
+      const { relay, store, clock, useCases } = await withEvents(2, { retentionMs: 10 * DAY });
+      await relay.runOnce();
+      clock.advanceMs(5 * DAY);
+      await useCases.createTenant.execute({ name: "Fresh", slug: "fresh", caller: caller("platform-1") });
+      await relay.runOnce();
+      await useCases.createTenant.execute({ name: "Waiting", slug: "waiting", caller: caller("platform-1") });
+      clock.advanceMs(6 * DAY);
+
+      await expect(relay.purgeIfDue()).resolves.toBe(2);
+
+      expect(store.snapshot().outbox.map((row) => (row.payload.data as { slug: string }).slug)).toEqual(["fresh", "waiting"]);
+    });
+
+    it("keeps published rows for 30 days by default, the stream's max age", async () => {
+      const { relay, store, clock } = await withEvents(1);
+      await relay.runOnce();
+
+      // Exactly 30 days: still kept.
+      clock.advanceMs(30 * DAY);
+      await expect(relay.purgeIfDue()).resolves.toBe(0);
+      // The next purge, an hour later, finds it past the retention.
+      clock.advanceMs(3_600_000);
+      await expect(relay.purgeIfDue()).resolves.toBe(1);
+      expect(store.snapshot().outbox).toEqual([]);
+    });
+
+    it("purges at most once per interval, also after a purge that failed", async () => {
+      const { relay, store, clock, logger } = await withEvents(1, { retentionMs: DAY, purgeEveryMs: 3_600_000 });
+      await relay.runOnce();
+      clock.advanceMs(2 * DAY);
+      const { outbox } = store.repositories;
+      const purge = outbox.purgePublished.bind(outbox);
+      let calls = 0;
+      outbox.purgePublished = (olderThan) => {
+        calls += 1;
+        return calls === 1 ? Promise.reject(new Error("database is down")) : purge(olderThan);
+      };
+
+      await expect(relay.purgeIfDue()).rejects.toThrow("database is down");
+      await expect(relay.purgeIfDue()).resolves.toBe(0);
+      clock.advanceMs(3_600_000);
+      await expect(relay.purgeIfDue()).resolves.toBe(1);
+
+      expect(calls).toBe(2);
+      expect(logger.lines).toContainEqual(expect.objectContaining({ level: "info", fields: { purged: 1 } }));
+    });
+
+    it("purges from the background loop and logs a failed purge as a warning without stopping", async () => {
+      const { relay, store, clock, logger } = await withEvents(1, { retentionMs: DAY });
+      await relay.runOnce();
+      clock.advanceMs(2 * DAY);
+      store.repositories.outbox.purgePublished = () => Promise.reject(new Error("database is down"));
+
+      relay.start();
+      await eventually(() => logger.lines.some((line) => line.level === "warn"));
+      await relay.stop();
+
+      expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", message: expect.stringContaining("trying again later") }));
+    });
+  });
 });
