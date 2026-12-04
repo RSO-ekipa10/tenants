@@ -192,3 +192,40 @@ test and automatic rollback, is switched off for now (`deploy: false`).
 `AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>/realms/chance`
 from the organization variable `PUBLIC_HOST` (plan INF-01). A deploy without it stops at start with "AUTH_ISSUER is
 required", so the Pod restarts and the release rolls back, instead of answering every token with 401.
+
+## Notes for the next services
+
+Traps this service ran into, each handled in the file named. They hold for any service built the same way.
+
+- **Fastify's Ajv coerces types** (`coerceTypes: "array"` here, for the query strings): a body field `"5"` passes as the
+  number 5. A service that takes amounts turns coercion off for its bodies.
+- **pg returns `bigint` and `count(*)` as strings**: the queue versions and the admin count go through `Number(...)`
+  (`src/adapters/postgres/postgres-store.ts`).
+- **The in-memory store swaps a transaction's draft in at commit**, so every method that writes outside a transaction
+  (the queue's claim, complete and fail) runs on the same promise chain as the transactions, or the commit overwrites
+  its write (`src/adapters/memory/memory-store.ts`).
+- **`INSERT ... ON CONFLICT DO UPDATE` evaluates column defaults for the row it does not insert**: `EXCLUDED.version`
+  holds a fresh `nextval`, so the update reuses it instead of drawing a second number. Versions are only compared for
+  equality; tests compare them, never expect consecutive numbers.
+- **A lease needs a column of its own** (`lease_until`): in the due time, the next enqueue of the key would reset it and
+  a second worker could start on the same key (`migrations/002_identity_sync.sql`).
+- **`SELECT ... FOR UPDATE` on a parent row also blocks inserts of its children**, through their foreign key's share
+  lock: a join waits while a role change of that tenant holds the tenant row. `FOR NO KEY UPDATE` would not block it.
+- **jose's remote key set** throws `JWKSTimeout`, `JWKSInvalid`, its bare `JOSEError` (a status other than 200, a body
+  that is no JSON) and fetch's `TypeError` when it cannot get the keys: a 503. `JWKSNoMatchingKey` is the token's
+  fault: a 401. Only the key resolver is wrapped, since the same classes also come from the token checks
+  (`src/web/auth.ts`).
+- **Keycloak's organization group calls are not idempotent**: joining a group the user is in answers 409, leaving one
+  the user is not in answers 400. The adapter reads the member's groups first and changes only what differs
+  (`src/adapters/keycloak/keycloak-identity-provider.ts`).
+- **cockatiel's open circuit throws `BrokenCircuitError`**, which no network check matches: it is classified as
+  unavailable on its own. A refused cached token is retried without counting against the breaker.
+- **`new Date("2026-02-30T00:00:00.000Z")` is a valid date in V8** (March 2): a cursor time counts only when
+  `toISOString()` gives back the same text (`src/usecases/support.ts`).
+- **Fastify answers a path parameter over `maxParamLength` (default 100) with a bare 414** before the schema and the
+  error handler run; the limit is set above what a valid id can be encoded to (`src/web/app.ts`). Its other early
+  errors reach `frameworkErrors`, not the error handler (`src/web/problems.ts`).
+- **`/\p{Cs}/u` matches half of a surrogate pair only**: JSON can carry `"\ud800"` alone, which PostgreSQL refuses or
+  turns into a replacement character; `/\p{Cc}/u` finds NUL, which a `text` column cannot hold at all.
+- **Signal listeners with `process.once`**: after the first signal a second one finds no listener and Node ends the
+  process at once, in the middle of the shutdown. `src/shutdown.ts` registers them with `on` and ignores repeats.
