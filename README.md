@@ -17,7 +17,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `POST /v1/tenants/{id}/invites` | tenant admin of `{id}` | Create an invite code (role, uses, lifetime) |
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
-| `POST /v1/invites/{code}/accept` | any valid token | Join the invite's tenant; accepting again as a member gives the same membership back |
+| `POST /v1/invites/{code}/accept` | any valid token | Join the invite's tenant, also as a member of other tenants (one membership per user and tenant, each with its own role); accepting again as a member gives the same membership back |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only and answers `503 shutting_down` from the start of a shutdown |
 
 The tenant always comes from the token, never from the request: a path `{id}` that is not the token's tenant is

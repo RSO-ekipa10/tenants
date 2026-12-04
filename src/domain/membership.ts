@@ -3,7 +3,7 @@ import type { Role } from "./role.js";
 
 export interface Membership {
   readonly tenantId: string;
-  /** Subject of the identity provider. The database still allows one tenant per user (memberships_user_id_key). */
+  /** Subject of the identity provider. A user may hold one membership in each of several tenants. */
   readonly userId: string;
   readonly role: Role;
   readonly joinedAt: Date;

@@ -226,11 +226,12 @@ describe("MemoryStore", () => {
     await store.transaction((repositories) => repositories.tenants.insert(tenant));
     await expect(store.transaction((repositories) => repositories.tenants.insert({ ...tenant, id: "t-2" }))).rejects.toMatchObject({ code: "slug_taken" });
     await store.transaction((repositories) => repositories.memberships.insert(member("t-1")));
-    // One membership per user and tenant.
+    // One membership per user and tenant: the same pair twice is refused, the same user in a second tenant is not.
     await expect(store.transaction((repositories) => repositories.memberships.insert(member("t-1", "tenant-admin")))).rejects.toMatchObject({
       code: "already_member",
     });
-    expect(store.snapshot()).toMatchObject({ tenants: [tenant], memberships: [member("t-1")] });
+    await store.transaction((repositories) => repositories.memberships.insert(member("t-2")));
+    expect(store.snapshot()).toMatchObject({ tenants: [tenant], memberships: [member("t-1"), member("t-2")] });
     await expect(store.ping()).resolves.toBeUndefined();
   });
 

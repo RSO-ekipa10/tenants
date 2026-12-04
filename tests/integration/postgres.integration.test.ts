@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,7 +10,7 @@ import { IdentitySyncWorker } from "../../src/adapters/identity-sync/worker.js";
 import { FakeIdentityProvider } from "../../src/adapters/memory/fake-identity-provider.js";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
-import { runMigrations } from "../../src/adapters/postgres/migrate.js";
+import { MIGRATIONS_DIR, runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { newTenant } from "../../src/domain/tenant.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
@@ -76,7 +76,7 @@ describe("migrations", () => {
   it("record what they applied and apply nothing a second time", async () => {
     const { rows } = await pool.query<{ version: string; checksum: string }>("SELECT version, checksum FROM shared.schema_migrations ORDER BY version");
     expect(rows).toEqual(
-      ["001_init.sql", "002_identity_sync.sql"].map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })),
+      ["001_init.sql", "002_identity_sync.sql", "003_several_memberships.sql"].map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })),
     );
     await expect(runMigrations(pool, logger)).resolves.toEqual([]);
   });
@@ -94,6 +94,41 @@ describe("migrations", () => {
     } finally {
       await pool.query("DROP TABLE IF EXISTS shared.probe");
       await pool.query("DELETE FROM shared.schema_migrations WHERE version = '900_probe.sql'");
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("let 003 open an existing database to several tenants per user, and keep one membership per pair", async () => {
+    await pool.query("DROP DATABASE IF EXISTS upgrade_probe WITH (FORCE)");
+    await pool.query("CREATE DATABASE upgrade_probe");
+    const url = new URL(container.getConnectionUri());
+    url.pathname = "/upgrade_probe";
+    const probe = createPool(url.toString(), 2);
+    const directory = await mkdtemp(join(tmpdir(), "tenants-upgrade-"));
+    try {
+      const migrateWith = async (files: string[]) => {
+        for (const file of files) await copyFile(new URL(file, MIGRATIONS_DIR), join(directory, file));
+        return runMigrations(probe, logger, pathToFileURL(`${directory}/`));
+      };
+      await migrateWith(["001_init.sql", "002_identity_sync.sql"]);
+      for (const [id, slug] of [
+        [T1, "tenant-one"],
+        [T2, "tenant-two"],
+      ]) {
+        await probe.query("INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at) VALUES ($1, $2, $2, 'active', 'a', now())", [id, slug]);
+      }
+      const memberOf = (tenantId: string) =>
+        probe.query("INSERT INTO shared.memberships (tenant_id, user_id, role, joined_at, updated_at) VALUES ($1, 'user-1', 'trader', now(), now())", [tenantId]);
+      await memberOf(T1);
+      await expect(memberOf(T2)).rejects.toMatchObject({ code: "23505", constraint: "memberships_user_id_key" });
+
+      await expect(migrateWith(["003_several_memberships.sql"])).resolves.toEqual(["003_several_memberships.sql"]);
+
+      await memberOf(T2);
+      await expect(memberOf(T1)).rejects.toMatchObject({ code: "23505", constraint: "memberships_pkey" });
+    } finally {
+      await probe.end();
+      await pool.query("DROP DATABASE IF EXISTS upgrade_probe WITH (FORCE)");
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -135,11 +170,14 @@ describe("constraints are the last guard", () => {
     await expect(store.repositories.invites.incrementUses("h1")).rejects.toMatchObject({ code: "23514" });
   });
 
-  it("refuse a role outside the two, a membership of no tenant, and a second membership of the same pair", async () => {
+  it("let a user belong to several tenants, and refuse a role outside the two, a membership of no tenant and a second one of the same pair", async () => {
     await insertTenant(T1, "tenant-one");
+    await insertTenant(T2, "tenant-two");
     const insert = (tenantId: string, userId: string, role = "trader") =>
       pool.query("INSERT INTO shared.memberships (tenant_id, user_id, role, joined_at, updated_at) VALUES ($1, $2, $3, now(), now())", [tenantId, userId, role]);
     await insert(T1, "user-1");
+    await insert(T2, "user-1", "tenant-admin");
+    await expect(insert(T2, "user-1")).rejects.toMatchObject({ code: "23505" });
     await expect(insert(T1, "user-2", "owner")).rejects.toMatchObject({ code: "23514" });
     await expect(insert("00000000-0000-7000-8000-0000000000ff", "user-3")).rejects.toMatchObject({ code: "23503" });
     await expect(
@@ -208,6 +246,24 @@ describe("use cases over PostgreSQL", () => {
     ]);
     expect(await count("SELECT 1 FROM shared.memberships")).toBe(1);
     expect(await count("SELECT 1 FROM shared.outbox WHERE type = 'si.chance.tenants.MemberJoined.v1'")).toBe(1);
+  });
+
+  it("let a user join two tenants at the same moment: two memberships, both invites used, one queue item", async () => {
+    const deps = depsOver(store);
+    const create = new CreateTenant(deps, 168);
+    const one = await create.execute({ name: "One", slug: "one", caller: caller("platform-1") });
+    const two = await create.execute({ name: "Two", slug: "two", caller: caller("platform-1") });
+    const accept = new AcceptInvite(deps);
+
+    const answers = await Promise.all([
+      accept.execute({ code: one.adminInvite.code, caller: caller("user-1", 1) }),
+      accept.execute({ code: two.adminInvite.code, caller: caller("user-1", 2) }),
+    ]);
+
+    expect(answers.map((answer) => answer.tenantId).sort()).toEqual([one.tenant.id, two.tenant.id].sort());
+    expect(await count("SELECT 1 FROM shared.memberships WHERE user_id = 'user-1'")).toBe(2);
+    expect((await pool.query("SELECT sum(uses)::int AS used FROM shared.invite_codes")).rows).toEqual([{ used: 2 }]);
+    expect(await count("SELECT 1 FROM shared.identity_sync WHERE kind = 'member'")).toBe(1);
   });
 
   it("show the joined membership with its tenant to GetMe", async () => {

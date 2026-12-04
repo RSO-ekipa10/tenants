@@ -75,6 +75,23 @@ describe("AcceptInvite", () => {
     await expect(useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") })).resolves.toMatchObject({ role: "trader" });
   });
 
+  it("lets the member of another tenant join this one too, with a role and an event of its own", async () => {
+    const { useCases, store, tenant, invite } = await withInvite({ maxUses: 5 });
+    const other = await useCases.createTenant.execute({ name: "Other", slug: "other", caller: caller("platform-1") });
+    await useCases.acceptInvite.execute({ code: other.adminInvite.code, caller: caller("user-1") });
+
+    await expect(useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") })).resolves.toEqual({ tenantId: tenant.id, role: "trader" });
+
+    const state = store.snapshot();
+    expect(state.memberships.map((row) => `${row.tenantId}:${row.userId}:${row.role}`).sort()).toEqual(
+      [`${other.tenant.id}:user-1:tenant-admin`, `${tenant.id}:user-1:trader`].sort(),
+    );
+    expect(usesOf(state, invite.code)).toBe(1);
+    expect(joins(state)).toHaveLength(2);
+    // One queue item per user: the reconciler brings all of the user's memberships in line at once.
+    expect(state.identitySync.filter((row) => row.key === "member/user-1")).toHaveLength(1);
+  });
+
   it("keeps an existing role when another invite of the tenant names a different one", async () => {
     const core = await withInvite({ maxUses: 5 });
     const admin = await core.useCases.createInvite.execute({ tenantId: core.tenant.id, role: "tenant-admin", maxUses: 5, expiresInHours: 24, caller: caller() });
