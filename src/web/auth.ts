@@ -1,4 +1,4 @@
-import { jwtVerify } from "jose";
+import { errors, jwtVerify } from "jose";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { HttpError } from "./problems.js";
@@ -6,7 +6,10 @@ import { HttpError } from "./problems.js";
 export interface AuthOptions {
   issuer: string;
   audience: string;
-  /** Finds a token's signing key: the identity provider's JWKS in production, a local key in tests. */
+  /**
+   * Finds a token's signing key: the identity provider's JWKS in production, a local key in tests. Failing to get the
+   * key set, as opposed to a key id the set lacks, is answered 503: the token may well be fine.
+   */
   getKey: JWTVerifyGetKey;
   /** Dot path of the realm roles, e.g. "realm_access.roles"; only platform-admin counts from there. */
   rolesClaim: string;
@@ -36,6 +39,41 @@ const INVALID_TOKEN = 'Bearer error="invalid_token"';
 
 const unauthorized = (detail: string, challenge = INVALID_TOKEN): HttpError =>
   new HttpError(401, "unauthorized", detail, { "www-authenticate": challenge });
+
+/** How long a client is asked to wait when the signing keys cannot be fetched; the fetch has a timeout of its own. */
+export const KEYS_RETRY_AFTER_SECONDS = 5;
+
+const keysUnavailable = (): HttpError =>
+  new HttpError(503, "identity_provider_unavailable", "The identity provider's signing keys cannot be fetched, so the token cannot be checked; try again shortly", {
+    "retry-after": String(KEYS_RETRY_AFTER_SECONDS),
+  });
+
+class SigningKeysUnavailable extends Error {
+  constructor(cause: unknown) {
+    super("The signing keys cannot be fetched", { cause });
+    this.name = "SigningKeysUnavailable";
+  }
+}
+
+/**
+ * Whether the key resolver failed to get the key set, rather than finding the token wrong. jose's remote key set throws
+ * JWKSTimeout, JWKSInvalid and its bare JOSEError (a status other than 200, a body that is no JSON); fetch throws a
+ * TypeError when the network fails. A key id the set lacks, or holds twice, is a JOSEError subclass and the token's fault.
+ */
+function failedToGetKeys(error: unknown): boolean {
+  if (!(error instanceof errors.JOSEError)) return true;
+  return error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid || error.constructor === errors.JOSEError;
+}
+
+// Only the resolver is wrapped: the same jose errors from the signature or claim checks are always the token's fault.
+const telling = (getKey: JWTVerifyGetKey): JWTVerifyGetKey =>
+  async (header, token) => {
+    try {
+      return await getKey(header, token);
+    } catch (error) {
+      throw failedToGetKeys(error) ? new SigningKeysUnavailable(error) : error;
+    }
+  };
 
 /** The token of "Authorization: Bearer <token>": scheme in any case, one space, nothing after the token. */
 function bearerToken(header: string | undefined): string {
@@ -81,9 +119,14 @@ function callerOf(payload: JWTPayload, options: AuthOptions): AuthContext {
 /** onRequest hook: verifies the bearer token and puts the caller on the request and its logger. */
 export function authenticate(options: AuthOptions) {
   const verifyOptions = { issuer: options.issuer, audience: options.audience, algorithms: ALGORITHMS };
+  const getKey = telling(options.getKey);
   return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const token = bearerToken(request.headers.authorization);
-    const { payload } = await jwtVerify(token, options.getKey, verifyOptions).catch((error: unknown) => {
+    const { payload } = await jwtVerify(token, getKey, verifyOptions).catch((error: unknown) => {
+      if (error instanceof SigningKeysUnavailable) {
+        request.log.warn({ err: error.cause }, "The signing keys of the identity provider cannot be fetched");
+        throw keysUnavailable();
+      }
       // The reason only: the token itself never reaches a log line.
       request.log.info({ reason: error instanceof Error ? error.name : "unknown" }, "A token was rejected");
       throw unauthorized("The token is not valid");

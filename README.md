@@ -29,6 +29,9 @@ Status codes worth knowing:
 
 - `401` with `WWW-Authenticate: Bearer`: no token, a malformed header, or a token that is wrong (signature, issuer,
   audience, expiry) or names more than one organization.
+- `503 identity_provider_unavailable` with `Retry-After: 5`: the identity provider's signing keys cannot be fetched
+  (down, too slow, or answering something that is no key set), so no token can be checked. The token may be fine: try
+  again rather than signing in again. A key id the key set lacks stays `401`.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
 

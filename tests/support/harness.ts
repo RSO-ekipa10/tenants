@@ -1,4 +1,5 @@
 import { Writable } from "node:stream";
+import type { JWTVerifyGetKey } from "jose";
 import { IdentitySyncWorker } from "../../src/adapters/identity-sync/worker.js";
 import { FakeIdentityProvider } from "../../src/adapters/memory/fake-identity-provider.js";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
@@ -140,10 +141,18 @@ export function createCore() {
 /**
  * The whole application over the core above, with real token checks against a local key; its log lines are kept. The
  * relay is not started: a test drains the outbox into `publisher` with `relay.runOnce()` when it wants to.
+ * `failKeys(error)` makes the key lookup fail with that error, as a remote key set would, until `failKeys(null)`.
  */
 export async function createHarness() {
   const core = createCore();
   const keys = await createTestKeys();
+  let keyFailure: unknown = null;
+  const failKeys = (error: unknown): void => {
+    keyFailure = error;
+  };
+  const getKey: JWTVerifyGetKey = (header, token) =>
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- on purpose: a broken resolver may reject with anything
+    keyFailure === null ? keys.getKey(header, token) : Promise.reject(keyFailure);
   const logLines: string[] = [];
   const sink = new Writable({
     write(chunk: Buffer, _encoding, callback) {
@@ -154,7 +163,7 @@ export async function createHarness() {
   const app = buildApp({
     logger: createLogger("info", sink),
     useCases: core.useCases,
-    auth: { issuer: ISSUER, audience: AUDIENCE, getKey: keys.getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
+    auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
     health: { ping: () => core.store.ping() },
   });
   await app.ready();
@@ -164,5 +173,5 @@ export async function createHarness() {
   /** The Authorization header of a token with these claims. */
   const bearer = async (options?: Parameters<typeof keys.sign>[0]) => ({ authorization: `Bearer ${await keys.sign(options)}` });
 
-  return { ...core, app, keys, bearer, logLines, publisher, relay };
+  return { ...core, app, keys, failKeys, bearer, logLines, publisher, relay };
 }

@@ -12,6 +12,8 @@ info:
     - The role in an organization is a group of that organization in the identity provider (`tenant-admin` or
       `trader`); tenant roles are never realm roles.
     - Errors are RFC 9457 `application/problem+json`.
+    - A token that is wrong is answered `401`. When the identity provider's signing keys cannot be fetched, no token can
+      be checked: the answer is `503` with `Retry-After`, and the client keeps its token and tries again.
     - The identity provider (Keycloak) is never on a request's path: a change is stored with an identity-sync item in
       one transaction, and a worker makes the provider follow the database afterwards (ADR-054). An outage of the
       provider fails no request; it only delays the new tokens.
@@ -66,6 +68,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     get:
       tags: [Tenants]
       operationId: listTenants
@@ -87,6 +91,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /v1/me:
     get:
       tags: [Me]
@@ -107,6 +113,8 @@ paths:
                 $ref: '#/components/schemas/Me'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /v1/tenants/{id}/invites:
     post:
       tags: [Members]
@@ -136,6 +144,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /v1/tenants/{id}/members:
     get:
       tags: [Members]
@@ -163,6 +173,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /v1/tenants/{id}/members/{userId}/role:
     put:
       tags: [Members]
@@ -205,6 +217,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /v1/invites/{code}/accept:
     post:
       tags: [Members]
@@ -244,6 +258,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /health/startup:
     get:
       tags: [Health]
@@ -359,6 +375,17 @@ components:
           description: Bearer challenge
           schema:
             type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: The identity provider's signing keys cannot be fetched, so the token cannot be checked; the token may be fine
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again
+          schema:
+            type: integer
       content:
         application/problem+json:
           schema:

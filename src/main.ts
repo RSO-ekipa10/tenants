@@ -105,8 +105,9 @@ async function main(): Promise<void> {
       audience: config.auth.audience,
       rolesClaim: config.auth.rolesClaim,
       tenantClaim: config.auth.tenantClaim,
-      // Fetched on first use and cached; jose fetches again for a key id it does not know.
-      getKey: createRemoteJWKSet(new URL(config.auth.jwksUrl)),
+      // Fetched on first use and cached; jose fetches again for a key id it does not know. A fetch that hangs would hold
+      // every request with it, so it gives up after 3 s and the request is answered 503.
+      getKey: createRemoteJWKSet(new URL(config.auth.jwksUrl), { timeoutDuration: 3000 }),
     },
     health: { ping: () => store.ping() },
   });
