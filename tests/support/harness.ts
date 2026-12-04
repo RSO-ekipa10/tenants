@@ -1,4 +1,6 @@
 import { Writable } from "node:stream";
+import { IdentitySyncWorker } from "../../src/adapters/identity-sync/worker.js";
+import { FakeIdentityProvider } from "../../src/adapters/memory/fake-identity-provider.js";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
@@ -10,7 +12,8 @@ import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import { GetMe } from "../../src/usecases/get-me.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
-import type { Caller, Clock, IdGenerator, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
+import type { Caller, Clock, IdGenerator, IdentitySyncQueue, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
+import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { buildApp } from "../../src/web/app.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "./tokens.js";
 
@@ -68,9 +71,18 @@ export class RecordingLogger implements Logger {
   }
 }
 
+/** The store's identity-sync queue, for the wrappers below that change only its transactions. */
+export const queueOf = (store: MemoryStore): IdentitySyncQueue => ({
+  claimIdentitySync: (limit, leaseUntil, now) => store.claimIdentitySync(limit, leaseUntil, now),
+  completeIdentitySync: (key, version) => store.completeIdentitySync(key, version),
+  failIdentitySync: (key, version, error, retryAt) => store.failIdentitySync(key, version, error, retryAt),
+  isIdentitySyncPending: (key) => store.isIdentitySyncPending(key),
+});
+
 /** The work of every transaction runs, then the commit fails: the store's own rollback is what gets tested. */
 export function storeFailingAtCommit(store: MemoryStore, message = "database is down"): Store {
   return {
+    ...queueOf(store),
     repositories: store.repositories,
     transaction: (work) =>
       store.transaction(async (repositories) => {
@@ -84,6 +96,7 @@ export function storeFailingAtCommit(store: MemoryStore, message = "database is 
 /** Transactions start only once `turn` resolves, like a request queued behind another one's row lock. */
 export function storeWaitingBeforeTransactions(store: MemoryStore, turn: Promise<void>): Store {
   return {
+    ...queueOf(store),
     repositories: store.repositories,
     transaction: async (work) => {
       await turn;
@@ -99,13 +112,19 @@ export const caller = (userId = "admin-1", request = 1): Caller => ({
   causationId: `req-${request}`,
 });
 
-/** The use cases over in-memory adapters, with the clock, ids and logger the tests can look into. */
+/**
+ * The use cases over in-memory adapters, with the clock, ids and logger the tests can look into. The identity-sync
+ * worker is not started: a test runs `identitySync.runOnce()` when it wants the fake provider to catch up.
+ */
 export function createCore() {
   const store = new MemoryStore();
   const clock = new TestClock();
   const ids = new SequentialIds();
   const logger = new RecordingLogger();
   const deps: UseCaseDeps = { store, clock, ids, logger };
+  const identity = new FakeIdentityProvider();
+  const reconcile = new ReconcileIdentity({ store, identity });
+  const identitySync = new IdentitySyncWorker({ queue: store, reconcile, clock, logger, pollMs: 1000 });
   const useCases = {
     createTenant: new CreateTenant(deps, 168),
     listTenants: new ListTenants(store),
@@ -115,7 +134,7 @@ export function createCore() {
     listMembers: new ListMembers(store),
     changeMemberRole: new ChangeMemberRole(deps),
   };
-  return { store, clock, ids, logger, deps, useCases };
+  return { store, clock, ids, logger, deps, useCases, identity, reconcile, identitySync };
 }
 
 /**

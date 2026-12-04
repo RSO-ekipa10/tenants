@@ -12,6 +12,9 @@ info:
     - The role in an organization is a group of that organization in the identity provider (`tenant-admin` or
       `trader`); tenant roles are never realm roles.
     - Errors are RFC 9457 `application/problem+json`.
+    - The identity provider (Keycloak) is never on a request's path: a change is stored with an identity-sync item in
+      one transaction, and a worker makes the provider follow the database afterwards (ADR-054). An outage of the
+      provider fails no request; it only delays the new tokens.
     - The gateway routes the prefixes `/v1/tenants`, `/v1/me` and `/v1/invites`; it does not route the health paths.
 servers:
   - url: http://localhost:8080
@@ -35,8 +38,9 @@ paths:
       operationId: createTenant
       summary: Create a tenant and its first admin invite
       description: |
-        Platform admin only. The tenant, a one-time `tenant-admin` invite and the event TenantCreated are stored
-        in one transaction. The invite code is in this answer and nowhere else.
+        Platform admin only. The tenant, a one-time `tenant-admin` invite, the event TenantCreated and an
+        identity-sync item for its organization are stored in one transaction; the worker creates the organization
+        afterwards. The invite code is in this answer and nowhere else.
       requestBody:
         required: true
         content:
@@ -92,7 +96,8 @@ paths:
         Any valid token. `tenantId` and `role` come from the memberships table: the membership in the token's
         organization or, for a token without one, the user's only membership if there is exactly one (so a client
         that has just joined learns that its token is behind). `tokenNeedsRefresh` is true when the token's tenant
-        or role differs from that membership; the web UI then renews the token.
+        or role differs from that membership; the web UI then renews the token. `identityPending` is true while the
+        user's last change waits for the identity provider: a token renewed before then still shows the old state.
       responses:
         '200':
           description: The caller
@@ -164,8 +169,9 @@ paths:
       operationId: changeMemberRole
       summary: Change a member's role
       description: |
-        Tenant admin of this tenant. The new role and the event MemberRoleChanged are stored in one transaction.
-        The transaction locks the tenant first, so two changes in one tenant never overlap: each one sees the
+        Tenant admin of this tenant. The new role, the event MemberRoleChanged and an identity-sync item for the
+        member are stored in one transaction; the member's tokens carry the new role once the worker has moved them to
+        its group and they are renewed. The transaction locks the tenant first, so two changes in one tenant never overlap: each one sees the
         result of the one before. Setting the role a member already has answers 200 and writes no event, which
         also makes a repeated demotion harmless. A change that would leave the tenant without a `tenant-admin`
         answers 409.
@@ -205,8 +211,9 @@ paths:
       operationId: acceptInvite
       summary: Join a tenant with an invite code
       description: |
-        Any valid token, with or without an organization. The membership, the counted use and the event MemberJoined
-        are stored in one transaction. A member of the invite's tenant who accepts again gets the existing membership
+        Any valid token, with or without an organization. The membership, the counted use, the event MemberJoined and
+        an identity-sync item for the user are stored in one transaction; the worker adds the user to the organization
+        and its role group afterwards, so the new tenant shows up in the token only after that (`identityPending`). A member of the invite's tenant who accepts again gets the existing membership
         back with 200; no further use is counted, and the invite's role does not change the existing one. The tenant
         comes from the invite, not from the token.
       parameters:
@@ -484,7 +491,7 @@ components:
           description: Null on the last page
     Me:
       type: object
-      required: [userId, tenantId, role, tokenTenantId, tokenNeedsRefresh]
+      required: [userId, tenantId, role, tokenTenantId, tokenNeedsRefresh, identityPending]
       properties:
         userId:
           type: string
@@ -501,6 +508,9 @@ components:
           description: The tenant claim of the presented token
         tokenNeedsRefresh:
           type: boolean
+        identityPending:
+          type: boolean
+          description: The user's last change is not in the identity provider yet; renew the token once it is false
     CreateInviteRequest:
       type: object
       additionalProperties: false

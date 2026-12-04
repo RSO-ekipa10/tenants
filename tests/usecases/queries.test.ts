@@ -106,7 +106,20 @@ describe("GetMe", () => {
       role: null,
       tokenTenantId: null,
       tokenNeedsRefresh: false,
+      identityPending: false,
     });
+  });
+
+  it("says the identity provider is behind until the worker has reconciled the user", async () => {
+    const core = createCore();
+    const { tenant, adminInvite } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    await core.useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+    const me = () => core.useCases.getMe.execute({ userId: "founder", tokenTenantId: null, tokenRoles: [] });
+
+    await expect(me()).resolves.toMatchObject({ identityPending: true });
+    await core.identitySync.runOnce();
+    await expect(me()).resolves.toMatchObject({ identityPending: false });
+    expect(core.identity.roleOf(tenant.id, "founder")).toBe("tenant-admin");
   });
 
   it("asks for a token refresh right after a join, and no more once the token has caught up", async () => {
@@ -228,6 +241,50 @@ describe("MemoryStore", () => {
     });
 
     await expect(store.repositories.memberships.listByUser("u-1", 10, null)).resolves.toEqual([{ membership: member("t-1"), tenant }]);
+  });
+
+  it("keeps identity-sync versions like the table does: an old version neither finishes nor delays a newer one", async () => {
+    const store = new MemoryStore();
+    const enqueue = () => store.transaction((repositories) => repositories.identitySync.enqueue("member", "u-1", now));
+    const lease = new Date(now.getTime() + 60_000);
+    const row = () => store.snapshot().identitySync[0];
+
+    await enqueue();
+    await store.claimIdentitySync(5, lease, now);
+    await enqueue();
+    expect(row()).toMatchObject({ version: 2, leaseUntil: lease });
+
+    await store.completeIdentitySync("member/u-1", 1);
+    expect(row()).toMatchObject({ version: 2, leaseUntil: null });
+    await store.claimIdentitySync(5, lease, now);
+    await store.failIdentitySync("member/u-1", 1, "late", lease);
+    expect(row()).toMatchObject({ version: 2, leaseUntil: null, attempts: 0, lastError: null, dueAt: now });
+
+    await store.failIdentitySync("member/u-1", 2, "down", lease);
+    expect(row()).toMatchObject({ attempts: 1, lastError: "down", dueAt: lease });
+    await store.completeIdentitySync("member/u-1", 2);
+    expect(store.snapshot().identitySync).toEqual([]);
+
+    // Late calls for a key that is gone change nothing, and its next version is a new one.
+    await store.failIdentitySync("member/u-1", 2, "late", lease);
+    await store.completeIdentitySync("member/u-1", 2);
+    await enqueue();
+    expect(row()).toMatchObject({ version: 3, attempts: 0 });
+  });
+
+  it("keeps a claim made while a transaction runs, instead of losing it to the commit", async () => {
+    const store = new MemoryStore();
+    const lease = new Date(now.getTime() + 1000);
+    await store.transaction((repositories) => repositories.identitySync.enqueue("member", "u-1", now));
+    let claim: Promise<unknown> = Promise.resolve();
+
+    await store.transaction(async (repositories) => {
+      claim = store.claimIdentitySync(5, lease, now);
+      await repositories.tenants.insert(tenant);
+    });
+    await claim;
+
+    expect(store.snapshot().identitySync[0]?.leaseUntil).toEqual(lease);
   });
 
   it("runs transactions one after the other", async () => {

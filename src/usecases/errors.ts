@@ -46,6 +46,29 @@ export class Gone extends UseCaseError {
   }
 }
 
+// The identity provider's failures. They never reach a request (only the identity-sync worker calls the provider), so
+// they are no UseCaseError with an HTTP meaning.
+
+/** No answer, a timeout, a 5xx or a 429, or the circuit breaker is open: worth trying again soon. */
+export class IdentityProviderUnavailable extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = new.target.name;
+  }
+}
+
+/** The provider answered and said no (400, 401, 403, an unexpected 404 ...): only fixing the cause helps. */
+export class IdentityProviderRejected extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = new.target.name;
+  }
+}
+
 export function fromDomainError(error: DomainError): UseCaseError {
   switch (error.code) {
     case "invalid_name":

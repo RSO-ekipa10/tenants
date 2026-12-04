@@ -6,6 +6,8 @@ import { PostgreSqlContainer } from "@testcontainers/postgresql";
 import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { IdentitySyncWorker } from "../../src/adapters/identity-sync/worker.js";
+import { FakeIdentityProvider } from "../../src/adapters/memory/fake-identity-provider.js";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { runMigrations } from "../../src/adapters/postgres/migrate.js";
@@ -19,6 +21,7 @@ import { GetMe } from "../../src/usecases/get-me.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import type { OutboxMessage, UseCaseDeps } from "../../src/usecases/ports.js";
+import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { RecordingLogger, SequentialIds, TestClock, caller } from "../support/harness.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
@@ -41,7 +44,8 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await pool.query("TRUNCATE shared.outbox, shared.invite_codes, shared.memberships, shared.tenants");
+  // RESTART IDENTITY: the identity-sync versions start at 1 in every test.
+  await pool.query("TRUNCATE shared.outbox, shared.invite_codes, shared.memberships, shared.tenants, shared.identity_sync RESTART IDENTITY");
 });
 
 const NOW = new Date("2026-11-01T10:00:00.000Z");
@@ -71,7 +75,9 @@ async function acmeWithAdmins(deps: UseCaseDeps, ...admins: string[]) {
 describe("migrations", () => {
   it("record what they applied and apply nothing a second time", async () => {
     const { rows } = await pool.query<{ version: string; checksum: string }>("SELECT version, checksum FROM shared.schema_migrations ORDER BY version");
-    expect(rows).toEqual([{ version: "001_init.sql", checksum: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+    expect(rows).toEqual(
+      ["001_init.sql", "002_identity_sync.sql"].map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })),
+    );
     await expect(runMigrations(pool, logger)).resolves.toEqual([]);
   });
 
@@ -153,7 +159,7 @@ describe("transactions", () => {
     expect(await count("SELECT 1 FROM shared.tenants")).toBe(0);
   });
 
-  it("commit the tenant, its invite and its outbox row together", async () => {
+  it("commit the tenant, its invite, its outbox row and its identity-sync item together", async () => {
     const { tenant } = await new CreateTenant(depsOver(store), 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
 
     await expect(store.repositories.tenants.findById(tenant.id)).resolves.toEqual(tenant);
@@ -161,6 +167,7 @@ describe("transactions", () => {
     expect(await count(`SELECT 1 FROM shared.invite_codes WHERE tenant_id = '${tenant.id}'`)).toBe(1);
     const outbox = await pool.query<{ subject: string; payload: { data: { slug: string } } }>("SELECT subject, payload FROM shared.outbox");
     expect(outbox.rows).toEqual([{ subject: `chance.tenants.TenantCreated.${tenant.id}`, payload: expect.objectContaining({ data: expect.objectContaining({ slug: "acme" }) }) }]);
+    expect((await pool.query("SELECT key, attempts, lease_until FROM shared.identity_sync")).rows).toEqual([{ key: `tenant/${tenant.id}`, attempts: 0, lease_until: null }]);
   });
 
   it("answer the store's ping", async () => {
@@ -336,5 +343,107 @@ describe("outbox", () => {
     expect(publisher.published[0]?.event).toEqual(message(1).payload);
     const { rows } = await pool.query<{ published_at: Date | null }>("SELECT published_at FROM shared.outbox ORDER BY created_at");
     expect(rows).toEqual([1, 2, 3].map(() => ({ published_at: clock.now() })));
+  });
+});
+
+describe("identity-sync queue", () => {
+  const LEASE = new Date(NOW.getTime() + 60_000);
+  const enqueue = (target: string, now = NOW) => store.transaction((r) => r.identitySync.enqueue("member", target, now));
+  const rowOf = async (key: string) =>
+    (
+      await pool.query<{ version: string; due_at: Date; lease_until: Date | null; attempts: number; last_error: string | null }>(
+        "SELECT version, due_at, lease_until, attempts, last_error FROM shared.identity_sync WHERE key = $1",
+        [key],
+      )
+    ).rows[0];
+
+  it("gets an item with the change that queued it, or not at all", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    await expect(
+      store.transaction(async (r) => {
+        await r.identitySync.enqueue("member", "user-1", NOW);
+        throw new Error("the work failed");
+      }),
+    ).rejects.toThrow("the work failed");
+
+    const { rows } = await pool.query("SELECT key, kind, target FROM shared.identity_sync");
+    expect(rows).toEqual([{ key: `tenant/${tenant.id}`, kind: "tenant", target: tenant.id }]);
+  });
+
+  it("gives a queued key a new version, due again, with its attempts reset", async () => {
+    await enqueue("user-1");
+    await store.claimIdentitySync(1, LEASE, NOW);
+    await store.failIdentitySync("member/user-1", 1, "down", new Date(NOW.getTime() + 5000));
+
+    const later = new Date(NOW.getTime() + 10);
+    await enqueue("user-1", later);
+
+    // The lease of the failed run was dropped by the failure; a new one would have stayed.
+    expect(await rowOf("member/user-1")).toEqual({ version: "2", due_at: later, lease_until: null, attempts: 0, last_error: null });
+  });
+
+  it("lease what they claim, and two claims at once take different items", async () => {
+    for (const user of ["u-1", "u-2", "u-3", "u-4"]) await enqueue(user);
+
+    const [first, second] = await Promise.all([store.claimIdentitySync(2, LEASE, NOW), store.claimIdentitySync(2, LEASE, NOW)]);
+
+    const keys = [...(first ?? []), ...(second ?? [])].map((item) => item.key).sort();
+    expect(keys).toEqual(["member/u-1", "member/u-2", "member/u-3", "member/u-4"]);
+    await expect(store.claimIdentitySync(10, LEASE, NOW)).resolves.toEqual([]);
+    // Once the lease is over the items are free again.
+    await expect(store.claimIdentitySync(10, new Date(LEASE.getTime() + 60_000), LEASE)).resolves.toHaveLength(4);
+  });
+
+  it("finish only the version that was worked on, and free a newer one at once", async () => {
+    await enqueue("user-1");
+    const [claimed] = await store.claimIdentitySync(1, LEASE, NOW);
+    expect(claimed).toEqual({ key: "member/user-1", kind: "member", target: "user-1", version: 1, attempts: 0 });
+    await enqueue("user-1");
+    expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: LEASE });
+
+    await store.completeIdentitySync("member/user-1", 1);
+    expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: null });
+    await expect(store.isIdentitySyncPending("member/user-1")).resolves.toBe(true);
+
+    await store.completeIdentitySync("member/user-1", 2);
+    await expect(store.isIdentitySyncPending("member/user-1")).resolves.toBe(false);
+  });
+
+  it("put a failed version back for later, and let a late failure of an old version only drop the lease", async () => {
+    await enqueue("user-1");
+    await store.claimIdentitySync(1, LEASE, NOW);
+    const retryAt = new Date(NOW.getTime() + 5000);
+
+    await store.failIdentitySync("member/user-1", 1, "provider down", retryAt);
+    expect(await rowOf("member/user-1")).toEqual({ version: "1", due_at: retryAt, lease_until: null, attempts: 1, last_error: "provider down" });
+
+    await store.claimIdentitySync(1, LEASE, retryAt);
+    await enqueue("user-1", retryAt);
+    await store.failIdentitySync("member/user-1", 1, "late", new Date(retryAt.getTime() + 9000));
+    expect(await rowOf("member/user-1")).toEqual({ version: "2", due_at: retryAt, lease_until: null, attempts: 0, last_error: null });
+  });
+
+  it("never issue a version twice, not even after the key was finished", async () => {
+    await enqueue("user-1");
+    await store.completeIdentitySync("member/user-1", 1);
+
+    await enqueue("user-1");
+
+    expect(await rowOf("member/user-1")).toMatchObject({ version: "2" });
+  });
+
+  it("are worked off by the worker until the provider matches the database", async () => {
+    const deps = depsOver(store);
+    const { tenant, adminInvite } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    await new AcceptInvite(deps).execute({ code: adminInvite.code, caller: caller("founder") });
+    const identity = new FakeIdentityProvider();
+    const worker = new IdentitySyncWorker({ queue: store, reconcile: new ReconcileIdentity({ store, identity }), clock: deps.clock, logger, pollMs: 10 });
+
+    await expect(worker.runOnce()).resolves.toEqual({ claimed: 2, done: 2, failed: 0 });
+
+    expect(identity.roleOf(tenant.id, "founder")).toBe("tenant-admin");
+    expect(await count("SELECT 1 FROM shared.identity_sync")).toBe(0);
+    await expect(new GetMe(store).execute({ userId: "founder", tokenTenantId: null, tokenRoles: [] })).resolves.toMatchObject({ identityPending: false });
   });
 });

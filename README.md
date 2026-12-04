@@ -1,7 +1,8 @@
 # tenants
 
 The tenant registry of **Chance**, where each organization (a *tenant*) runs its own private prediction markets.
-This service keeps the organizations, invite codes, memberships and roles, and announces every change as an event.
+This service keeps the organizations, invite codes, memberships and roles, announces every change as an event, and
+makes the identity provider (Keycloak) follow its memberships, so the tokens carry the right organization and role.
 
 ## API
 
@@ -12,7 +13,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 |---|---|---|
 | `POST /v1/tenants` | platform admin | Create a tenant; the answer holds its one-time `tenant-admin` invite code |
 | `GET /v1/tenants` | platform admin | List the tenants, oldest first, with a cursor |
-| `GET /v1/me` | any valid token | My membership in the token's organization (a token without one shows the only membership, if there is exactly one); `tokenNeedsRefresh` tells the web UI to renew the token after a change |
+| `GET /v1/me` | any valid token | My membership in the token's organization (a token without one shows the only membership, if there is exactly one); `tokenNeedsRefresh` tells the web UI to renew the token after a change, `identityPending` that the identity provider has not caught up with it yet |
 | `POST /v1/tenants/{id}/invites` | tenant admin of `{id}` | Create an invite code (role, uses, lifetime) |
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
@@ -48,6 +49,30 @@ publishes the table's rows in order and marks them (transactional outbox). A cha
 event, and no event goes out for a change that was rolled back. The service starts without the broker; until NATS
 answers, the events wait in the table.
 
+## Identity provider
+
+The database decides who belongs where; Keycloak follows it (ADR-054). No request calls Keycloak: creating a tenant,
+accepting an invite and changing a role write, in the transaction of the change, an item to the queue table
+`identity_sync` (`tenant/<id>` or `member/<userId>`, one row per key). A worker inside the service claims the due
+items and makes Keycloak match the rows as they are by then:
+
+- `tenant/<id>`: the tenant's organization exists, with the groups `tenant-admin` and `trader`.
+- `member/<userId>`: for each membership, the user is in that organization and in exactly the group of the role.
+
+The organization's name and alias are the tenant id (the alias is what the token's `organization` claim carries); the
+tenant's name is its description. The worker talks to Keycloak's admin API as the realm's `tenants` service account,
+with a timeout per call (3 s), up to 3 attempts with backoff for network errors, timeouts, 429 and 5xx, and one
+circuit breaker that opens after 5 such failures in a row and lets a trial call through after 10 s.
+
+Every call is idempotent, so running an item twice, or late, does no harm. A Keycloak outage therefore never fails a
+request: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
+every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself). `GET /v1/me` answers `identityPending: true`
+while the user's item is queued; until then a new token may lack the membership.
+
+The claim leases an item for two minutes, so with several replicas only one works on a key, and the items of an
+instance that died come back when the lease ends. A change that arrives while its key is being worked on gets a new
+version: finishing the old run does not remove it, so it is done next.
+
 ## Configuration
 
 Settings come from environment variables; the service refuses to start with a message naming every one that is
@@ -56,13 +81,18 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
-| `APP_ENV` | `production` | no | `local` allows in-memory replacements for the database and NATS |
+| `APP_ENV` | `production` | no | `local` allows in-memory replacements for the database, NATS and the identity provider |
 | `PORT` | `8080` | no | HTTP port |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug` or `trace` |
 | `DATABASE_URL` | required | yes | `postgres://` connection string of the service's own database; without it (local only) the data stays in memory |
 | `DATABASE_POOL_MAX` | `5` | no | Connections in the pool (1 to 50) |
 | `NATS_URL` | required | no | `nats://` or `tls://` address of the NATS server; without it (local only) the events are only logged |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
+| `IDENTITY_SYNC_POLL_MS` | `500` | no | How long the identity-sync worker waits before it looks at a queue with nothing due again (50 to 60000) |
+| `KEYCLOAK_URL` | required | no | Keycloak, without a path (in the cluster `http://identity:8080`); without it (local only) the identity provider is a fake in memory |
+| `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | The realm of the organizations (`chance`) |
+| `KEYCLOAK_CLIENT_ID` | required with `KEYCLOAK_URL` | no | The confidential client whose service account manages the organizations (`tenants`) |
+| `KEYCLOAK_CLIENT_SECRET` | required with `KEYCLOAK_URL` | yes | Its client secret |
 | `AUTH_JWKS_URL` | required | no | JWKS of the identity provider, for the token signatures |
 | `AUTH_ISSUER` | required | no | Expected `iss` of the tokens |
 | `AUTH_AUDIENCE` | required | no | Expected `aud` of the tokens |
@@ -83,7 +113,7 @@ npm run build
 APP_ENV=local npm start
 ```
 
-That keeps everything in memory and only logs the events. With the PostgreSQL 18 and the NATS of `compose.yaml` the
+That keeps everything in memory, only logs the events and keeps the organizations in a fake identity provider. With the PostgreSQL 18 and the NATS of `compose.yaml` the
 data survives a restart and the events reach the stream; the migrations in `migrations/` run at start:
 
 ```bash
@@ -97,8 +127,14 @@ APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants NAT
 npm run lint                     # ESLint, including the layer rules below
 npm run typecheck
 npm test                         # unit, web and contract tests; npm test -- --coverage for the coverage report
-npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races
+npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races, the identity-sync queue
 ```
+
+`npm run test:integration` also holds a test of the Keycloak adapter against a real Keycloak with the realm of the
+`identity` repository. It is skipped unless that Keycloak runs (`docker compose up -d --build` in `identity/`) and
+`KEYCLOAK_TEST_URL` (e.g. `http://localhost:8081`), `KEYCLOAK_TEST_CLIENT_SECRET` (the `tenants` client's secret),
+`KEYCLOAK_TEST_ADMIN_USERNAME` and `KEYCLOAK_TEST_ADMIN_PASSWORD` (the bootstrap admin, which makes a test user) are
+set; `identity/compose.yaml` has the local values. It removes what it created, and fails when it cannot.
 
 The web tests sign real tokens with a key pair made at start and run the whole application with `app.inject`, so the
 token checks are the production ones; only the JWKS download is left out. The contract tests fail when a route is
@@ -110,8 +146,8 @@ schema the contract gives it, or when an event that the use cases write does not
 | Folder | Holds | May import |
 |---|---|---|
 | `src/domain` | Entities, rules and event builders, no I/O | nothing outside the domain |
-| `src/usecases` | One class per use case, the ports (interfaces) | the domain |
-| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the clock and the id generator | use cases and domain |
+| `src/usecases` | One class per use case, the ports (interfaces); `ReconcileIdentity` runs in the worker, never in a request | the domain |
+| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the clock and the id generator | use cases and domain |
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |

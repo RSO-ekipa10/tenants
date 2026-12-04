@@ -13,6 +13,14 @@ export interface AuthConfig {
   tenantClaim: string;
 }
 
+/** The service account that makes Keycloak follow the database. */
+export interface KeycloakConfig {
+  url: string;
+  realm: string;
+  clientId: string;
+  clientSecret: string;
+}
+
 export interface Config {
   /** "local" allows in-memory replacements; any other value (default "production") requires every setting. */
   appEnv: string;
@@ -25,10 +33,14 @@ export interface Config {
   /** Null only with APP_ENV=local: the events are then logged, not published. */
   natsUrl: string | null;
   auth: AuthConfig;
+  /** Null only with APP_ENV=local: the identity provider is then a fake in memory. */
+  keycloak: KeycloakConfig | null;
   /** How long the admin invite of a new tenant stays usable. */
   adminInviteTtlHours: number;
   /** The relay's pause between two looks at an empty outbox. */
   outboxPollMs: number;
+  /** The identity-sync worker's pause between two looks at a queue with nothing due. */
+  identitySyncPollMs: number;
 }
 
 export class ConfigError extends Error {
@@ -99,6 +111,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tenantClaim: text("AUTH_TENANT_CLAIM") ?? "organization",
   };
 
+  // The other three are needed only with a URL, so a local run without Keycloak sets none of them.
+  let keycloak: KeycloakConfig | null = null;
+  const keycloakUrl = unlessLocal("KEYCLOAK_URL", "the Keycloak the identity sync writes to");
+  if (keycloakUrl !== null) {
+    const [realm, clientId, clientSecret] = ["KEYCLOAK_REALM", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET"].map((name) => {
+      const value = text(name);
+      if (value === undefined) problems.push(`${name} is required when KEYCLOAK_URL is set`);
+      return value;
+    });
+    const url = httpUrl("KEYCLOAK_URL", keycloakUrl);
+    if (realm && clientId && clientSecret) keycloak = { url, realm, clientId, clientSecret };
+  }
+
   const config: Config = {
     appEnv,
     isLocal,
@@ -108,8 +133,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
     natsUrl,
     auth,
+    keycloak,
     adminInviteTtlHours: integer("INVITE_ADMIN_TTL_HOURS", 168, 1, 720),
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
+    identitySyncPollMs: integer("IDENTITY_SYNC_POLL_MS", 500, 50, 60_000),
   };
   if (problems.length > 0) throw new ConfigError(problems);
   return config;

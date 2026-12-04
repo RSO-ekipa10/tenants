@@ -3,7 +3,7 @@ import type { StoreState } from "../../src/adapters/memory/memory-store.js";
 import { hashInviteCode } from "../../src/domain/invite.js";
 import type { Role } from "../../src/domain/role.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
-import { caller, createCore, storeFailingAtCommit, storeWaitingBeforeTransactions } from "../support/harness.js";
+import { caller, createCore, queueOf, storeFailingAtCommit, storeWaitingBeforeTransactions } from "../support/harness.js";
 
 async function withInvite({ maxUses = 1, role = "trader", hours = 24 }: { maxUses?: number; role?: Role; hours?: number } = {}) {
   const core = createCore();
@@ -16,7 +16,7 @@ const usesOf = (state: StoreState, code: string) => state.invites.find((row) => 
 const joins = (state: StoreState) => state.outbox.filter((row) => row.type === "si.chance.tenants.MemberJoined.v1");
 
 describe("AcceptInvite", () => {
-  it("adds the member, counts the use and writes MemberJoined", async () => {
+  it("adds the member, counts the use, writes MemberJoined and queues the member for the identity provider", async () => {
     const { useCases, store, tenant, invite } = await withInvite();
 
     await expect(useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1", 7) })).resolves.toEqual({
@@ -29,6 +29,7 @@ describe("AcceptInvite", () => {
     expect(usesOf(state, invite.code)).toBe(1);
     expect(joins(state)).toEqual([expect.objectContaining({ aggregateId: "user-1", subject: `chance.tenants.MemberJoined.${tenant.id}` })]);
     expect(joins(state)[0]?.payload).toMatchObject({ subject: "member/user-1", correlationid: "corr-7", causationid: "req-7" });
+    expect(state.identitySync).toContainEqual(expect.objectContaining({ key: "member/user-1", kind: "member", target: "user-1", attempts: 0 }));
   });
 
   it("gives the role of the invite: the admin invite of a new tenant makes its first admin", async () => {
@@ -188,6 +189,7 @@ describe("AcceptInvite", () => {
     const accept = new AcceptInvite({
       ...deps,
       store: {
+        ...queueOf(store),
         repositories: store.repositories,
         ping: () => store.ping(),
         // The row was deleted between the first read and the lock.
