@@ -206,7 +206,7 @@ export function repositoriesOver(db: Queryable): Repositories {
             membership.updatedAt,
           ]);
         } catch (error) {
-          // The primary key (tenant_id, user_id), or the one tenant per user of memberships_user_id_key.
+          // The primary key (tenant_id, user_id): one membership per user and tenant.
           if (isUniqueViolation(error)) throw alreadyMember();
           throw error;
         }

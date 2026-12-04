@@ -6,9 +6,12 @@ info:
     Tenant registry of Chance: organizations, invite codes, memberships and roles.
 
     - Every endpoint except the health probes needs a bearer JWT of the identity provider.
-    - A token names one organization or none. The tenant of a tenant-scoped call comes from the token only (claim
-      `organization`), never from the request: a tenant-scoped path whose `{id}` is not the token's tenant answers
-      `404`.
+    - A user may belong to several organizations, one membership in each with a role of its own. A token names one
+      organization or none (the web app signs in with the scope `chance-organization:<alias>`). The tenant of a
+      tenant-scoped call comes from the token only (claim `organization`), never from the request: a tenant-scoped
+      path whose `{id}` is not the token's tenant answers `404`. `GET /v1/me/organizations`,
+      `POST /v1/invites/{code}/accept` and `POST /v1/share-joins` also work with a token without an organization:
+      that is how a user finds and joins the organizations to sign in to.
     - The role in an organization is a group of that organization in the identity provider (`tenant-admin` or
       `trader`); tenant roles are never realm roles.
     - Errors are RFC 9457 `application/problem+json`.
@@ -17,7 +20,10 @@ info:
     - The identity provider (Keycloak) is never on a request's path: a change is stored with an identity-sync item in
       one transaction, and a worker makes the provider follow the database afterwards (ADR-054). An outage of the
       provider fails no request; it only delays the new tokens.
-    - The gateway routes the prefixes `/v1/tenants`, `/v1/me` and `/v1/invites`; it does not route the health paths.
+    - The gateway routes the prefixes `/v1/tenants`, `/v1/me`, `/v1/invites` and `/v1/share-joins`; it does not route
+      the health paths.
+    - A share join asks markets what the link lets the caller do (`contracts/markets-admission.openapi.yaml`, an
+      internal call with a service token); tenants adds the membership itself.
 servers:
   - url: http://localhost:8080
     description: Local run
@@ -25,7 +31,7 @@ tags:
   - name: Tenants
     description: Platform administration of organizations
   - name: Me
-    description: The caller's own membership
+    description: The caller's own memberships
   - name: Members
     description: Invites and members of one tenant
   - name: Health
@@ -101,7 +107,8 @@ paths:
       description: |
         Any valid token. `tenantId` and `role` come from the memberships table: the membership in the token's
         organization or, for a token without one, the user's only membership if there is exactly one (so a client
-        that has just joined learns that its token is behind). `tokenNeedsRefresh` is true when the token's tenant
+        that has just joined learns that its token is behind), null if there are none or several (the client then
+        picks one from `GET /v1/me/organizations`). `tokenNeedsRefresh` is true when the token's tenant
         or role differs from that membership; the web UI then renews the token. `identityPending` is true while the
         user's last change waits for the identity provider: a token renewed before then still shows the old state.
       responses:
@@ -111,6 +118,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/me/organizations:
+    get:
+      tags: [Me]
+      operationId: listMyOrganizations
+      summary: The organizations I belong to
+      description: |
+        Any valid token, with or without an organization: the list comes from the memberships table, so a user who
+        signed in without one finds the organizations to sign in to (scope `chance-organization:<alias>`). Oldest
+        membership first, in pages of `limit` (at most 100; nothing bounds how many organizations a user joins).
+        `identityPending` is true while the identity provider may still lack one of the memberships: signing in to an
+        organization joined a moment ago can fail until it is false.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: One page of the caller's organizations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrganizationPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
@@ -260,6 +294,64 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /v1/share-joins:
+    post:
+      tags: [Members]
+      operationId: joinByShareLink
+      summary: Join the organization of a shared market with its share link
+      description: |
+        Any valid token, with or without an organization. The link's token comes in the body, never in a path or a
+        query (the share URL keeps it after `#`, which a browser never sends). Tenants asks markets what the link lets
+        the caller do (`contracts/markets-admission.openapi.yaml`, with a timeout, retries on safe failures and a
+        circuit breaker), then:
+
+        - a link for everyone, or for chosen profiles with the caller's verified address on the list: a `trader`
+          membership in the market's organization (`joined: true`), stored with its event and identity-sync item in
+          one transaction, like an invite;
+        - the caller is a member of that organization already: `200` with the existing role and `joined: false`, also
+          for a link meant for members only; nothing is written;
+        - a link for members only, and the caller is none: `403` `share_link_members_only`;
+        - a link for chosen profiles, and the caller's address is not listed or not verified: `403`
+          `share_link_not_permitted`;
+        - a token that is unknown, expired or revoked: `404` `share_link_not_found`, the same for all of them;
+        - markets cannot be asked: `503` `market_service_unavailable` with `Retry-After`; nothing changed.
+
+        The answer names the organization (`alias`, for the sign-in scope) and the market, so the web app can sign in to
+        that organization and open the market. A token holds the new organization only once `identityPending` of
+        `GET /v1/me` is false. Repeating the call is safe, so it needs no `Idempotency-Key`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShareJoinRequest'
+      responses:
+        '200':
+          description: The caller is a member of the market's organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShareJoinResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: |
+            The link does not let this caller in: `share_link_members_only` (members only, the caller is none) or
+            `share_link_not_permitted` (chosen profiles, the address is not listed or not verified)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No valid link has this token (`share_link_not_found`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /health/startup:
     get:
       tags: [Health]
@@ -380,7 +472,10 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     ServiceUnavailable:
-      description: The identity provider's signing keys cannot be fetched, so the token cannot be checked; the token may be fine
+      description: |
+        The identity provider's signing keys cannot be fetched, so the token cannot be checked; the token may be fine
+        (code `identity_provider_unavailable`). `POST /v1/share-joins` also answers 503 when markets cannot be asked
+        (code `market_service_unavailable`). Either way nothing changed, and the request may be repeated.
       headers:
         Retry-After:
           description: Seconds to wait before trying again
@@ -538,6 +633,70 @@ components:
         identityPending:
           type: boolean
           description: The user's last change is not in the identity provider yet; renew the token once it is false
+    Organization:
+      type: object
+      required: [alias, tenantId, name, slug, role, joinedAt]
+      properties:
+        alias:
+          type: string
+          description: The organization's alias in the identity provider, the part after `chance-organization:` in the sign-in scope; the same as `tenantId`
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Display name of the organization
+        slug:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        joinedAt:
+          type: string
+          format: date-time
+    OrganizationPage:
+      type: object
+      required: [items, nextCursor, identityPending]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Organization'
+        nextCursor:
+          type: [string, 'null']
+          description: Null on the last page
+        identityPending:
+          type: boolean
+          description: The user's last change is not in the identity provider yet (see `GET /v1/me`)
+    ShareJoinRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          description: The share-link token (the part of the share URL after `#`); 32 random bytes, base64url, 43 characters. Never logged.
+          pattern: '^[A-Za-z0-9_-]{43}$'
+    ShareJoinResponse:
+      type: object
+      required: [alias, tenantId, name, marketId, role, joined]
+      properties:
+        alias:
+          type: string
+          description: The alias of the market's organization; sign in with the scope `chance-organization:<alias>`
+        tenantId:
+          type: string
+          format: uuid
+        name:
+          type: string
+          description: Display name of the organization
+        marketId:
+          type: string
+          format: uuid
+        role:
+          $ref: '#/components/schemas/Role'
+        joined:
+          type: boolean
+          description: This call added the membership; false when the caller was a member already
     CreateInviteRequest:
       type: object
       additionalProperties: false

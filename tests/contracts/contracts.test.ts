@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { memberJoinedEvent, memberRoleChangedEvent, natsSubject, tenantCreatedEvent } from "../../src/domain/events.js";
 import type { EventName } from "../../src/domain/events.js";
-import { asyncapi, eventErrors, openapi } from "../support/contracts.js";
+import { asyncapi, eventErrors, marketsAdmission, openapi } from "../support/contracts.js";
+import { FakeMarkets, shareToken } from "../support/fake-markets.js";
 import { caller, createCore, createHarness } from "../support/harness.js";
 
 const METHODS = new Set(["get", "post", "put", "patch", "delete"]);
@@ -93,11 +94,17 @@ describe("contracts/asyncapi.yaml", () => {
   });
 
   it("accepts what the event builders write", () => {
-    const joined = memberJoinedEvent({ tenantId, userId: "u-1", role: "trader", joinedAt: ctx.now }, ctx);
+    const membership = { tenantId, userId: "u-1", role: "trader", joinedAt: ctx.now } as const;
+    const joined = memberJoinedEvent(membership, ctx, { via: "invite" });
+    const shared = memberJoinedEvent(membership, ctx, { via: "share_link", marketId: "018f3c1e-7a00-7000-8000-0000000000bb" });
     const change = { tenantId, userId: "u-1", oldRole: "trader", newRole: "tenant-admin", changedBy: "a-1", changedAt: ctx.now } as const;
 
     expect(eventErrors("TenantCreatedEvent", created())).toEqual([]);
     expect(eventErrors("MemberJoinedEvent", joined)).toEqual([]);
+    expect(eventErrors("MemberJoinedEvent", shared)).toEqual([]);
+    // Events written before "via" existed stay valid.
+    const { via: _via, ...older } = joined.data;
+    expect(eventErrors("MemberJoinedEvent", { ...joined, data: older })).toEqual([]);
     expect(eventErrors("MemberRoleChangedEvent", memberRoleChangedEvent(change, ctx))).toEqual([]);
   });
 
@@ -135,5 +142,37 @@ describe("contracts/asyncapi.yaml", () => {
       { ...good, data: { ...good.data, email: "someone@example.test" } },
     ];
     for (const event of broken) expect(eventErrors("TenantCreatedEvent", event)).not.toEqual([]);
+  });
+});
+
+describe("contracts/markets-admission.openapi.yaml", () => {
+  const TENANT = "018f3c1e-7a00-7000-8000-0000000000aa";
+  const MARKET = "018f3c1e-7a00-7000-8000-0000000000bb";
+
+  it("is one internal operation behind the service token, with the answers markets gives, and references that resolve", () => {
+    expect(marketsAdmission["openapi"]).toMatch(/^3\.1\./);
+    expect(Object.keys(marketsAdmission["paths"])).toEqual(["/v1/internal/share-links/admission"]);
+    expect(Object.keys(marketsAdmission["paths"]["/v1/internal/share-links/admission"].post.responses).sort()).toEqual(["200", "400", "401", "403", "404"]);
+    expect(marketsAdmission["security"]).toEqual([{ serviceToken: [] }]);
+    expect(danglingRefs(marketsAdmission)).toEqual([]);
+  });
+
+  it("holds the fake markets to it: a request or an answer the file does not allow fails the test", async () => {
+    const markets = new FakeMarkets();
+    markets.links.set(shareToken(1), { linkType: "profiles", tenantId: TENANT, marketId: MARKET, emails: ["Ana@example.com"] });
+    markets.links.set(shareToken(2), { linkType: "everyone", tenantId: "acme", marketId: MARKET });
+
+    await expect(markets.admit({ token: shareToken(1), userEmail: "ana@example.com", emailVerified: true })).resolves.toEqual({
+      kind: "answered",
+      decision: "join",
+      linkType: "profiles",
+      tenantId: TENANT,
+      marketId: MARKET,
+    });
+    // An address on the list counts only when it is verified.
+    await expect(markets.admit({ token: shareToken(1), userEmail: "ana@example.com", emailVerified: false })).resolves.toMatchObject({ decision: "denied" });
+    expect(() => markets.admit({ token: "short", userEmail: null, emailVerified: false })).toThrow("Not an admission request");
+    expect(() => markets.admit({ token: shareToken(1), userEmail: null, emailVerified: false, extra: 1 } as never)).toThrow("Not an admission request");
+    expect(() => markets.admit({ token: shareToken(2), userEmail: null, emailVerified: false })).toThrow("Not an admission answer");
   });
 });

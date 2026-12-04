@@ -16,8 +16,9 @@ podAnnotations: {}
 service:
   port: 8080
 
-# The secret settings (DATABASE_URL, KEYCLOAK_CLIENT_SECRET) as environment variables. The pipeline makes this Secret from the organization
-# secret TENANTS_ENV; it is optional, so the chart also renders and starts without it.
+# The secret settings (DATABASE_URL, KEYCLOAK_CLIENT_SECRET, MARKETS_ADMISSION_CLIENT_SECRET) as environment variables.
+# The pipeline makes this Secret from the organization secret TENANTS_ENV; it is optional, so the chart also renders
+# and starts without it.
 existingSecret: tenants-env
 
 # Non-secret settings, rendered into a ConfigMap (every value a string). README.md describes each key.
@@ -32,6 +33,9 @@ env:
   KEYCLOAK_URL: http://identity:8080
   KEYCLOAK_REALM: chance
   KEYCLOAK_CLIENT_ID: tenants
+  # markets' Service inside the cluster, asked about share links with a client of its own (never the admin client).
+  MARKETS_BASE_URL: http://markets:8080
+  MARKETS_ADMISSION_CLIENT_ID: tenants-markets
   # Keys from identity's Service inside the cluster; the issuer is the address the browser signs in at.
   AUTH_JWKS_URL: http://identity:8080/realms/chance/protocol/openid-connect/certs
   AUTH_ISSUER: http://localhost:8081/realms/chance

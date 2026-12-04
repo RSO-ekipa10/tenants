@@ -12,11 +12,14 @@ import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import { GetMe } from "../../src/usecases/get-me.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
+import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
+import { ShareJoin } from "../../src/usecases/share-join.js";
 import type { Caller, Clock, IdGenerator, IdentitySyncQueue, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { buildApp } from "../../src/web/app.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "./tokens.js";
+import { FakeMarkets } from "./fake-markets.js";
 
 const HOUR_MS = 3_600_000;
 
@@ -126,16 +129,19 @@ export function createCore() {
   const identity = new FakeIdentityProvider();
   const reconcile = new ReconcileIdentity({ store, identity });
   const identitySync = new IdentitySyncWorker({ queue: store, reconcile, clock, logger, pollMs: 1000 });
+  const markets = new FakeMarkets();
   const useCases = {
     createTenant: new CreateTenant(deps, 168),
     listTenants: new ListTenants(store),
     getMe: new GetMe(store),
+    listMyOrganizations: new ListMyOrganizations(store),
     createInvite: new CreateInvite(deps),
     acceptInvite: new AcceptInvite(deps),
     listMembers: new ListMembers(store),
     changeMemberRole: new ChangeMemberRole(deps),
+    shareJoin: new ShareJoin(deps, markets),
   };
-  return { store, clock, ids, logger, deps, useCases, identity, reconcile, identitySync };
+  return { store, clock, ids, logger, deps, useCases, identity, reconcile, identitySync, markets };
 }
 
 /**

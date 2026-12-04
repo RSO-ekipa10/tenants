@@ -1,62 +1,22 @@
-import {
-  BrokenCircuitError,
-  ConsecutiveBreaker,
-  ExponentialBackoff,
-  TaskCancelledError,
-  TimeoutStrategy,
-  circuitBreaker,
-  handleWhen,
-  retry,
-  timeout,
-  wrap,
-} from "cockatiel";
+import { BrokenCircuitError } from "cockatiel";
 import { ROLES, isRole } from "../../domain/role.js";
 import type { Role } from "../../domain/role.js";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../usecases/errors.js";
 import type { IdentityProvider } from "../../usecases/ports.js";
+import { ClientCredentialsToken } from "../http/client-credentials-token.js";
+import { StaleToken, UnexpectedStatus, isObject, mayPassSoon, parseJson, resiliencePolicy } from "../http/resilience.js";
+import type { ResilienceSettings } from "../http/resilience.js";
 
-export interface KeycloakSettings {
+export interface KeycloakSettings extends ResilienceSettings {
   /** Where Keycloak answers, e.g. http://identity:8080 (no /admin, no realm). */
   url: string;
   realm: string;
   /** A confidential client whose service account may manage the realm's organizations. */
   clientId: string;
   clientSecret: string;
-  /** One HTTP attempt, token requests included. */
-  timeoutMs?: number;
-  /** Attempts per call, the first one included. */
-  attempts?: number;
-  /** The first wait before another attempt and the longest one (exponential, with jitter). */
-  retryInitialMs?: number;
-  retryMaxMs?: number;
-  /** Failures in a row that open the circuit, and how long it stays open before one trial call. */
-  breakerAfter?: number;
-  breakerOpenMs?: number;
   fetch?: typeof fetch;
   nowMs?: () => number;
 }
-
-/** An answer with a status the call does not accept. */
-class KeycloakStatusError extends Error {
-  constructor(readonly status: number) {
-    super(`Keycloak answered ${status}`);
-    this.name = "KeycloakStatusError";
-  }
-}
-
-/** A 401 to a cached token (revoked, or Keycloak restarted with new keys): worth one more try with a new token. */
-class StaleTokenError extends KeycloakStatusError {}
-
-/** The same call may well pass a moment later: the network failed, an attempt timed out, Keycloak is busy or down. */
-function mayPassSoon(error: unknown): boolean {
-  if (error instanceof StaleTokenError || error instanceof TaskCancelledError) return true;
-  if (error instanceof KeycloakStatusError) return error.status === 429 || error.status >= 500;
-  // fetch: a TypeError when the network fails; AbortError or TimeoutError when its signal fires.
-  return error instanceof TypeError || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"));
-}
-
-// A stale token says nothing about Keycloak's health, so it is retried without counting toward the circuit.
-const countsAgainstKeycloak = (error: unknown): boolean => mayPassSoon(error) && !(error instanceof StaleTokenError);
 
 interface Request {
   query?: Record<string, string>;
@@ -65,10 +25,6 @@ interface Request {
   accept?: readonly number[];
 }
 
-// A token is renewed this long before Keycloak says it expires, so it never runs out on the way.
-const TOKEN_MARGIN_MS = 30_000;
-
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 const listOf = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter(isObject) : []);
 const segment = encodeURIComponent;
 
@@ -87,33 +43,16 @@ const segment = encodeURIComponent;
  */
 export class KeycloakIdentityProvider implements IdentityProvider {
   private readonly adminBase: string;
-  private readonly tokenUrl: string;
   private readonly http: typeof fetch;
-  private readonly nowMs: () => number;
-  private readonly timeoutMs: number;
   private readonly policy;
-  private token: { value: string; renewAtMs: number } | null = null;
-  private pendingToken: Promise<string> | null = null;
+  private readonly serviceToken: ClientCredentialsToken;
 
-  constructor(private readonly settings: KeycloakSettings) {
+  constructor(settings: KeycloakSettings) {
     const root = settings.url.replace(/\/+$/, "");
     this.adminBase = `${root}/admin/realms/${segment(settings.realm)}`;
-    this.tokenUrl = `${root}/realms/${segment(settings.realm)}/protocol/openid-connect/token`;
     this.http = settings.fetch ?? fetch;
-    this.nowMs = settings.nowMs ?? Date.now;
-    this.timeoutMs = settings.timeoutMs ?? 3000;
-    // The retry is outermost, so every attempt passes the breaker and has a timeout of its own.
-    this.policy = wrap(
-      retry(handleWhen(mayPassSoon), {
-        maxAttempts: Math.max(0, (settings.attempts ?? 3) - 1),
-        backoff: new ExponentialBackoff({ initialDelay: settings.retryInitialMs ?? 250, maxDelay: settings.retryMaxMs ?? 2000 }),
-      }),
-      circuitBreaker(handleWhen(countsAgainstKeycloak), {
-        halfOpenAfter: settings.breakerOpenMs ?? 10_000,
-        breaker: new ConsecutiveBreaker(settings.breakerAfter ?? 5),
-      }),
-      timeout(this.timeoutMs, TimeoutStrategy.Aggressive),
-    );
+    this.policy = resiliencePolicy(settings);
+    this.serviceToken = new ClientCredentialsToken({ ...settings, keycloakUrl: root });
   }
 
   ensureOrganization(tenantId: string, name: string): Promise<void> {
@@ -205,7 +144,7 @@ export class KeycloakIdentityProvider implements IdentityProvider {
       if (mayPassSoon(error) || error instanceof BrokenCircuitError) {
         throw new IdentityProviderUnavailable(`Keycloak is unavailable for ${operation}: ${detail}`, { cause: error });
       }
-      if (error instanceof KeycloakStatusError) {
+      if (error instanceof UnexpectedStatus) {
         throw new IdentityProviderRejected(error.status, `Keycloak refused ${operation}: ${detail}`, { cause: error });
       }
       throw error;
@@ -215,66 +154,27 @@ export class KeycloakIdentityProvider implements IdentityProvider {
   /** One admin API call under the timeout, retry and breaker. */
   private send(method: string, path: string, request: Request = {}): Promise<{ status: number; json: unknown }> {
     return this.policy.execute(async ({ signal }) => {
-      const cached = this.token !== null && this.nowMs() < this.token.renewAtMs;
+      const token = await this.serviceToken.token();
       const query = request.query ? `?${new URLSearchParams(request.query).toString()}` : "";
       const hasBody = request.body !== undefined;
       const response = await this.http(`${this.adminBase}${path}${query}`, {
         method,
-        headers: { authorization: `Bearer ${await this.accessToken()}`, accept: "application/json", ...(hasBody ? { "content-type": "application/json" } : {}) },
+        headers: { authorization: `Bearer ${token.value}`, accept: "application/json", ...(hasBody ? { "content-type": "application/json" } : {}) },
         ...(hasBody ? { body: JSON.stringify(request.body) } : {}),
         signal,
       });
       if (response.status === 401) {
         await response.body?.cancel();
-        this.token = null;
+        this.serviceToken.forget();
         // A token fetched for this very call that is refused: the client lacks something, a new token will not help.
-        throw cached ? new StaleTokenError(401) : new KeycloakStatusError(401);
+        throw token.cached ? new StaleToken("Keycloak", 401) : new UnexpectedStatus("Keycloak", 401);
       }
       if (!response.ok && !(request.accept ?? []).includes(response.status)) {
         await response.body?.cancel();
-        throw new KeycloakStatusError(response.status);
+        throw new UnexpectedStatus("Keycloak", response.status);
       }
       const text = await response.text();
       return { status: response.status, json: parseJson(text) };
     });
-  }
-
-  /**
-   * The service account's token (client credentials), kept until shortly before it expires. Calls that need one at the
-   * same time share one request, which has its own timeout: it must not fail with the attempt that happened to start it.
-   */
-  private accessToken(): Promise<string> {
-    if (this.token !== null && this.nowMs() < this.token.renewAtMs) return Promise.resolve(this.token.value);
-    this.pendingToken ??= this.fetchToken().finally(() => {
-      this.pendingToken = null;
-    });
-    return this.pendingToken;
-  }
-
-  private async fetchToken(): Promise<string> {
-    const response = await this.http(this.tokenUrl, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-      body: new URLSearchParams({ grant_type: "client_credentials", client_id: this.settings.clientId, client_secret: this.settings.clientSecret }).toString(),
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new KeycloakStatusError(response.status);
-    }
-    const body: unknown = await response.json();
-    if (!isObject(body) || typeof body["access_token"] !== "string") throw new Error("Keycloak's token answer has no access_token");
-    const lifetimeMs = (typeof body["expires_in"] === "number" ? body["expires_in"] : 60) * 1000;
-    this.token = { value: body["access_token"], renewAtMs: this.nowMs() + lifetimeMs - TOKEN_MARGIN_MS };
-    return this.token.value;
-  }
-}
-
-function parseJson(text: string): unknown {
-  if (text.length === 0) return null;
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
   }
 }

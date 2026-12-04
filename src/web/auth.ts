@@ -23,6 +23,10 @@ export interface AuthContext {
   roles: readonly string[];
   /** The alias of the token's one organization, or null when it names none. */
   tenantId: string | null;
+  /** The `email` claim, or null; only share joins read it, and only together with emailVerified. */
+  email: string | null;
+  /** True only for an `email_verified` claim that is the boolean true. */
+  emailVerified: boolean;
 }
 
 declare module "fastify" {
@@ -113,7 +117,14 @@ function callerOf(payload: JWTPayload, options: AuthOptions): AuthContext {
   // Both groups at once name no role.
   const tenantRoles = new Set(groups.flatMap((group) => ROLE_OF_GROUP.get(group) ?? []));
   const realmRoles = strings(claimAt(payload, options.rolesClaim)).filter((role) => !TENANT_ROLES.has(role));
-  return { userId: payload.sub, roles: [...realmRoles, ...(tenantRoles.size === 1 ? tenantRoles : [])], tenantId: alias };
+  const email = payload["email"];
+  return {
+    userId: payload.sub,
+    roles: [...realmRoles, ...(tenantRoles.size === 1 ? tenantRoles : [])],
+    tenantId: alias,
+    email: typeof email === "string" && email.length > 0 ? email : null,
+    emailVerified: payload["email_verified"] === true,
+  };
 }
 
 /** onRequest hook: verifies the bearer token and puts the caller on the request and its logger. */

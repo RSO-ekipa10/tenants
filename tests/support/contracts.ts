@@ -12,6 +12,7 @@ const contract = (file: string): Document => parse(readFileSync(new URL(`../../c
 
 export const openapi = contract("openapi.yaml");
 export const asyncapi = contract("asyncapi.yaml");
+export const marketsAdmission = contract("markets-admission.openapi.yaml");
 
 // OpenAPI 3.1 schemas are JSON Schema 2020-12; AsyncAPI 3.0 ones default to (a superset of) draft-07.
 const openapiAjv = new Ajv2020({ strict: false, allErrors: true });
@@ -36,4 +37,10 @@ export function responseErrors(path: string, method: string, status: number, bod
 export function eventErrors(schemaName: string, event: unknown): string[] {
   const validate = asyncapiAjv.compile({ components: asyncapi["components"], $ref: `#/components/schemas/${schemaName}` });
   return validate(event) ? [] : messages(validate.errors);
+}
+
+/** What is wrong with a body as the schema `schemaName` of contracts/markets-admission.openapi.yaml. */
+export function admissionErrors(schemaName: "AdmissionRequest" | "AdmissionResponse", body: unknown): string[] {
+  const validate = openapiAjv.compile({ components: marketsAdmission["components"], $ref: `#/components/schemas/${schemaName}` });
+  return validate(body) ? [] : messages(validate.errors);
 }

@@ -2,6 +2,7 @@ import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
 import { IdentitySyncWorker } from "./adapters/identity-sync/worker.js";
 import { KeycloakIdentityProvider } from "./adapters/keycloak/keycloak-identity-provider.js";
+import { buildShareAdmission, unconfiguredShareAdmission } from "./adapters/markets/wiring.js";
 import { FakeIdentityProvider } from "./adapters/memory/fake-identity-provider.js";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
@@ -19,7 +20,9 @@ import { CreateInvite } from "./usecases/create-invite.js";
 import { CreateTenant } from "./usecases/create-tenant.js";
 import { GetMe } from "./usecases/get-me.js";
 import { ListMembers } from "./usecases/list-members.js";
+import { ListMyOrganizations } from "./usecases/list-my-organizations.js";
 import { ListTenants } from "./usecases/list-tenants.js";
+import { ShareJoin } from "./usecases/share-join.js";
 import type { EventPublisher, IdentityProvider, Store, UseCaseDeps } from "./usecases/ports.js";
 import { ReconcileIdentity } from "./usecases/reconcile-identity.js";
 import { buildApp } from "./web/app.js";
@@ -93,16 +96,23 @@ async function main(): Promise<void> {
     identity = new FakeIdentityProvider();
   }
 
+  // Production always has one (loadConfig requires its settings); a local run may go without markets.
+  const configured = buildShareAdmission(config);
+  if (configured === null) logger.warn({}, "markets or Keycloak is not set: every share join answers 503 (APP_ENV=local)");
+  const admission = configured ?? unconfiguredShareAdmission;
+
   const app = buildApp({
     logger,
     useCases: {
       createTenant: new CreateTenant(deps, config.adminInviteTtlHours),
       listTenants: new ListTenants(store),
       getMe: new GetMe(store),
+      listMyOrganizations: new ListMyOrganizations(store),
       createInvite: new CreateInvite(deps),
       acceptInvite: new AcceptInvite(deps),
       listMembers: new ListMembers(store),
       changeMemberRole: new ChangeMemberRole(deps),
+      shareJoin: new ShareJoin(deps, admission),
     },
     auth: {
       issuer: config.auth.issuer,
