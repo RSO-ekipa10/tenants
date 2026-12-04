@@ -1,12 +1,17 @@
 # Defaults, safe for a local cluster; values-dev.yaml and values-prod.yaml override them. The pipeline sets
-# image.repository and image.tag (sha-<commit>) with --set-string; secrets never go into values.
+# image.repository, image.tag (sha-<commit>) and image.digest with --set-string; secrets never go into values.
 
 image:
   repository: docker.io/example/tenants
   tag: latest
+  # sha256:<64 hex digits>. When set, the Pods pull exactly that image; the tag stays in the reference for people.
+  digest: ""
   pullPolicy: IfNotPresent
 
 replicaCount: 1
+
+# Extra Pod annotations. The pipeline adds checksum/app-env, so the Pods restart when the Secret tenants-env changes.
+podAnnotations: {}
 
 service:
   port: 8080

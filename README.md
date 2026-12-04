@@ -186,8 +186,10 @@ The lint fails when an inner layer imports an outer one.
 
 Pull requests run lint, type check, tests with coverage and chart checks; a push to `main` also builds the image once
 and pushes it to Docker Hub. The steps live in the organization's shared workflow; see
-[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The Helm deploy to the prod namespace, with its smoke
-test and automatic rollback, is switched off for now (`deploy: false`).
+[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). Its Helm deploy to the prod namespace, with a smoke test
+and an automatic rollback, is still switched off (`deploy: false`). When it runs, it pins the image by digest
+(`image.digest`: the Pods run exactly the image that was built and tested, whatever happens to the tag) and adds the
+Pod annotation `checksum/app-env`, so a changed Secret `tenants-env` restarts the Pods as a changed ConfigMap does.
 
 `AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>/realms/chance`
 from the organization variable `PUBLIC_HOST` (plan INF-01). A deploy without it stops at start with "AUTH_ISSUER is
