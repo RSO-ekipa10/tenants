@@ -175,8 +175,11 @@ export interface Store extends IdentitySyncQueue {
  * again soon) or IdentityProviderRejected (the provider answered no: trying again helps only once someone fixed why).
  */
 export interface IdentityProvider {
-  /** The organization of the tenant exists and holds its two groups, "tenant-admin" and "trader". */
-  ensureOrganization(tenantId: string, name: string): Promise<void>;
+  /**
+   * The organization of the tenant exists, holds its two groups, "tenant-admin" and "trader", and is enabled or not:
+   * a suspended tenant's organization is disabled, so new tokens stop naming it.
+   */
+  ensureOrganization(tenantId: string, name: string, enabled: boolean): Promise<void>;
   addMember(tenantId: string, userId: string): Promise<void>;
   /**
    * The user is in exactly one of the organization's two role groups, the one of `role` (token contract v2: the tenant

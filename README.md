@@ -98,8 +98,16 @@ accepting an invite and changing a role write, in the transaction of the change,
 `identity_sync` (`tenant/<id>` or `member/<userId>`, one row per key). A worker inside the service claims the due
 items and makes Keycloak match the rows as they are by then:
 
-- `tenant/<id>`: the tenant's organization exists, with the groups `tenant-admin` and `trader`.
-- `member/<userId>`: for each membership, the user is in that organization and in exactly the group of the role.
+- `tenant/<id>`: the tenant's organization exists, with the groups `tenant-admin` and `trader`, and is enabled while
+  the tenant is active, disabled while it is suspended.
+- `member/<userId>`: for each membership, the user is in that organization (enabled or not, as the tenant's status
+  says) and in exactly the group of the role.
+
+A disabled organization drops out of the `organization` claim of new tokens: Keycloak 26.8.2 puts only enabled
+organizations of which the user is a member into it (`OrganizationMembershipMapper`, `isEligibleForClaim`). Tokens issued
+before last at most 5 minutes; the services do not wait for that, since they refuse a suspended tenant's changes from
+`TenantSuspended` on. Enabling an existing organization reads its whole representation first, because the admin API's
+`PUT` replaces it.
 
 The organization's name and alias are the tenant id (the alias is what the token's `organization` claim carries); the
 tenant's name is its description. The worker talks to Keycloak's admin API as the realm's `tenants` service account,
@@ -108,8 +116,9 @@ circuit breaker that opens after 5 such failures in a row and lets a trial call 
 
 Every call is idempotent, so running an item twice, or late, does no harm. A Keycloak outage therefore never fails a
 request: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
-every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself). `GET /v1/me` answers `identityPending: true`
-while the user's item is queued; until then a new token may lack the membership.
+every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself).
+`GET /v1/me` answers `identityPending: true` while the user's item is queued; until then a new token may lack the
+membership.
 
 The claim leases an item for two minutes, so with several replicas only one works on a key, and the items of an
 instance that died come back when the lease ends. A change that arrives while its key is being worked on gets a new

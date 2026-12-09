@@ -16,6 +16,7 @@ interface Organization {
   name: string;
   alias: string;
   description: string;
+  enabled: boolean;
   members: Set<string>;
   /** Group id by name. */
   groups: Map<string, string>;
@@ -69,7 +70,7 @@ class FakeKeycloak {
 
   /** An organization as an earlier version or a person left it: no role groups. */
   addOrganization(alias: string): Organization {
-    const organization = { id: this.newId("org"), name: alias, alias, description: "", members: new Set<string>(), groups: new Map(), groupMembers: new Map() };
+    const organization = { id: this.newId("org"), name: alias, alias, description: "", enabled: true, members: new Set<string>(), groups: new Map(), groupMembers: new Map() };
     this.organizations.push(organization);
     return organization;
   }
@@ -129,18 +130,29 @@ class FakeKeycloak {
         const search = url.searchParams.get("search");
         const exact = url.searchParams.get("exact") === "true";
         const found = this.organizations.filter((candidate) => (exact ? candidate.name === search : candidate.name.includes(search ?? "")));
-        return send(200, found.map(({ id, name, alias, description }) => ({ id, name, alias, description })));
+        return send(200, found.map(({ id, name, alias, description, enabled }) => ({ id, name, alias, description, enabled })));
       }
       case "POST organizations": {
-        const fields = JSON.parse(body) as { name: string; alias: string; description: string };
+        const fields = JSON.parse(body) as { name: string; alias: string; description: string; enabled?: boolean };
         if (this.organizations.some((candidate) => candidate.name === fields.name || candidate.alias === fields.alias)) return send(409);
-        this.organizations.push({ ...fields, id: this.newId("org"), members: new Set(), groups: new Map(), groupMembers: new Map() });
+        this.organizations.push({ ...fields, enabled: fields.enabled ?? true, id: this.newId("org"), members: new Set(), groups: new Map(), groupMembers: new Map() });
         return send(201);
       }
     }
     if (!organization) return send(404);
     const [, , , groupOrUser, , userId] = parts;
     switch (route) {
+      case "GET organizations/*": {
+        const { id, name, alias, description, enabled } = organization;
+        return send(200, { id, name, alias, description, enabled, domains: [{ name: `${alias}.example` }] });
+      }
+      case "PUT organizations/*": {
+        const fields = JSON.parse(body) as { name?: string; alias?: string; enabled?: boolean; domains?: unknown[] };
+        // Keycloak's PUT replaces the representation: a body without the name, alias or domains would lose them.
+        if (fields.name !== organization.name || fields.alias !== organization.alias || !Array.isArray(fields.domains)) return send(400);
+        organization.enabled = fields.enabled ?? true;
+        return send(204);
+      }
       case "POST organizations/*/members": {
         const user = JSON.parse(body) as string;
         if (organization.members.has(user)) return send(409);
@@ -212,7 +224,7 @@ function groupChanges(): string[] {
 /** A tenant whose organization exists and has "user-1" as a member. */
 async function memberOf(tenantId = T1) {
   const identity = provider();
-  await identity.ensureOrganization(tenantId, "Acme");
+  await identity.ensureOrganization(tenantId, "Acme", true);
   await identity.addMember(tenantId, "user-1");
   keycloak.calls.length = 0;
   return identity;
@@ -221,24 +233,24 @@ async function memberOf(tenantId = T1) {
 describe("KeycloakIdentityProvider", () => {
   it("gets a client-credentials token once and keeps it until 30 s before it expires", async () => {
     const identity = provider();
-    await identity.ensureOrganization(T1, "Acme");
-    await identity.ensureOrganization(T1, "Acme");
+    await identity.ensureOrganization(T1, "Acme", true);
+    await identity.ensureOrganization(T1, "Acme", true);
     expect(keycloak.tokensIssued).toBe(1);
 
     now += 270_000;
-    await identity.ensureOrganization(T1, "Acme");
+    await identity.ensureOrganization(T1, "Acme", true);
     expect(keycloak.tokensIssued).toBe(2);
   });
 
   it("shares one token request among the calls that need one at the same time", async () => {
     const identity = provider();
-    await Promise.all([identity.ensureOrganization(T1, "Acme"), identity.ensureOrganization(T2, "Globex")]);
+    await Promise.all([identity.ensureOrganization(T1, "Acme", true), identity.ensureOrganization(T2, "Globex", true)]);
     expect(keycloak.tokensIssued).toBe(1);
   });
 
   it("gets a new token when the cached one is refused, and repeats the call", async () => {
     const identity = provider();
-    await identity.ensureOrganization(T1, "Acme");
+    await identity.ensureOrganization(T1, "Acme", true);
     keycloak.validFrom = keycloak.tokensIssued;
 
     await identity.addMember(T1, "user-1");
@@ -250,20 +262,46 @@ describe("KeycloakIdentityProvider", () => {
   it("creates an organization named and aliased by the tenant id after an exact search, and only once", async () => {
     const identity = provider();
 
-    await identity.ensureOrganization(T1, "Acme Inc.");
-    await identity.ensureOrganization(T1, "Acme Inc.");
+    await identity.ensureOrganization(T1, "Acme Inc.", true);
+    await identity.ensureOrganization(T1, "Acme Inc.", true);
 
     expect(keycloak.organizations).toEqual([expect.objectContaining({ name: T1, alias: T1, description: "Acme Inc." })]);
     expect(keycloak.calls.filter((call) => call === "POST /organizations")).toHaveLength(1);
     expect(Object.fromEntries(keycloak.queries[0] ?? [])).toMatchObject({ search: T1, exact: "true" });
   });
 
+  it("creates the organization of a suspended tenant disabled", async () => {
+    await provider().ensureOrganization(T1, "Acme Inc.", false);
+
+    expect(keycloak.organizations).toEqual([expect.objectContaining({ alias: T1, enabled: false })]);
+    expect(keycloak.calls.filter((call) => call.startsWith("PUT /organizations/") && call.split("/").length === 3)).toEqual([]);
+  });
+
+  it("disables and enables an existing organization from its whole representation, and leaves it alone when it matches", async () => {
+    const identity = provider();
+    await identity.ensureOrganization(T1, "Acme Inc.", true);
+    const id = keycloak.organizations[0]?.id ?? "";
+    const puts = () => keycloak.calls.filter((call) => call === `PUT /organizations/${id}`);
+
+    await identity.ensureOrganization(T1, "Acme Inc.", true);
+    expect(puts()).toEqual([]);
+
+    await identity.ensureOrganization(T1, "Acme Inc.", false);
+    expect(keycloak.organizations[0]).toMatchObject({ enabled: false, alias: T1 });
+    expect(keycloak.calls).toContain(`GET /organizations/${id}`);
+
+    await identity.ensureOrganization(T1, "Acme Inc.", false);
+    await identity.ensureOrganization(T1, "Acme Inc.", true);
+    expect(keycloak.organizations[0]?.enabled).toBe(true);
+    expect(puts()).toHaveLength(2);
+  });
+
   it("gives an organization its two role groups, also one that was there without them, and creates them once", async () => {
     keycloak.addOrganization(T1);
     const identity = provider();
 
-    await identity.ensureOrganization(T1, "Acme");
-    await identity.ensureOrganization(T1, "Acme");
+    await identity.ensureOrganization(T1, "Acme", true);
+    await identity.ensureOrganization(T1, "Acme", true);
 
     expect([...(keycloak.organizations[0]?.groups.keys() ?? [])].sort()).toEqual(["tenant-admin", "trader"]);
     expect(keycloak.calls.filter((call) => call.startsWith("POST") && call.endsWith("/groups"))).toHaveLength(2);
@@ -272,7 +310,7 @@ describe("KeycloakIdentityProvider", () => {
 
   it("takes an organization and groups that another instance created after the read as created (409)", async () => {
     const identity = provider();
-    await identity.ensureOrganization(T1, "Acme");
+    await identity.ensureOrganization(T1, "Acme", true);
     keycloak.calls.length = 0;
     // The search and the group list miss what is there, so both creates run into a 409.
     keycloak.blindReads = new Map([
@@ -280,7 +318,7 @@ describe("KeycloakIdentityProvider", () => {
       ["GET organizations/*/groups", 1],
     ]);
 
-    await expect(identity.ensureOrganization(T1, "Acme")).resolves.toBeUndefined();
+    await expect(identity.ensureOrganization(T1, "Acme", true)).resolves.toBeUndefined();
 
     expect(keycloak.organizations).toHaveLength(1);
     expect(keycloak.organizations[0]?.groups.size).toBe(2);
@@ -343,7 +381,7 @@ describe("KeycloakIdentityProvider", () => {
 
   it("leaves the groups of the user's other organizations alone", async () => {
     const identity = await memberOf(T1);
-    await identity.ensureOrganization(T2, "Globex");
+    await identity.ensureOrganization(T2, "Globex", true);
     await identity.addMember(T2, "user-1");
     await identity.setRole(T2, "user-1", "tenant-admin");
 
@@ -382,7 +420,7 @@ describe("KeycloakIdentityProvider", () => {
     const identity = provider();
     keycloak.failures = [503, 429];
 
-    await identity.ensureOrganization(T1, "Acme");
+    await identity.ensureOrganization(T1, "Acme", true);
 
     expect(keycloak.organizations).toHaveLength(1);
   });
@@ -391,14 +429,14 @@ describe("KeycloakIdentityProvider", () => {
     const identity = provider();
     keycloak.failures = [status];
 
-    await expect(identity.ensureOrganization(T1, "Acme")).rejects.toMatchObject({ name: "IdentityProviderRejected", status });
+    await expect(identity.ensureOrganization(T1, "Acme", true)).rejects.toMatchObject({ name: "IdentityProviderRejected", status });
     expect(keycloak.calls).toHaveLength(1);
   });
 
   it("names the operation in every refusal", async () => {
     const identity = await memberOf();
     for (const [operation, run] of [
-      ["ensureOrganization", () => identity.ensureOrganization(T1, "Acme")],
+      ["ensureOrganization", () => identity.ensureOrganization(T1, "Acme", true)],
       ["addMember", () => identity.addMember(T1, "user-1")],
       ["setRole", () => identity.setRole(T1, "user-1", "trader")],
     ] as const) {
@@ -411,14 +449,14 @@ describe("KeycloakIdentityProvider", () => {
     const identity = provider();
     keycloak.validFrom = 1_000;
 
-    await expect(identity.ensureOrganization(T1, "Acme")).rejects.toMatchObject({ name: "IdentityProviderRejected", status: 401 });
+    await expect(identity.ensureOrganization(T1, "Acme", true)).rejects.toMatchObject({ name: "IdentityProviderRejected", status: 401 });
     expect(keycloak.calls).toHaveLength(1);
   });
 
   it("reports a client secret the token endpoint refuses as a refusal", async () => {
     const identity = provider({ clientSecret: "wrong" });
 
-    await expect(identity.ensureOrganization(T1, "Acme")).rejects.toMatchObject({ name: "IdentityProviderRejected", status: 401 });
+    await expect(identity.ensureOrganization(T1, "Acme", true)).rejects.toMatchObject({ name: "IdentityProviderRejected", status: 401 });
     expect(keycloak.calls).toEqual([]);
   });
 
@@ -426,48 +464,48 @@ describe("KeycloakIdentityProvider", () => {
     const identity = provider();
     keycloak.failures = [502, 503, 429];
 
-    await expect(identity.ensureOrganization(T1, "Acme")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
+    await expect(identity.ensureOrganization(T1, "Acme", true)).rejects.toBeInstanceOf(IdentityProviderUnavailable);
     expect(keycloak.calls).toHaveLength(3);
   });
 
   it("opens the circuit after five failures in a row and then fails without asking Keycloak", async () => {
     const identity = provider({ attempts: 1 });
     keycloak.failures = [500, 500, 500, 500, 500];
-    for (let n = 0; n < 5; n += 1) await expect(identity.ensureOrganization(T1, "Acme")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
+    for (let n = 0; n < 5; n += 1) await expect(identity.ensureOrganization(T1, "Acme", true)).rejects.toBeInstanceOf(IdentityProviderUnavailable);
 
-    await expect(identity.ensureOrganization(T1, "Acme")).rejects.toThrow(/unavailable for ensureOrganization/);
+    await expect(identity.ensureOrganization(T1, "Acme", true)).rejects.toThrow(/unavailable for ensureOrganization/);
     expect(keycloak.calls).toHaveLength(5);
   });
 
   it("lets one trial call through after the open time, and closes the circuit when it passes", async () => {
     const identity = provider({ attempts: 1 });
     keycloak.failures = [500, 500, 500, 500, 500];
-    for (let n = 0; n < 5; n += 1) await identity.ensureOrganization(T1, "Acme").catch(() => undefined);
+    for (let n = 0; n < 5; n += 1) await identity.ensureOrganization(T1, "Acme", true).catch(() => undefined);
 
     await new Promise((resolve) => setTimeout(resolve, 60));
 
-    await expect(identity.ensureOrganization(T1, "Acme")).resolves.toBeUndefined();
-    await expect(identity.ensureOrganization(T1, "Acme")).resolves.toBeUndefined();
+    await expect(identity.ensureOrganization(T1, "Acme", true)).resolves.toBeUndefined();
+    await expect(identity.ensureOrganization(T1, "Acme", true)).resolves.toBeUndefined();
   });
 
   it("does not let refusals open the circuit", async () => {
     const identity = provider({ attempts: 1 });
     keycloak.failures = [403, 403, 403, 403, 403, 403];
-    for (let n = 0; n < 6; n += 1) await identity.ensureOrganization(T1, "Acme").catch(() => undefined);
+    for (let n = 0; n < 6; n += 1) await identity.ensureOrganization(T1, "Acme", true).catch(() => undefined);
 
-    await expect(identity.ensureOrganization(T1, "Acme")).resolves.toBeUndefined();
+    await expect(identity.ensureOrganization(T1, "Acme", true)).resolves.toBeUndefined();
   });
 
   it("does not count a stale token toward the circuit, even right after real failures", async () => {
     const identity = provider({ attempts: 1 });
-    await identity.ensureOrganization(T1, "Acme");
+    await identity.ensureOrganization(T1, "Acme", true);
     keycloak.failures = [500, 500, 500, 500];
-    for (let n = 0; n < 4; n += 1) await identity.ensureOrganization(T1, "Acme").catch(() => undefined);
+    for (let n = 0; n < 4; n += 1) await identity.ensureOrganization(T1, "Acme", true).catch(() => undefined);
     keycloak.validFrom = keycloak.tokensIssued;
-    await expect(identity.ensureOrganization(T1, "Acme")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
+    await expect(identity.ensureOrganization(T1, "Acme", true)).rejects.toBeInstanceOf(IdentityProviderUnavailable);
 
     // A fifth failure in a row would have opened the circuit; the new token is used instead.
-    await expect(identity.ensureOrganization(T1, "Acme")).resolves.toBeUndefined();
+    await expect(identity.ensureOrganization(T1, "Acme", true)).resolves.toBeUndefined();
   });
 
   it("times out a call that gets no answer and reports Keycloak as unavailable", async () => {
@@ -475,7 +513,7 @@ describe("KeycloakIdentityProvider", () => {
     keycloak.hang = true;
     const started = Date.now();
 
-    await expect(identity.ensureOrganization(T1, "Acme")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
+    await expect(identity.ensureOrganization(T1, "Acme", true)).rejects.toBeInstanceOf(IdentityProviderUnavailable);
     expect(Date.now() - started).toBeLessThan(1000);
     expect(keycloak.calls).toHaveLength(2);
   });
@@ -483,7 +521,7 @@ describe("KeycloakIdentityProvider", () => {
   it("reports a Keycloak that cannot be reached as unavailable", async () => {
     const identity = provider({ url: "http://127.0.0.1:9" });
 
-    await expect(identity.ensureOrganization(T1, "Acme")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
+    await expect(identity.ensureOrganization(T1, "Acme", true)).rejects.toBeInstanceOf(IdentityProviderUnavailable);
   });
 
   it("reports a token endpoint that is down as unavailable", async () => {

@@ -21,6 +21,23 @@ describe("ReconcileIdentity", () => {
     expect(identity.calls).toEqual([]);
   });
 
+  it("disables the organization of a suspended tenant, keeps it disabled for its members' items, and enables it again", async () => {
+    const { identity, identitySync, useCases, tenant, reconcile } = await acme();
+    await identitySync.runOnce();
+    expect(identity.disabled.has(tenant.id)).toBe(false);
+
+    await useCases.suspendTenant.execute({ tenantId: tenant.id, reason: "Spam", caller: caller("platform-1") });
+    await identitySync.runOnce();
+    expect(identity.disabled.has(tenant.id)).toBe(true);
+    // A member item of that tenant, e.g. from a role change queued before the suspension, must not enable it again.
+    await reconcile.execute({ kind: "member", target: "user-1" });
+    expect(identity.disabled.has(tenant.id)).toBe(true);
+
+    await useCases.reactivateTenant.execute({ tenantId: tenant.id, caller: caller("platform-1") });
+    await identitySync.runOnce();
+    expect(identity.disabled.has(tenant.id)).toBe(false);
+  });
+
   it("is the only use case that names the provider, so no request can come to depend on it", async () => {
     const folder = new URL("../../src/usecases/", import.meta.url);
     const requestUseCases = (await readdir(folder)).filter((file) => file.endsWith(".ts") && !["reconcile-identity.ts", "ports.ts", "errors.ts"].includes(file));
