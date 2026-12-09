@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
+import { newTenant } from "../../src/domain/tenant.js";
 import { Conflict, ValidationFailed } from "../../src/usecases/errors.js";
-import { caller, createCore, storeFailingAtCommit } from "../support/harness.js";
+import { TEST_LIMITS, caller, createCore, storeFailingAtCommit } from "../support/harness.js";
 
 const EMPTY = { tenants: [], memberships: [], invites: [], outbox: [], identitySync: [] };
 
@@ -94,7 +95,7 @@ describe("CreateTenant", () => {
 
   it("writes nothing when the transaction fails", async () => {
     const core = createCore();
-    const create = new CreateTenant({ ...core.deps, store: storeFailingAtCommit(core.store) });
+    const create = new CreateTenant({ ...core.deps, store: storeFailingAtCommit(core.store) }, TEST_LIMITS);
 
     await expect(create.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller() })).rejects.toThrow("database is down");
     expect(core.store.snapshot()).toEqual(EMPTY);
@@ -109,5 +110,68 @@ describe("CreateTenant", () => {
       fields: [expect.objectContaining({ field: "name" })],
     });
     expect(store.snapshot()).toEqual(EMPTY);
+  });
+
+  describe("limits", () => {
+    const limits = { perUserMax: 2, perHourMax: 3, open: true };
+    const create = (core: ReturnType<typeof createCore>, slug: string, userId: string) =>
+      core.useCases.createTenant.execute({ name: slug, slug, emailVerified: true, caller: caller(userId) });
+
+    it("answers a paused creation 503 with Retry-After, after the address check, and writes nothing", async () => {
+      const core = createCore({ ...limits, open: false });
+
+      await expect(core.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: false, caller: caller() })).rejects.toMatchObject({
+        code: "email_not_verified",
+      });
+      await expect(create(core, "acme", "u1")).rejects.toMatchObject({ kind: "unavailable", code: "tenant_creation_paused", retryAfterSeconds: 300 });
+      expect(core.store.snapshot()).toEqual(EMPTY);
+    });
+
+    it("refuses the fourth creation of the hour across all users until the oldest is an hour old", async () => {
+      const core = createCore(limits);
+      await create(core, "one", "u1");
+      core.clock.advanceMs(10 * 60_000);
+      await create(core, "two", "u2");
+      await create(core, "three", "u3");
+      core.clock.advanceMs(20 * 60_000);
+      const before = core.store.snapshot();
+
+      await expect(create(core, "four", "u4")).rejects.toMatchObject({ kind: "too_many", code: "tenant_creation_busy", retryAfterSeconds: 30 * 60 });
+      expect(core.store.snapshot()).toEqual(before);
+
+      core.clock.advanceMs(30 * 60_000);
+      await expect(create(core, "four", "u4")).resolves.toMatchObject({ tenant: { slug: "four" } });
+    });
+
+    it("refuses a user's creation beyond the limit with the limit in the error, and counts suspended tenants too", async () => {
+      const core = createCore(limits);
+      await create(core, "one", "u1");
+      const suspended = { ...newTenant({ id: core.ids.newId(), name: "Old", slug: "old", createdBy: "u1", now: core.clock.now() }), status: "suspended" as const };
+      await core.store.transaction((repositories) => repositories.tenants.insert(suspended));
+
+      await expect(create(core, "two", "u1")).rejects.toMatchObject({ kind: "conflict", code: "tenant_limit_reached", extensions: { limit: 2 } });
+      await expect(create(core, "two", "u2")).resolves.toMatchObject({ tenant: { createdBy: "u2" } });
+    });
+
+    it("counts again under the creator's lock, so a request that passed the first count still stops at the limit", async () => {
+      const core = createCore(limits);
+      await create(core, "one", "u1");
+      await create(core, "two", "u1");
+      const before = core.store.snapshot();
+      // As if the other request of this user had not committed yet when this one counted outside the transaction.
+      core.store.repositories.tenants.countCreatedBy = () => Promise.resolve(0);
+
+      await expect(create(core, "three", "u1")).rejects.toMatchObject({ code: "tenant_limit_reached" });
+      expect(core.store.snapshot()).toEqual(before);
+    });
+
+    it("answers a reserved slug like a taken one", async () => {
+      const core = createCore(limits);
+
+      for (const slug of ["admin", "www", "chance"]) {
+        await expect(create(core, slug, "u1")).rejects.toMatchObject({ kind: "conflict", code: "slug_taken" });
+      }
+      expect(core.store.snapshot()).toEqual(EMPTY);
+    });
   });
 });

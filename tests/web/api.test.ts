@@ -231,6 +231,46 @@ describe("creating and listing tenants", () => {
   });
 });
 
+describe("limits on creating tenants", () => {
+  let limited: Harness;
+  const post = async (sub: string, slug: string) => {
+    const auth = await limited.bearer({ sub, claims: VERIFIED });
+    const response = await limited.app.inject({ method: "POST", url: "/v1/tenants", headers: auth, payload: { name: slug, slug } });
+    return { status: response.statusCode, headers: response.headers, body: JSON.parse(response.body) as Record<string, any> };
+  };
+
+  afterEach(async () => {
+    await limited.app.close();
+  });
+
+  it("answers 409 tenant_limit_reached with the limit once a user has created that many", async () => {
+    limited = await createHarness({ perUserMax: 1, perHourMax: 100, open: true });
+    expect((await post("u1", "first")).status).toBe(201);
+
+    const refused = await post("u1", "second");
+    expect(refused).toMatchObject({ status: 409, body: { code: "tenant_limit_reached", limit: 1 } });
+    expect(responseErrors("/v1/tenants", "post", refused.status, refused.body)).toEqual([]);
+  });
+
+  it("answers 429 tenant_creation_busy with Retry-After once the hour's cap is reached", async () => {
+    limited = await createHarness({ perUserMax: 5, perHourMax: 1, open: true });
+    expect((await post("u1", "first")).status).toBe(201);
+    limited.clock.advanceMs(15 * 60_000);
+
+    const refused = await post("u2", "second");
+    expect(refused).toMatchObject({ status: 429, headers: { "retry-after": "2700" }, body: { code: "tenant_creation_busy" } });
+    expect(responseErrors("/v1/tenants", "post", refused.status, refused.body)).toEqual([]);
+  });
+
+  it("answers 503 tenant_creation_paused with Retry-After while creation is closed", async () => {
+    limited = await createHarness({ perUserMax: 5, perHourMax: 100, open: false });
+
+    const refused = await post("u1", "first");
+    expect(refused).toMatchObject({ status: 503, headers: { "retry-after": "300" }, body: { code: "tenant_creation_paused" } });
+    expect(responseErrors("/v1/tenants", "post", refused.status, refused.body)).toEqual([]);
+  });
+});
+
 describe("a tenant's own endpoints", () => {
   let tenantId = "";
   const admin = (): TokenOptions => ({ sub: "founder", roles: ["tenant-admin"], organization: [tenantId] });

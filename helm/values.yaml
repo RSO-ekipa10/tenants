@@ -42,6 +42,10 @@ env:
   AUTH_AUDIENCE: chance
   AUTH_ROLES_CLAIM: realm_access.roles
   AUTH_TENANT_CLAIM: organization
+  # Limits on creating tenants: per user, across the platform per hour, and "closed" to pause creation during spam.
+  TENANTS_PER_USER_MAX: "3"
+  TENANT_CREATIONS_PER_HOUR_MAX: "20"
+  TENANT_CREATION: open
   # After SIGTERM readiness answers 503 and the service keeps serving this long, until the Service has stopped sending
   # it requests; at most 15000, so the shutdown ends inside terminationGracePeriodSeconds.
   SHUTDOWN_DELAY_MS: "5000"

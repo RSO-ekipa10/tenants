@@ -31,6 +31,15 @@ export interface TenantRepository {
   findBySlug(slug: string): Promise<Tenant | null>;
   /** Oldest first, by (createdAt, id). */
   list(limit: number, after: Keyset | null): Promise<Tenant[]>;
+  /**
+   * Inside a transaction: waits until no other transaction holds this user's creation lock, then holds it to the end
+   * of this one, so the count below and the insert of one user's creations run one after the other.
+   */
+  lockCreator(userId: string): Promise<void>;
+  /** The tenants this user created, whatever their status now. */
+  countCreatedBy(userId: string): Promise<number>;
+  /** How many tenants were created after `since`, and when the oldest of them was (null: none). */
+  countCreatedSince(since: Date): Promise<{ count: number; oldest: Date | null }>;
 }
 
 /** A membership of a user and its tenant. */

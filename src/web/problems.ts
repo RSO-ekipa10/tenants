@@ -27,9 +27,11 @@ export interface Problem {
   instance: string;
   code: string;
   errors?: FieldError[];
+  /** Extension members of some codes, e.g. `limit` of tenant_limit_reached. */
+  [extension: string]: unknown;
 }
 
-const STATUS_OF: Record<UseCaseErrorKind, number> = { validation: 400, forbidden: 403, not_found: 404, conflict: 409, gone: 410, unavailable: 503 };
+const STATUS_OF: Record<UseCaseErrorKind, number> = { validation: 400, forbidden: 403, not_found: 404, conflict: 409, gone: 410, unavailable: 503, too_many: 429 };
 
 // A service the request needs did not answer; its circuit stays open 10 s, so a repeat that soon may well pass.
 const DEPENDENCY_RETRY_AFTER_SECONDS = "5";
@@ -84,8 +86,9 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       return send(reply, problem(request, error.status, error.code, error.message), error.headers);
     }
     if (error instanceof UseCaseError) {
-      const headers: Record<string, string> = error.kind === "unavailable" ? { "retry-after": DEPENDENCY_RETRY_AFTER_SECONDS } : {};
-      return send(reply, problem(request, STATUS_OF[error.kind], error.code, error.message, error.fields), headers);
+      const retryAfter = error.retryAfterSeconds === null ? (error.kind === "unavailable" ? DEPENDENCY_RETRY_AFTER_SECONDS : null) : String(error.retryAfterSeconds);
+      const headers: Record<string, string> = retryAfter === null ? {} : { "retry-after": retryAfter };
+      return send(reply, { ...error.extensions, ...problem(request, STATUS_OF[error.kind], error.code, error.message, error.fields) }, headers);
     }
     if (error.validation) {
       const errors = fieldErrors(error);

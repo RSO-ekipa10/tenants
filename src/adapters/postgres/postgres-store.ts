@@ -160,6 +160,21 @@ export function repositoriesOver(db: Queryable): Repositories {
         );
         return rows.map(toTenant);
       },
+      async lockCreator(userId) {
+        // A transaction-level advisory lock: released at commit or rollback, also when the connection breaks.
+        await db.query("SELECT pg_advisory_xact_lock(hashtextextended('tenants:create:' || $1, 0))", [userId]);
+      },
+      async countCreatedBy(userId) {
+        const { rows } = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM shared.tenants WHERE created_by = $1", [userId]);
+        return rows[0]?.count ?? 0;
+      },
+      async countCreatedSince(since) {
+        const { rows } = await db.query<{ count: number; oldest: Date | null }>(
+          "SELECT count(*)::int AS count, min(created_at) AS oldest FROM shared.tenants WHERE created_at > $1",
+          [since],
+        );
+        return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
+      },
     },
     memberships: {
       async find(tenantId, userId) {

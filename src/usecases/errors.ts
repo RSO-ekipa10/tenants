@@ -1,7 +1,7 @@
 import { DomainError } from "../domain/errors.js";
 
 // Errors of the use cases, free of HTTP; only src/web turns them into status codes (GP-6.28).
-export type UseCaseErrorKind = "validation" | "forbidden" | "not_found" | "conflict" | "gone" | "unavailable";
+export type UseCaseErrorKind = "validation" | "forbidden" | "not_found" | "conflict" | "gone" | "unavailable" | "too_many";
 
 export interface FieldError {
   field: string;
@@ -15,6 +15,10 @@ export class UseCaseError extends Error {
     readonly code: string,
     message: string,
     readonly fields: readonly FieldError[] = [],
+    /** Problem details members beyond the usual ones, e.g. the `limit` that was reached. */
+    readonly extensions: Readonly<Record<string, number>> = {},
+    /** When the caller may try again; the edge sends it as Retry-After. */
+    readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = new.target.name;
@@ -50,6 +54,27 @@ export class Forbidden extends UseCaseError {
 export class DependencyUnavailable extends UseCaseError {
   constructor(code: string, message: string) {
     super("unavailable", code, message);
+  }
+}
+
+/** The work is switched off for now; nothing changed. 503 at the edge, with Retry-After. */
+export class TemporarilyClosed extends UseCaseError {
+  constructor(code: string, message: string, retryAfterSeconds: number) {
+    super("unavailable", code, message, [], {}, retryAfterSeconds);
+  }
+}
+
+/** Too many of these lately; nothing changed and the caller may try again later. 429 at the edge, with Retry-After. */
+export class TooMany extends UseCaseError {
+  constructor(code: string, message: string, retryAfterSeconds: number) {
+    super("too_many", code, message, [], {}, retryAfterSeconds);
+  }
+}
+
+/** A limit of the caller's is used up; waiting does not help. 409 at the edge, with the limit in the answer. */
+export class LimitReached extends UseCaseError {
+  constructor(code: string, message: string, limit: number) {
+    super("conflict", code, message, [], { limit });
   }
 }
 

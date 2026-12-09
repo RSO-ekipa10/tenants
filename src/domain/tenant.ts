@@ -16,6 +16,26 @@ export interface Tenant {
 export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 export const NAME_MAX_LENGTH = 100;
 
+/**
+ * Slugs nobody may create: names of the product or of pages that a tenant could pass itself off as. Creating one is
+ * answered like a taken slug, so the list is not advertised.
+ */
+export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
+  "admin",
+  "api",
+  "app",
+  "auth",
+  "chance",
+  "help",
+  "login",
+  "platform",
+  "root",
+  "status",
+  "support",
+  "system",
+  "www",
+]);
+
 // Category Cc: C0 and C1 controls, tab, line breaks and NUL, which a PostgreSQL text column cannot hold at all.
 const CONTROL = /\p{Cc}/u;
 // Category Cs: with the u flag only half of a surrogate pair matches (JSON can carry "\ud800" alone); a whole pair is

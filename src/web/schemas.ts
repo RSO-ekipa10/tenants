@@ -26,6 +26,7 @@ export const problemSchema = {
     instance: text,
     code: text,
     errors: { type: "array", items: fieldError },
+    limit: { type: "integer" },
   },
 } as const;
 

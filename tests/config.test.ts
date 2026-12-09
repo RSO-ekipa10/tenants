@@ -41,6 +41,7 @@ describe("loadConfig", () => {
       outboxPollMs: 300,
       identitySyncPollMs: 500,
       shutdownDelayMs: 5000,
+      tenantCreation: { perUserMax: 3, perHourMax: 20, open: true },
       keycloak: { url: "http://identity:8080", realm: "chance", clientId: "tenants", clientSecret: "kc-secret-value" },
       marketsUrl: "http://markets:8080",
       marketsClient: { clientId: "tenants-markets", clientSecret: "markets-secret-value" },
@@ -66,6 +67,9 @@ describe("loadConfig", () => {
       OUTBOX_POLL_MS: "1000",
       IDENTITY_SYNC_POLL_MS: "250",
       SHUTDOWN_DELAY_MS: "0",
+      TENANTS_PER_USER_MAX: "1",
+      TENANT_CREATIONS_PER_HOUR_MAX: "500",
+      TENANT_CREATION: "closed",
     });
     expect(config).toMatchObject({
       appEnv: "dev",
@@ -76,6 +80,7 @@ describe("loadConfig", () => {
       outboxPollMs: 1000,
       identitySyncPollMs: 250,
       shutdownDelayMs: 0,
+      tenantCreation: { perUserMax: 1, perHourMax: 500, open: false },
       auth: expect.objectContaining({ rolesClaim: "resource_access.chance.roles", tenantClaim: "org" }),
     });
   });
@@ -141,6 +146,16 @@ describe("loadConfig", () => {
 
   it.each(["ftp://keys.example/certs", "not a url"])("refuses the JWKS URL %j", (jwksUrl) => {
     expect(problemsOf({ ...production, AUTH_JWKS_URL: jwksUrl })).toEqual([expect.stringContaining("AUTH_JWKS_URL must be a URL")]);
+  });
+
+  it.each([
+    ["TENANTS_PER_USER_MAX", "0"],
+    ["TENANTS_PER_USER_MAX", "101"],
+    ["TENANT_CREATIONS_PER_HOUR_MAX", "0"],
+    ["TENANT_CREATIONS_PER_HOUR_MAX", "10001"],
+    ["TENANT_CREATION", "paused"],
+  ])("refuses %s=%s", (name, value) => {
+    expect(problemsOf({ ...production, [name]: value })).toEqual([expect.stringContaining(name)]);
   });
 
   it.each(["49", "60001", "1.5"])("refuses OUTBOX_POLL_MS=%s", (ms) => {

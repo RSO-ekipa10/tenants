@@ -40,6 +40,25 @@ Status codes worth knowing:
   again rather than signing in again. A key id the key set lacks stays `401`.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
+- `403 email_not_verified`, `409 tenant_limit_reached` (with `limit`), `429 tenant_creation_busy` and
+  `503 tenant_creation_paused` (both with `Retry-After`), `409 slug_taken`: the limits on creating tenants, below.
+
+### Limits on creating tenants
+
+Every tenant costs each service a database schema and the identity provider an organization, so creating one is open
+to any signed-in user but limited in layers, the cheapest refusal first and nothing written on any refusal:
+
+1. The token's `email_verified` must be `true`: every tenant takes a real mailbox.
+2. `TENANT_CREATION=closed` pauses creation altogether (`503`, `Retry-After: 300`), e.g. during a wave of spam.
+3. At most `TENANT_CREATIONS_PER_HOUR_MAX` tenants in the last hour across the platform (`429`, `Retry-After` until
+   the oldest of them is an hour old). Counted without a lock, so a race may let a few more through.
+4. At most `TENANTS_PER_USER_MAX` tenants created by one user, suspended ones included (`409`). Counted again inside
+   the creating transaction under a per-user advisory lock, so two requests of one user cannot both pass the limit.
+5. Reserved slugs (`admin`, `api`, `www`, `chance`, ...) are answered like a taken slug.
+
+The gateway adds a rate limit per client address on `POST /v1/tenants`. On its own it is coarse (a NAT or a faculty
+network shares one address, and every gateway replica counts by itself), which is why the service keeps its own
+limits.
 
 ## Events
 
@@ -99,6 +118,9 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `DATABASE_URL` | required | yes | `postgres://` connection string of the service's own database; without it (local only) the data stays in memory |
 | `DATABASE_POOL_MAX` | `5` | no | Connections in the pool (1 to 50) |
 | `NATS_URL` | required | no | `nats://` or `tls://` address of the NATS server; without it (local only) the events are only logged |
+| `TENANTS_PER_USER_MAX` | `3` | no | Tenants one user may create, whatever their status (1 to 100) |
+| `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
+| `TENANT_CREATION` | `open` | no | `closed` pauses creating tenants |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
 | `IDENTITY_SYNC_POLL_MS` | `500` | no | How long the identity-sync worker waits before it looks at a queue with nothing due again (50 to 60000) |
 | `KEYCLOAK_URL` | required | no | Keycloak, without a path (in the cluster `http://identity:8080`); without it (local only) the identity provider is a fake in memory |

@@ -12,6 +12,7 @@ import { AcceptInvite } from "../../src/usecases/accept-invite.js";
 import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
 import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
+import type { TenantCreationLimits } from "../../src/usecases/create-tenant.js";
 import { GetMe } from "../../src/usecases/get-me.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
@@ -122,6 +123,9 @@ export async function insertBareTenant(core: { store: Store; clock: Clock; ids: 
   return tenant;
 }
 
+/** Far above what any test creates; the tests of the limits set their own. */
+export const TEST_LIMITS: TenantCreationLimits = { perUserMax: 100, perHourMax: 10_000, open: true };
+
 export const caller = (userId = "admin-1", request = 1): Caller => ({
   userId,
   correlationId: `corr-${request}`,
@@ -132,7 +136,7 @@ export const caller = (userId = "admin-1", request = 1): Caller => ({
  * The use cases over in-memory adapters, with the clock, ids and logger the tests can look into. The identity-sync
  * worker is not started: a test runs `identitySync.runOnce()` when it wants the fake provider to catch up.
  */
-export function createCore() {
+export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
   const store = new MemoryStore();
   const clock = new TestClock();
   const ids = new SequentialIds();
@@ -143,7 +147,7 @@ export function createCore() {
   const identitySync = new IdentitySyncWorker({ queue: store, reconcile, clock, logger, pollMs: 1000 });
   const markets = new FakeMarkets();
   const useCases = {
-    createTenant: new CreateTenant(deps),
+    createTenant: new CreateTenant(deps, limits),
     listTenants: new ListTenants(store),
     getMe: new GetMe(store),
     listMyOrganizations: new ListMyOrganizations(store),
@@ -162,8 +166,8 @@ export function createCore() {
  * `failKeys(error)` makes the key lookup fail with that error, as a remote key set would, until `failKeys(null)`;
  * `setDraining(true)` is what the shutdown does to readiness.
  */
-export async function createHarness() {
-  const core = createCore();
+export async function createHarness(limits: TenantCreationLimits = TEST_LIMITS) {
+  const core = createCore(limits);
   const keys = await createTestKeys();
   let keyFailure: unknown = null;
   let draining = false;

@@ -74,7 +74,20 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: The slug is taken
+          description: |
+            The slug is taken or reserved (code `slug_taken`), or the caller has created as many tenants as one user
+            may, whatever their status now (code `tenant_limit_reached`, the member `limit` says how many)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Many tenants were created across the platform in the last hour (code `tenant_creation_busy`)
+          headers:
+            Retry-After:
+              description: Seconds until the hour's oldest creation leaves the window
+              schema:
+                type: integer
           content:
             application/problem+json:
               schema:
@@ -480,7 +493,8 @@ components:
       description: |
         The identity provider's signing keys cannot be fetched, so the token cannot be checked; the token may be fine
         (code `identity_provider_unavailable`). `POST /v1/share-joins` also answers 503 when markets cannot be asked
-        (code `market_service_unavailable`). Either way nothing changed, and the request may be repeated.
+        (code `market_service_unavailable`), and `POST /v1/tenants` while the operator has paused creating tenants
+        (code `tenant_creation_paused`, Retry-After 300). Either way nothing changed, and the request may be repeated.
       headers:
         Retry-After:
           description: Seconds to wait before trying again
@@ -529,6 +543,9 @@ components:
           type: string
           description: Machine-readable problem code
           examples: [slug_taken]
+        limit:
+          type: integer
+          description: The limit that was reached (code `tenant_limit_reached`)
         errors:
           type: array
           description: The invalid fields of a 400 answer

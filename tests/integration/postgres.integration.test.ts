@@ -25,7 +25,7 @@ import type { OutboxMessage, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
 import { FakeMarkets, shareToken } from "../support/fake-markets.js";
-import { RecordingLogger, SequentialIds, TestClock, caller } from "../support/harness.js";
+import { RecordingLogger, SequentialIds, TEST_LIMITS, TestClock, caller } from "../support/harness.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
 
@@ -63,7 +63,7 @@ const depsOver = (target: PostgresStore): UseCaseDeps => ({ store: target, clock
 
 /** A tenant founded by "founder" (slug "acme" unless given) and a single-use tenant-admin invite to it. */
 async function acmeInvite(deps: UseCaseDeps, slug = "acme") {
-  const { tenant } = await new CreateTenant(deps).execute({ name: slug, slug, emailVerified: true, caller: caller("founder") });
+  const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: slug, slug, emailVerified: true, caller: caller("founder") });
   const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
   return { ...invite, tenantId: tenant.id };
 }
@@ -71,7 +71,7 @@ async function acmeInvite(deps: UseCaseDeps, slug = "acme") {
 /** Acme with these tenant admins, the first one its founder; each joins a millisecond after the one before. */
 async function acmeWithAdmins(deps: UseCaseDeps, ...admins: string[]) {
   const [founder = "founder", ...others] = admins;
-  const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller(founder) });
+  const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller(founder) });
   const accept = new AcceptInvite(deps);
   const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 10, expiresInHours: 1, caller: caller(founder) });
   for (const admin of others) {
@@ -85,7 +85,7 @@ describe("migrations", () => {
   it("record what they applied and apply nothing a second time", async () => {
     const { rows } = await pool.query<{ version: string; checksum: string }>("SELECT version, checksum FROM shared.schema_migrations ORDER BY version");
     expect(rows).toEqual(
-      ["001_init.sql", "002_identity_sync.sql", "003_several_memberships.sql"].map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })),
+      ["001_init.sql", "002_identity_sync.sql", "003_several_memberships.sql", "004_tenant_creation_limits.sql"].map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })),
     );
     await expect(runMigrations(pool, logger)).resolves.toEqual([]);
   });
@@ -207,7 +207,7 @@ describe("transactions", () => {
   });
 
   it("commit the tenant, its invite, its outbox row and its identity-sync item together", async () => {
-    const { tenant } = await new CreateTenant(depsOver(store)).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
+    const { tenant } = await new CreateTenant(depsOver(store), TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
 
     await expect(store.repositories.tenants.findById(tenant.id)).resolves.toEqual(tenant);
     await expect(store.repositories.tenants.findBySlug("acme")).resolves.toEqual(tenant);
@@ -275,9 +275,38 @@ describe("use cases over PostgreSQL", () => {
     expect(await count("SELECT 1 FROM shared.identity_sync WHERE kind = 'member' AND target = 'user-1'")).toBe(1);
   });
 
+  it("let one of a user's two simultaneous creations at the limit through, under the creator's lock", async () => {
+    const deps = depsOver(store);
+    const create = new CreateTenant(deps, { perUserMax: 2, perHourMax: 100, open: true });
+    await create.execute({ name: "First", slug: "first", emailVerified: true, caller: caller("user-1") });
+
+    const settled = await Promise.allSettled([
+      create.execute({ name: "Second", slug: "second", emailVerified: true, caller: caller("user-1", 2) }),
+      create.execute({ name: "Third", slug: "third", emailVerified: true, caller: caller("user-1", 3) }),
+    ]);
+
+    expect(settled.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(settled.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "tenant_limit_reached" } });
+    expect(await count("SELECT 1 FROM shared.tenants WHERE created_by = 'user-1'")).toBe(2);
+    expect(await count("SELECT 1 FROM shared.memberships WHERE user_id = 'user-1'")).toBe(2);
+  });
+
+  it("count the creations of the last hour and name the oldest", async () => {
+    const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+    await store.transaction(async (r) => {
+      for (const [slug, minutes] of [["early", 0], ["mid", 30], ["late", 50]] as const) {
+        await r.tenants.insert(newTenant({ id: `00000000-0000-7000-8000-00000000010${minutes / 10}`, name: slug, slug, createdBy: "u", now: at(minutes) }));
+      }
+    });
+
+    await expect(store.repositories.tenants.countCreatedSince(at(0))).resolves.toEqual({ count: 2, oldest: at(30) });
+    await expect(store.repositories.tenants.countCreatedSince(at(50))).resolves.toEqual({ count: 0, oldest: null });
+    await expect(store.repositories.tenants.countCreatedBy("u")).resolves.toBe(3);
+  });
+
   it("list a user's organizations in the order of joining, page by page", async () => {
     const deps = depsOver(store);
-    const create = new CreateTenant(deps);
+    const create = new CreateTenant(deps, TEST_LIMITS);
     const joined: string[] = [];
     for (const slug of ["one", "two", "three"]) {
       const { tenant } = await create.execute({ name: slug, slug, emailVerified: true, caller: caller("user-1") });
@@ -298,7 +327,7 @@ describe("use cases over PostgreSQL", () => {
 
   it("make one membership of a share join and an invite of the same user for the same tenant at the same moment", async () => {
     const deps = depsOver(store);
-    const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
+    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
     const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
     const markets = new FakeMarkets();
     markets.links.set(shareToken(1), { linkType: "everyone", tenantId: tenant.id, marketId: "018f3c1e-7a00-7000-8000-0000000000bb" });
@@ -317,7 +346,7 @@ describe("use cases over PostgreSQL", () => {
 
   it("show the joined membership with its tenant to GetMe", async () => {
     const deps = depsOver(store);
-    const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
 
     await expect(new GetMe(store).execute({ userId: "founder", tokenTenantId: null, tokenRoles: [] })).resolves.toMatchObject({
       tenantId: tenant.id,
@@ -389,7 +418,7 @@ describe("use cases over PostgreSQL", () => {
 
   it("answer crafted cursors with a validation error, never with a database error", async () => {
     const deps = depsOver(store);
-    const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
+    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
     const forged = (key: string) => Buffer.from(JSON.stringify({ a: "2026-11-01T10:00:00.000Z", k: key }), "utf8").toString("base64url");
 
     // Each of these would have reached PostgreSQL as a uuid or text parameter it refuses.
@@ -400,7 +429,7 @@ describe("use cases over PostgreSQL", () => {
   });
 
   it("refuse a tenant name with NUL before the database sees it", async () => {
-    await expect(new CreateTenant(depsOver(store)).execute({ name: "Acme\u0000", slug: "acme", emailVerified: true, caller: caller("platform-1") })).rejects.toMatchObject({
+    await expect(new CreateTenant(depsOver(store), TEST_LIMITS).execute({ name: "Acme\u0000", slug: "acme", emailVerified: true, caller: caller("platform-1") })).rejects.toMatchObject({
       kind: "validation",
       fields: [{ field: "name" }],
     });
@@ -409,7 +438,7 @@ describe("use cases over PostgreSQL", () => {
 
   it("page through tenants with a keyset cursor", async () => {
     const deps = depsOver(store);
-    const create = new CreateTenant(deps);
+    const create = new CreateTenant(deps, TEST_LIMITS);
     for (const slug of ["alpha", "bravo", "charlie", "delta", "echo"]) {
       (deps.clock as TestClock).tick();
       await create.execute({ name: slug, slug, emailVerified: true, caller: caller("platform-1") });
@@ -555,7 +584,7 @@ describe("identity-sync queue", () => {
 
   it("gets an item with the change that queued it, or not at all", async () => {
     const deps = depsOver(store);
-    const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
+    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
     await expect(
       store.transaction(async (r) => {
         await r.identitySync.enqueue("member", "user-1", NOW);
@@ -631,7 +660,7 @@ describe("identity-sync queue", () => {
 
   it("are worked off by the worker until the provider matches the database", async () => {
     const deps = depsOver(store);
-    const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
     const identity = new FakeIdentityProvider();
     const worker = new IdentitySyncWorker({ queue: store, reconcile: new ReconcileIdentity({ store, identity }), clock: deps.clock, logger, pollMs: 10 });
 
