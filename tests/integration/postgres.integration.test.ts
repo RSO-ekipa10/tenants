@@ -17,6 +17,7 @@ import { AcceptInvite } from "../../src/usecases/accept-invite.js";
 import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
 import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
+import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-status.js";
 import { GetMe } from "../../src/usecases/get-me.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
@@ -85,7 +86,7 @@ describe("migrations", () => {
   it("record what they applied and apply nothing a second time", async () => {
     const { rows } = await pool.query<{ version: string; checksum: string }>("SELECT version, checksum FROM shared.schema_migrations ORDER BY version");
     expect(rows).toEqual(
-      ["001_init.sql", "002_identity_sync.sql", "003_several_memberships.sql", "004_tenant_creation_limits.sql"].map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })),
+      ["001_init.sql", "002_identity_sync.sql", "003_several_memberships.sql", "004_tenant_creation_limits.sql", "005_tenant_suspension.sql"].map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })),
     );
     await expect(runMigrations(pool, logger)).resolves.toEqual([]);
   });
@@ -289,6 +290,21 @@ describe("use cases over PostgreSQL", () => {
     expect(settled.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "tenant_limit_reached" } });
     expect(await count("SELECT 1 FROM shared.tenants WHERE created_by = 'user-1'")).toBe(2);
     expect(await count("SELECT 1 FROM shared.memberships WHERE user_id = 'user-1'")).toBe(2);
+  });
+
+  it("store a suspension with its reason and version, and a reactivation that clears them", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+
+    const suspended = await new SuspendTenant(deps).execute({ tenantId: tenant.id, reason: "Spam", caller: caller("platform-1") });
+    await expect(store.repositories.tenants.findById(tenant.id)).resolves.toEqual(suspended);
+    expect(await count("SELECT 1 FROM shared.outbox WHERE type = 'si.chance.tenants.TenantSuspended.v1'")).toBe(1);
+
+    const active = await new ReactivateTenant(deps).execute({ tenantId: tenant.id, caller: caller("platform-1") });
+    expect(active).toMatchObject({ status: "active", statusVersion: 2, suspendedAt: null, suspendedReason: null });
+    await expect(store.repositories.tenants.findById(tenant.id)).resolves.toEqual(active);
+    // The row's constraints refuse a suspension without its reason.
+    await expect(pool.query("UPDATE shared.tenants SET status = 'suspended' WHERE id = $1", [tenant.id])).rejects.toThrow(/tenants_suspension_complete/);
   });
 
   it("count the creations of the last hour and name the oldest", async () => {

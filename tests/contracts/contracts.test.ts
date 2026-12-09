@@ -85,11 +85,11 @@ describe("contracts/asyncapi.yaml", () => {
 
   it("is AsyncAPI 3.0 with a channel and a send operation per event, and references that resolve", () => {
     expect(asyncapi["asyncapi"]).toMatch(/^3\.0\./);
-    const events: EventName[] = ["TenantCreated", "MemberJoined", "MemberRoleChanged"];
+    const events: EventName[] = ["TenantCreated", "MemberJoined", "MemberRoleChanged", "TenantSuspended", "TenantReactivated"];
     const addresses = Object.values(asyncapi["channels"] as Record<string, { address: string }>).map((channel) => channel.address);
     expect(addresses.sort()).toEqual(events.map((name) => natsSubject(name, "{tenantId}")).sort());
     const actions = Object.values(asyncapi["operations"] as Record<string, { action: string }>).map((operation) => operation.action);
-    expect(actions).toEqual(["send", "send", "send"]);
+    expect(actions).toEqual(events.map(() => "send"));
     expect(danglingRefs(asyncapi)).toEqual([]);
   });
 
@@ -114,6 +114,8 @@ describe("contracts/asyncapi.yaml", () => {
     const invite = await useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
     await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") });
     await useCases.changeMemberRole.execute({ tenantId: tenant.id, userId: "user-1", role: "tenant-admin", caller: caller("founder") });
+    await useCases.suspendTenant.execute({ tenantId: tenant.id, reason: "Spam", caller: caller("platform-1") });
+    await useCases.reactivateTenant.execute({ tenantId: tenant.id, caller: caller("platform-1") });
 
     const rows = store.snapshot().outbox;
     expect(rows.map((row) => row.type)).toEqual([
@@ -121,6 +123,8 @@ describe("contracts/asyncapi.yaml", () => {
       "si.chance.tenants.MemberJoined.v1",
       "si.chance.tenants.MemberJoined.v1",
       "si.chance.tenants.MemberRoleChanged.v1",
+      "si.chance.tenants.TenantSuspended.v1",
+      "si.chance.tenants.TenantReactivated.v1",
     ]);
     for (const row of rows) {
       const schema = `${row.type.split(".")[3] ?? ""}Event`;

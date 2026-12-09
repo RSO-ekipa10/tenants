@@ -5,6 +5,7 @@ import type { Role } from "../domain/role.js";
 import { guardDomain } from "./errors.js";
 import type { Caller, UseCaseDeps } from "./ports.js";
 import { eventContext, memberNotFound, outboxMessage } from "./support.js";
+import { assertActive } from "./tenant-status.js";
 
 export interface ChangeMemberRoleInput {
   tenantId: string;
@@ -29,7 +30,9 @@ export class ChangeMemberRole {
 
     return this.deps.store.transaction(async ({ tenants, memberships, outbox, identitySync }) => {
       // An unknown tenant looks like an unknown member: the path names a member.
-      if ((await tenants.findById(tenantId, { lock: true })) === null) throw memberNotFound();
+      const tenant = await tenants.findById(tenantId, { lock: true });
+      if (tenant === null) throw memberNotFound();
+      assertActive(tenant);
       const member = await memberships.find(tenantId, userId);
       if (member === null) throw memberNotFound();
       if (member.role === role) return member;

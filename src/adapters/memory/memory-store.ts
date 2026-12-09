@@ -63,6 +63,12 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
       findById: (id) => done(state().tenants.find((tenant) => tenant.id === id) ?? null),
       findBySlug: (slug) => done(state().tenants.find((tenant) => tenant.slug === slug) ?? null),
       list: (limit, after) => done(pageOf(state().tenants, (tenant) => ({ at: tenant.createdAt, key: tenant.id }), after, limit)),
+      updateStatus(tenant) {
+        const rows = state().tenants;
+        const index = rows.findIndex((row) => row.id === tenant.id);
+        if (index >= 0) rows[index] = tenant;
+        return done(undefined);
+      },
       // Transactions run one at a time here, which is the lock already.
       lockCreator: () => done(undefined),
       countCreatedBy: (userId) => done(state().tenants.filter((tenant) => tenant.createdBy === userId).length),

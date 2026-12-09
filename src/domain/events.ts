@@ -6,7 +6,7 @@ import type { Tenant } from "./tenant.js";
 export const EVENT_SOURCE = "/chance/tenants";
 export const SUBJECT_PREFIX = "chance.tenants";
 
-export type EventName = "TenantCreated" | "MemberJoined" | "MemberRoleChanged";
+export type EventName = "TenantCreated" | "MemberJoined" | "MemberRoleChanged" | "TenantSuspended" | "TenantReactivated";
 
 export interface CloudEvent<TData> {
   specversion: "1.0";
@@ -37,7 +37,19 @@ export interface TenantCreatedData {
   createdAt: string;
 }
 
-/** How a user joined a tenant. */
+export interface TenantSuspendedData {
+  tenantId: string;
+  reason: string;
+  statusVersion: number;
+  suspendedAt: string;
+}
+
+export interface TenantReactivatedData {
+  tenantId: string;
+  statusVersion: number;
+  reactivatedAt: string;
+}
+
 /** How a user joined a tenant: "created" is the creator, its first tenant admin. */
 export type JoinedVia = "invite" | "share_link" | "created";
 
@@ -112,4 +124,15 @@ export function memberRoleChangedEvent(change: RoleChange, ctx: EventContext): C
   const { tenantId, userId, oldRole, newRole, changedBy, changedAt } = change;
   const data = { tenantId, userId, oldRole, newRole, changedBy, changedAt: changedAt.toISOString() };
   return cloudEvent("MemberRoleChanged", `member/${userId}`, tenantId, ctx, data);
+}
+
+/** A consumer applies it only with a statusVersion above the one it has; the reason is the platform admin's text. */
+export function tenantSuspendedEvent(tenant: Tenant, ctx: EventContext): CloudEvent<TenantSuspendedData> {
+  const data = { tenantId: tenant.id, reason: tenant.suspendedReason ?? "", statusVersion: tenant.statusVersion, suspendedAt: ctx.now.toISOString() };
+  return cloudEvent("TenantSuspended", `tenant/${tenant.id}`, tenant.id, ctx, data);
+}
+
+export function tenantReactivatedEvent(tenant: Tenant, ctx: EventContext): CloudEvent<TenantReactivatedData> {
+  const data = { tenantId: tenant.id, statusVersion: tenant.statusVersion, reactivatedAt: ctx.now.toISOString() };
+  return cloudEvent("TenantReactivated", `tenant/${tenant.id}`, tenant.id, ctx, data);
 }

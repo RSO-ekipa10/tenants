@@ -12,7 +12,17 @@ import { schemas } from "../schemas.js";
 // The defaults of contracts/openapi.yaml's CreateInviteRequest.
 const INVITE_DEFAULTS = { role: "trader" as Role, maxUses: 1, expiresInHours: 168 };
 
-const tenantBody = ({ id, name, slug, status, createdBy, createdAt }: Tenant) => ({ id, name, slug, status, createdBy, createdAt: createdAt.toISOString() });
+const tenantBody = ({ id, name, slug, status, createdBy, createdAt, statusVersion, suspendedAt, suspendedReason }: Tenant) => ({
+  id,
+  name,
+  slug,
+  status,
+  createdBy,
+  createdAt: createdAt.toISOString(),
+  statusVersion,
+  suspendedAt: suspendedAt?.toISOString() ?? null,
+  suspendedReason,
+});
 
 const inviteBody = ({ code, role, maxUses, expiresAt }: IssuedInvite) => ({ code, role, maxUses, expiresAt: expiresAt.toISOString() });
 
@@ -64,6 +74,19 @@ export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, a
       const page = await useCases.listTenants.execute(request.query);
       return { items: page.items.map(tenantBody), nextCursor: page.nextCursor };
     },
+  );
+
+  // The gateway routes these with the other /v1/tenants/{id} paths, so the platform-admin check is here.
+  app.post<{ Params: { id: string }; Body: { reason: string } }>(
+    "/v1/tenants/:id/suspend",
+    { schema: schemas.suspendTenant, onRequest: authenticate, preValidation: platformAdminHook },
+    async (request) => tenantBody(await useCases.suspendTenant.execute({ tenantId: request.params.id, reason: request.body.reason, caller: callerOf(request) })),
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/v1/tenants/:id/reactivate",
+    { schema: schemas.reactivateTenant, onRequest: authenticate, preValidation: platformAdminHook },
+    async (request) => tenantBody(await useCases.reactivateTenant.execute({ tenantId: request.params.id, caller: callerOf(request) })),
   );
 
   app.post<{ Params: { id: string }; Body?: InviteBody }>(

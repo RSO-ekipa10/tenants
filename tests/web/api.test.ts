@@ -231,6 +231,40 @@ describe("creating and listing tenants", () => {
   });
 });
 
+describe("suspending tenants", () => {
+  it("lets only the platform admin suspend and reactivate, and a suspended tenant refuses its admin's changes", async () => {
+    const created = await call("POST", "/v1/tenants", { token: { sub: "boss", claims: VERIFIED }, body: { name: "Pied Piper", slug: "pied-piper" } });
+    const id = created.body?.["tenant"].id as string;
+    const owner: TokenOptions = { sub: "boss", roles: ["tenant-admin"], organization: [id] };
+
+    expect(await call("POST", `/v1/tenants/${id}/suspend`, { token: owner, body: { reason: "Mine" } })).toMatchObject({ status: 403, body: { code: "forbidden" } });
+
+    const suspended = await call("POST", `/v1/tenants/${id}/suspend`, { token: PLATFORM, body: { reason: "Spam" } });
+    expect(suspended).toMatchObject({ status: 200, body: { id, status: "suspended", statusVersion: 1, suspendedReason: "Spam" } });
+    expectContract("/v1/tenants/{id}/suspend", "post", suspended);
+
+    const refused = await call("POST", `/v1/tenants/${id}/invites`, { token: owner });
+    expect(refused).toMatchObject({ status: 403, body: { code: "tenant_suspended" } });
+    expectContract("/v1/tenants/{id}/invites", "post", refused);
+    expect((await call("GET", `/v1/tenants/${id}/members`, { token: owner })).status).toBe(200);
+
+    const reactivated = await call("POST", `/v1/tenants/${id}/reactivate`, { token: PLATFORM });
+    expect(reactivated).toMatchObject({ status: 200, body: { status: "active", statusVersion: 2, suspendedAt: null, suspendedReason: null } });
+    expectContract("/v1/tenants/{id}/reactivate", "post", reactivated);
+    expect((await call("POST", `/v1/tenants/${id}/invites`, { token: owner })).status).toBe(201);
+  });
+
+  it("answers 400 for a missing or empty reason and 404 for an unknown tenant", async () => {
+    const unknown = "00000000-0000-7000-8000-0000000000fe";
+    expect(fieldsOf(await call("POST", `/v1/tenants/${unknown}/suspend`, { token: PLATFORM, body: {} }))).toEqual(["reason"]);
+    expect((await call("POST", `/v1/tenants/${unknown}/suspend`, { token: PLATFORM, body: { reason: "" } })).status).toBe(400);
+    const missing = await call("POST", `/v1/tenants/${unknown}/suspend`, { token: PLATFORM, body: { reason: "Spam" } });
+    expect(missing).toMatchObject({ status: 404, body: { code: "tenant_not_found" } });
+    expectContract("/v1/tenants/{id}/suspend", "post", missing);
+    expect((await call("POST", `/v1/tenants/${unknown}/reactivate`, { token: PLATFORM })).status).toBe(404);
+  });
+});
+
 describe("limits on creating tenants", () => {
   let limited: Harness;
   const post = async (sub: string, slug: string) => {

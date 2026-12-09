@@ -18,6 +18,7 @@ import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
+import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-status.js";
 import type { Caller, Clock, IdGenerator, IdentitySyncQueue, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { buildApp } from "../../src/web/app.js";
@@ -149,6 +150,8 @@ export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
   const useCases = {
     createTenant: new CreateTenant(deps, limits),
     listTenants: new ListTenants(store),
+    suspendTenant: new SuspendTenant(deps),
+    reactivateTenant: new ReactivateTenant(deps),
     getMe: new GetMe(store),
     listMyOrganizations: new ListMyOrganizations(store),
     createInvite: new CreateInvite(deps),

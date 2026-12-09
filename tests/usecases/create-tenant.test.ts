@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
-import { newTenant } from "../../src/domain/tenant.js";
+import { newTenant, suspendTenant } from "../../src/domain/tenant.js";
 import { Conflict, ValidationFailed } from "../../src/usecases/errors.js";
 import { TEST_LIMITS, caller, createCore, storeFailingAtCommit } from "../support/harness.js";
 
@@ -146,7 +146,8 @@ describe("CreateTenant", () => {
     it("refuses a user's creation beyond the limit with the limit in the error, and counts suspended tenants too", async () => {
       const core = createCore(limits);
       await create(core, "one", "u1");
-      const suspended = { ...newTenant({ id: core.ids.newId(), name: "Old", slug: "old", createdBy: "u1", now: core.clock.now() }), status: "suspended" as const };
+      const suspended = suspendTenant(newTenant({ id: core.ids.newId(), name: "Old", slug: "old", createdBy: "u1", now: core.clock.now() }), "Spam", core.clock.now());
+      if (suspended === null) throw new Error("not suspended");
       await core.store.transaction((repositories) => repositories.tenants.insert(suspended));
 
       await expect(create(core, "two", "u1")).rejects.toMatchObject({ kind: "conflict", code: "tenant_limit_reached", extensions: { limit: 2 } });

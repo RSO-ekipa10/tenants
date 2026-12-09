@@ -31,6 +31,8 @@ export interface TenantRepository {
   findBySlug(slug: string): Promise<Tenant | null>;
   /** Oldest first, by (createdAt, id). */
   list(limit: number, after: Keyset | null): Promise<Tenant[]>;
+  /** Writes the status fields of the tenant (status, statusVersion, suspendedAt, suspendedReason); the rest stays. */
+  updateStatus(tenant: Tenant): Promise<void>;
   /**
    * Inside a transaction: waits until no other transaction holds this user's creation lock, then holds it to the end
    * of this one, so the count below and the insert of one user's creations run one after the other.

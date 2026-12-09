@@ -13,6 +13,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 |---|---|---|
 | `POST /v1/tenants` | any valid token with `email_verified` | Create a tenant and become its tenant admin at once (no organization needed in the token); then sign in again for it |
 | `GET /v1/tenants` | platform admin | List the tenants, oldest first, with a cursor |
+| `POST /v1/tenants/{id}/suspend`, `POST /v1/tenants/{id}/reactivate` | platform admin | Suspend a tenant with a reason, or make it active again; repeating either changes nothing |
 | `GET /v1/me` | any valid token | My membership in the token's organization (a token without one shows the only membership, if there is exactly one); `tokenNeedsRefresh` tells the web UI to renew the token after a change, `identityPending` that the identity provider has not caught up with it yet |
 | `GET /v1/me/organizations` | any valid token | The organizations I belong to with my role in each, oldest membership first, in pages; the web app picks the one to sign in to (scope `chance-organization:<alias>`, the alias is the tenant id) |
 | `POST /v1/tenants/{id}/invites` | tenant admin of `{id}` | Create an invite code (role, uses, lifetime) |
@@ -43,6 +44,15 @@ Status codes worth knowing:
 - `403 email_not_verified`, `409 tenant_limit_reached` (with `limit`), `429 tenant_creation_busy` and
   `503 tenant_creation_paused` (both with `Retry-After`), `409 slug_taken`: the limits on creating tenants, below.
 
+### Suspended tenants
+
+The platform admin suspends a tenant that misbehaves instead of deleting it: a suspension can be undone and keeps the
+ledger and the audit trail. A suspended tenant can be read but not changed: tenants answers `403 tenant_suspended` to
+creating an invite, accepting one, a share join and a role change, and its organization in the identity provider is
+disabled by the worker. markets and trading learn it from `TenantSuspended` and refuse their own changes; withdrawals
+stay possible so members can take their credits out. Each status change counts up `statusVersion`, so a consumer that
+receives an older event after a newer one ignores it.
+
 ### Limits on creating tenants
 
 Every tenant costs each service a database schema and the identity provider an organization, so creating one is open
@@ -70,6 +80,7 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) (AsyncAPI 3
 | `si.chance.tenants.TenantCreated.v1` | a user creates a tenant |
 | `si.chance.tenants.MemberJoined.v1` | a user creates a tenant (`via` `created`), accepts an invite or joins through a share link (`via` says which; `marketId` names the shared market) |
 | `si.chance.tenants.MemberRoleChanged.v1` | a tenant admin changes a member's role |
+| `si.chance.tenants.TenantSuspended.v1`, `si.chance.tenants.TenantReactivated.v1` | the platform admin suspends or reactivates a tenant (`statusVersion` counts the changes; `reason` with a suspension) |
 
 Each event is a CloudEvent 1.0 on NATS JetStream, in the stream `TENANTS` under `chance.tenants.<Event>.<tenantId>`.
 The use case writes it to the `outbox` table in the transaction of the change itself, and a relay inside the service

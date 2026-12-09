@@ -114,6 +114,7 @@ export function fromDomainError(error: DomainError): UseCaseError {
     case "invalid_slug":
     case "invalid_role":
     case "invalid_limit":
+    case "invalid_reason":
       return new ValidationFailed([{ field: error.field ?? "request", message: error.message }]);
     case "invite_expired":
     case "invite_used_up":

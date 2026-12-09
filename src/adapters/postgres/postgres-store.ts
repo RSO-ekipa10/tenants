@@ -29,6 +29,9 @@ interface TenantRow {
   status: TenantStatus;
   created_by: string;
   created_at: Date;
+  status_version: number;
+  suspended_at: Date | null;
+  suspended_reason: string | null;
 }
 
 interface MembershipRow {
@@ -86,6 +89,9 @@ const toTenant = (row: TenantRow): Tenant => ({
   status: row.status,
   createdBy: row.created_by,
   createdAt: row.created_at,
+  statusVersion: row.status_version,
+  suspendedAt: row.suspended_at,
+  suspendedReason: row.suspended_reason,
 });
 
 const toMembership = (row: MembershipRow): Membership => ({
@@ -131,14 +137,11 @@ export function repositoriesOver(db: Queryable): Repositories {
     tenants: {
       async insert(tenant) {
         try {
-          await db.query("INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6)", [
-            tenant.id,
-            tenant.name,
-            tenant.slug,
-            tenant.status,
-            tenant.createdBy,
-            tenant.createdAt,
-          ]);
+          await db.query(
+            `INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at, status_version, suspended_at, suspended_reason)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [tenant.id, tenant.name, tenant.slug, tenant.status, tenant.createdBy, tenant.createdAt, tenant.statusVersion, tenant.suspendedAt, tenant.suspendedReason],
+          );
         } catch (error) {
           if (isUniqueViolation(error, "tenants_slug_key")) throw new Conflict("slug_taken", `The slug "${tenant.slug}" is already taken`);
           throw error;
@@ -159,6 +162,15 @@ export function repositoriesOver(db: Queryable): Repositories {
           [after?.at ?? null, after?.key ?? null, limit],
         );
         return rows.map(toTenant);
+      },
+      async updateStatus(tenant) {
+        await db.query("UPDATE shared.tenants SET status = $2, status_version = $3, suspended_at = $4, suspended_reason = $5 WHERE id = $1", [
+          tenant.id,
+          tenant.status,
+          tenant.statusVersion,
+          tenant.suspendedAt,
+          tenant.suspendedReason,
+        ]);
       },
       async lockCreator(userId) {
         // A transaction-level advisory lock: released at commit or rollback, also when the connection breaks.

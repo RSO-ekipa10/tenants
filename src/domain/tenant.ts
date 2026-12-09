@@ -7,14 +7,20 @@ export interface Tenant {
   readonly name: string;
   readonly slug: string;
   readonly status: TenantStatus;
-  /** The platform admin who created it, as the subject of the identity provider. */
+  /** The user who created it and became its first tenant admin, as the subject of the identity provider. */
   readonly createdBy: string;
   readonly createdAt: Date;
+  /** Counts the status changes; the events carry it so a consumer can drop one older than what it knows. */
+  readonly statusVersion: number;
+  /** Set while suspended, null while active. */
+  readonly suspendedAt: Date | null;
+  readonly suspendedReason: string | null;
 }
 
 /** 3 to 40 lowercase letters, digits and dashes, with no dash at either end. */
 export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 export const NAME_MAX_LENGTH = 100;
+export const REASON_MAX_LENGTH = 500;
 
 /**
  * Slugs nobody may create: names of the product or of pages that a tenant could pass itself off as. Creating one is
@@ -47,16 +53,20 @@ export function validateSlug(slug: string): string {
   throw new DomainError("invalid_slug", "Slug must be 3 to 40 lowercase letters, digits and dashes, with no dash at either end", "slug");
 }
 
-/** The name without surrounding whitespace: 1 to 100 characters of text, no control characters. */
-export function validateName(name: string): string {
-  const trimmed = name.trim();
-  if (trimmed.length < 1 || trimmed.length > NAME_MAX_LENGTH) {
-    throw new DomainError("invalid_name", `Name must have 1 to ${NAME_MAX_LENGTH} characters`, "name");
-  }
-  if (CONTROL.test(trimmed)) throw new DomainError("invalid_name", "Name must not contain control characters", "name");
-  if (HALF_SURROGATE.test(trimmed)) throw new DomainError("invalid_name", "Name must be valid text, without half of a surrogate pair", "name");
+/** Without surrounding whitespace: 1 to `max` characters of text, no control characters. */
+function validText(value: string, max: number, code: "invalid_name" | "invalid_reason", field: string, label: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length < 1 || trimmed.length > max) throw new DomainError(code, `${label} must have 1 to ${max} characters`, field);
+  if (CONTROL.test(trimmed)) throw new DomainError(code, `${label} must not contain control characters`, field);
+  if (HALF_SURROGATE.test(trimmed)) throw new DomainError(code, `${label} must be valid text, without half of a surrogate pair`, field);
   return trimmed;
 }
+
+/** The name without surrounding whitespace: 1 to 100 characters of text, no control characters. */
+export const validateName = (name: string): string => validText(name, NAME_MAX_LENGTH, "invalid_name", "name", "Name");
+
+/** Why a tenant is suspended, as the name: 1 to 500 characters of text on one line. */
+export const validateReason = (reason: string): string => validText(reason, REASON_MAX_LENGTH, "invalid_reason", "reason", "Reason");
 
 export function newTenant(input: { id: string; name: string; slug: string; createdBy: string; now: Date }): Tenant {
   return {
@@ -66,5 +76,21 @@ export function newTenant(input: { id: string; name: string; slug: string; creat
     status: "active",
     createdBy: input.createdBy,
     createdAt: input.now,
+    statusVersion: 0,
+    suspendedAt: null,
+    suspendedReason: null,
   };
+}
+
+/** The suspended tenant, or null when it is suspended already: suspending twice changes nothing. */
+export function suspendTenant(tenant: Tenant, reason: string, now: Date): Tenant | null {
+  const checked = validateReason(reason);
+  if (tenant.status === "suspended") return null;
+  return { ...tenant, status: "suspended", statusVersion: tenant.statusVersion + 1, suspendedAt: now, suspendedReason: checked };
+}
+
+/** The active tenant, or null when it is active already. */
+export function reactivateTenant(tenant: Tenant): Tenant | null {
+  if (tenant.status === "active") return null;
+  return { ...tenant, status: "active", statusVersion: tenant.statusVersion + 1, suspendedAt: null, suspendedReason: null };
 }

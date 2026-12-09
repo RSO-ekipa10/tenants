@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { DomainError } from "../src/domain/errors.js";
-import { eventType, memberJoinedEvent, memberRoleChangedEvent, natsSubject, tenantCreatedEvent } from "../src/domain/events.js";
+import { eventType, memberJoinedEvent, memberRoleChangedEvent, natsSubject, tenantCreatedEvent, tenantReactivatedEvent, tenantSuspendedEvent } from "../src/domain/events.js";
 import { assertInviteUsable, hashInviteCode, newInvite } from "../src/domain/invite.js";
 import { assertAdminRemains, newMembership } from "../src/domain/membership.js";
 import { isRole, parseRole, ROLES } from "../src/domain/role.js";
-import { newTenant, validateName, validateSlug } from "../src/domain/tenant.js";
+import { newTenant, reactivateTenant, suspendTenant, validateName, validateReason, validateSlug } from "../src/domain/tenant.js";
 
 const NOW = new Date("2026-11-01T10:00:00.000Z");
 
@@ -69,7 +69,49 @@ describe("tenant", () => {
       status: "active",
       createdBy: "admin",
       createdAt: NOW,
+      statusVersion: 0,
+      suspendedAt: null,
+      suspendedReason: null,
     });
+  });
+
+  it("suspends with a reason and reactivates, counting each change, and does nothing in the state it is in", () => {
+    const active = newTenant({ id: "t-1", name: "Acme", slug: "acme", createdBy: "admin", now: NOW });
+    const later = new Date(NOW.getTime() + 60_000);
+
+    const suspended = suspendTenant(active, "  Spam  ", later);
+    expect(suspended).toMatchObject({ status: "suspended", statusVersion: 1, suspendedAt: later, suspendedReason: "Spam" });
+    if (suspended === null) throw new Error("not suspended");
+    expect(suspendTenant(suspended, "Again", later)).toBeNull();
+
+    const reactivated = reactivateTenant(suspended);
+    expect(reactivated).toMatchObject({ status: "active", statusVersion: 2, suspendedAt: null, suspendedReason: null });
+    expect(reactivateTenant(active)).toBeNull();
+  });
+
+  it("refuses a reason that is empty, too long or holds a control character", () => {
+    const active = newTenant({ id: "t-1", name: "Acme", slug: "acme", createdBy: "admin", now: NOW });
+    expect(validateReason("x".repeat(500))).toHaveLength(500);
+    for (const reason of ["  ", "x".repeat(501), "two\nlines"]) {
+      expect(() => suspendTenant(active, reason, NOW)).toThrow(expect.objectContaining({ code: "invalid_reason", field: "reason" }));
+    }
+  });
+
+  it("puts the status version and the reason into the status events", () => {
+    const suspended = suspendTenant(newTenant({ id: "t-1", name: "Acme", slug: "acme", createdBy: "admin", now: NOW }), "Spam", NOW);
+    if (suspended === null) throw new Error("not suspended");
+    const ctx = { eventId: "e-1", now: NOW, correlationId: "c", causationId: "r" };
+
+    expect(tenantSuspendedEvent(suspended, ctx)).toMatchObject({
+      type: "si.chance.tenants.TenantSuspended.v1",
+      subject: "tenant/t-1",
+      tenantid: "t-1",
+      data: { tenantId: "t-1", reason: "Spam", statusVersion: 1, suspendedAt: NOW.toISOString() },
+    });
+    const reactivated = reactivateTenant(suspended);
+    if (reactivated === null) throw new Error("not reactivated");
+    expect(tenantReactivatedEvent(reactivated, ctx).data).toEqual({ tenantId: "t-1", statusVersion: 2, reactivatedAt: NOW.toISOString() });
+    expect(natsSubject("TenantSuspended", "t-1")).toBe("chance.tenants.TenantSuspended.t-1");
   });
 });
 

@@ -117,6 +117,69 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /v1/tenants/{id}/suspend:
+    post:
+      tags: [Tenants]
+      operationId: suspendTenant
+      summary: Suspend a tenant
+      description: |
+        Platform admin only (checked by the service: the gateway routes this path with the tenant's other paths). The
+        tenant is frozen: tenants refuses its invites, joins and role changes, markets and trading refuse its changes
+        and orders (403 `tenant_suspended`), reads and withdrawals keep working. Its organization in the identity
+        provider is disabled afterwards. The status, the event TenantSuspended (with the next `statusVersion`) and the
+        identity-sync item are stored in one transaction. A suspended tenant stays as it is and no event goes out.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuspendTenantRequest'
+      responses:
+        '200':
+          description: The tenant, suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/tenants/{id}/reactivate:
+    post:
+      tags: [Tenants]
+      operationId: reactivateTenant
+      summary: Reactivate a suspended tenant
+      description: |
+        Platform admin only. The tenant works again, TenantReactivated goes out with the next `statusVersion`, and the
+        organization in the identity provider is enabled afterwards. An active tenant stays as it is.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      responses:
+        '200':
+          description: The tenant, active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /v1/me:
     get:
       tags: [Me]
@@ -302,6 +365,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The invite's tenant is suspended (code `tenant_suspended`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           $ref: '#/components/responses/NotFound'
         '410':
@@ -357,7 +426,8 @@ paths:
         '403':
           description: |
             The link does not let this caller in: `share_link_members_only` (members only, the caller is none) or
-            `share_link_not_permitted` (chosen profiles, the address is not listed or not verified)
+            `share_link_not_permitted` (chosen profiles, the address is not listed or not verified); or the market's
+            organization is suspended (`tenant_suspended`)
           content:
             application/problem+json:
               schema:
@@ -505,7 +575,9 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Forbidden:
-      description: The token lacks the role
+      description: |
+        The token lacks the role (code `forbidden`), or the tenant is suspended by the platform admin, so it can be
+        read but not changed (code `tenant_suspended`)
       content:
         application/problem+json:
           schema:
@@ -566,7 +638,7 @@ components:
           enum: [up]
     Tenant:
       type: object
-      required: [id, name, slug, status, createdBy, createdAt]
+      required: [id, name, slug, status, createdBy, createdAt, statusVersion, suspendedAt, suspendedReason]
       properties:
         id:
           type: string
@@ -580,10 +652,30 @@ components:
           enum: [active, suspended]
         createdBy:
           type: string
-          description: Subject of the platform admin who created the tenant
+          description: Subject of the user who created the tenant, its first tenant admin
         createdAt:
           type: string
           format: date-time
+        statusVersion:
+          type: integer
+          minimum: 0
+          description: Counts the status changes; TenantSuspended and TenantReactivated carry it
+        suspendedAt:
+          type: [string, 'null']
+          format: date-time
+        suspendedReason:
+          type: [string, 'null']
+          description: The platform admin's reason while suspended
+    SuspendTenantRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Why, for the audit log and the tenant's members; one line of text
     CreateTenantRequest:
       type: object
       additionalProperties: false

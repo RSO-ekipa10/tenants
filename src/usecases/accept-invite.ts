@@ -5,6 +5,7 @@ import type { Role } from "../domain/role.js";
 import { guardDomain, NotFound } from "./errors.js";
 import type { Caller, UseCaseDeps } from "./ports.js";
 import { eventContext, outboxMessage } from "./support.js";
+import { assertActive } from "./tenant-status.js";
 
 export interface AcceptInviteInput {
   code: string;
@@ -39,6 +40,8 @@ export class AcceptInvite {
     const existing = await store.repositories.memberships.find(invite.tenantId, userId);
     if (existing) return answer(existing);
     guardDomain(() => assertInviteUsable(invite, clock.now()));
+    const tenant = await store.repositories.tenants.findById(invite.tenantId);
+    if (tenant) assertActive(tenant);
 
     try {
       return await store.transaction(async (repositories) => {

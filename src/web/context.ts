@@ -8,12 +8,15 @@ import type { ListMembers } from "../usecases/list-members.js";
 import type { ListMyOrganizations } from "../usecases/list-my-organizations.js";
 import type { ListTenants } from "../usecases/list-tenants.js";
 import type { ShareJoin } from "../usecases/share-join.js";
+import type { ReactivateTenant, SuspendTenant } from "../usecases/tenant-status.js";
 import type { Caller } from "../usecases/ports.js";
 import { requireAuth } from "./auth.js";
 
 export interface UseCases {
   createTenant: CreateTenant;
   listTenants: ListTenants;
+  suspendTenant: SuspendTenant;
+  reactivateTenant: ReactivateTenant;
   getMe: GetMe;
   listMyOrganizations: ListMyOrganizations;
   createInvite: CreateInvite;

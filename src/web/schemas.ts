@@ -34,7 +34,17 @@ const errorResponses = { "4xx": problemSchema, "5xx": problemSchema } as const;
 
 const tenant = {
   type: "object",
-  properties: { id: uuid, name: text, slug: text, status: { type: "string", enum: ["active", "suspended"] }, createdBy: text, createdAt: dateTime },
+  properties: {
+    id: uuid,
+    name: text,
+    slug: text,
+    status: { type: "string", enum: ["active", "suspended"] },
+    createdBy: text,
+    createdAt: dateTime,
+    statusVersion: { type: "integer" },
+    suspendedAt: { type: ["string", "null"], format: "date-time" },
+    suspendedReason: nullableText,
+  },
 } as const;
 
 const invite = {
@@ -86,6 +96,20 @@ export const schemas = {
   listTenants: {
     querystring: pageQuery,
     response: { 200: pageOf(tenant), ...errorResponses },
+  },
+  suspendTenant: {
+    params: tenantIdParams,
+    body: {
+      type: "object",
+      additionalProperties: false,
+      required: ["reason"],
+      properties: { reason: { type: "string", minLength: 1, maxLength: 500 } },
+    },
+    response: { 200: tenant, ...errorResponses },
+  },
+  reactivateTenant: {
+    params: tenantIdParams,
+    response: { 200: tenant, ...errorResponses },
   },
   getMe: {
     response: {

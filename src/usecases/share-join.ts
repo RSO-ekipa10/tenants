@@ -5,6 +5,7 @@ import type { Tenant } from "../domain/tenant.js";
 import { DependencyUnavailable, Forbidden, NotFound } from "./errors.js";
 import type { Caller, ShareAdmission, UseCaseDeps } from "./ports.js";
 import { eventContext, outboxMessage } from "./support.js";
+import { assertActive } from "./tenant-status.js";
 
 export interface ShareJoinInput {
   /** The share-link token, a secret: it goes to markets in a request body and into nothing else (no log, error or event). */
@@ -67,6 +68,7 @@ export class ShareJoin {
 
     const existing = await store.repositories.memberships.find(tenant.id, input.caller.userId);
     if (existing !== null) return result(existing.role, false);
+    assertActive(tenant);
     if (answer.decision === "members_only") throw new Forbidden("share_link_members_only", "This link is for members of the organization only");
     if (answer.decision === "denied") throw new Forbidden("share_link_not_permitted", "This link is not meant for this account");
 
