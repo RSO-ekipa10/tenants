@@ -29,6 +29,9 @@ interface TenantRow {
   status: TenantStatus;
   created_by: string;
   created_at: Date;
+  status_version: number;
+  suspended_at: Date | null;
+  suspended_reason: string | null;
 }
 
 interface MembershipRow {
@@ -86,6 +89,9 @@ const toTenant = (row: TenantRow): Tenant => ({
   status: row.status,
   createdBy: row.created_by,
   createdAt: row.created_at,
+  statusVersion: row.status_version,
+  suspendedAt: row.suspended_at,
+  suspendedReason: row.suspended_reason,
 });
 
 const toMembership = (row: MembershipRow): Membership => ({
@@ -131,14 +137,11 @@ export function repositoriesOver(db: Queryable): Repositories {
     tenants: {
       async insert(tenant) {
         try {
-          await db.query("INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6)", [
-            tenant.id,
-            tenant.name,
-            tenant.slug,
-            tenant.status,
-            tenant.createdBy,
-            tenant.createdAt,
-          ]);
+          await db.query(
+            `INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at, status_version, suspended_at, suspended_reason)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [tenant.id, tenant.name, tenant.slug, tenant.status, tenant.createdBy, tenant.createdAt, tenant.statusVersion, tenant.suspendedAt, tenant.suspendedReason],
+          );
         } catch (error) {
           if (isUniqueViolation(error, "tenants_slug_key")) throw new Conflict("slug_taken", `The slug "${tenant.slug}" is already taken`);
           throw error;
@@ -153,12 +156,41 @@ export function repositoriesOver(db: Queryable): Repositories {
         const { rows } = await db.query<TenantRow>("SELECT * FROM shared.tenants WHERE slug = $1", [slug]);
         return first(rows, toTenant);
       },
-      async list(limit, after) {
-        const { rows } = await db.query<TenantRow>(
-          `SELECT * FROM shared.tenants WHERE ${AFTER("created_at, id", "uuid", 1)} ORDER BY created_at, id LIMIT $3`,
-          [after?.at ?? null, after?.key ?? null, limit],
+      async list(limit, after, status) {
+        // The count per row of the page in the same statement; the memberships' primary key starts with tenant_id.
+        const { rows } = await db.query<TenantRow & { member_count: number }>(
+          `SELECT t.*, (SELECT count(*)::int FROM shared.memberships m WHERE m.tenant_id = t.id) AS member_count
+             FROM shared.tenants t
+            WHERE ($4::text IS NULL OR t.status = $4) AND ${AFTER("t.created_at, t.id", "uuid", 1)}
+            ORDER BY t.created_at, t.id
+            LIMIT $3`,
+          [after?.at ?? null, after?.key ?? null, limit, status],
         );
-        return rows.map(toTenant);
+        return rows.map((row) => ({ tenant: toTenant(row), memberCount: row.member_count }));
+      },
+      async updateStatus(tenant) {
+        await db.query("UPDATE shared.tenants SET status = $2, status_version = $3, suspended_at = $4, suspended_reason = $5 WHERE id = $1", [
+          tenant.id,
+          tenant.status,
+          tenant.statusVersion,
+          tenant.suspendedAt,
+          tenant.suspendedReason,
+        ]);
+      },
+      async lockCreator(userId) {
+        // A transaction-level advisory lock: released at commit or rollback, also when the connection breaks.
+        await db.query("SELECT pg_advisory_xact_lock(hashtextextended('tenants:create:' || $1, 0))", [userId]);
+      },
+      async countCreatedBy(userId) {
+        const { rows } = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM shared.tenants WHERE created_by = $1", [userId]);
+        return rows[0]?.count ?? 0;
+      },
+      async countCreatedSince(since) {
+        const { rows } = await db.query<{ count: number; oldest: Date | null }>(
+          "SELECT count(*)::int AS count, min(created_at) AS oldest FROM shared.tenants WHERE created_at > $1",
+          [since],
+        );
+        return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
       },
     },
     memberships: {
@@ -178,13 +210,13 @@ export function repositoriesOver(db: Queryable): Repositories {
         );
         return rows.map((row) => ({ membership: toMembership(row), tenant: toTenant({ ...row.tenant, created_at: new Date(row.tenant.created_at) }) }));
       },
-      async list(tenantId, limit, after) {
+      async list(tenantId, limit, after, role) {
         const { rows } = await db.query<MembershipRow>(
           `SELECT * FROM shared.memberships
-            WHERE tenant_id = $1 AND ${AFTER("joined_at, user_id", "text", 2)}
+            WHERE tenant_id = $1 AND ($5::text IS NULL OR role = $5) AND ${AFTER("joined_at, user_id", "text", 2)}
             ORDER BY joined_at, user_id
             LIMIT $4`,
-          [tenantId, after?.at ?? null, after?.key ?? null, limit],
+          [tenantId, after?.at ?? null, after?.key ?? null, limit, role],
         );
         return rows.map(toMembership);
       },

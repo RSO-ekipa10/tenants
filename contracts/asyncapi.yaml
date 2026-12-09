@@ -26,7 +26,7 @@ servers:
 channels:
   tenantCreated:
     address: chance.tenants.TenantCreated.{tenantId}
-    description: A platform admin created a tenant
+    description: A user created a tenant and became its first tenant admin
     parameters:
       tenantId:
         description: The tenant's id (UUID)
@@ -35,7 +35,7 @@ channels:
         $ref: '#/components/messages/TenantCreated'
   memberJoined:
     address: chance.tenants.MemberJoined.{tenantId}
-    description: A user joined a tenant with an invite code
+    description: A user joined a tenant (created it, accepted an invite or used a share link)
     parameters:
       tenantId:
         description: The tenant's id (UUID)
@@ -51,6 +51,26 @@ channels:
     messages:
       MemberRoleChanged:
         $ref: '#/components/messages/MemberRoleChanged'
+  tenantSuspended:
+    address: chance.tenants.TenantSuspended.{tenantId}
+    description: |
+      The platform admin froze the tenant. Consumers refuse its changes from now on (403 `tenant_suspended`) and keep
+      serving reads; an event whose `statusVersion` is not above the one a consumer has changes nothing.
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      TenantSuspended:
+        $ref: '#/components/messages/TenantSuspended'
+  tenantReactivated:
+    address: chance.tenants.TenantReactivated.{tenantId}
+    description: The tenant works again; the same version rule applies
+    parameters:
+      tenantId:
+        description: The tenant's id (UUID)
+    messages:
+      TenantReactivated:
+        $ref: '#/components/messages/TenantReactivated'
 
 operations:
   publishTenantCreated:
@@ -68,6 +88,16 @@ operations:
     channel:
       $ref: '#/channels/memberRoleChanged'
     summary: Written in the same transaction as the role change
+  publishTenantSuspended:
+    action: send
+    channel:
+      $ref: '#/channels/tenantSuspended'
+    summary: Written in the same transaction as the status change
+  publishTenantReactivated:
+    action: send
+    channel:
+      $ref: '#/channels/tenantReactivated'
+    summary: Written in the same transaction as the status change
 
 components:
   messages:
@@ -95,6 +125,22 @@ components:
         $ref: '#/components/schemas/NatsHeaders'
       payload:
         $ref: '#/components/schemas/MemberRoleChangedEvent'
+    TenantSuspended:
+      name: TenantSuspended
+      title: Tenant suspended
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/TenantSuspendedEvent'
+    TenantReactivated:
+      name: TenantReactivated
+      title: Tenant reactivated
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/TenantReactivatedEvent'
 
   schemas:
     NatsHeaders:
@@ -175,6 +221,39 @@ components:
         createdAt:
           type: string
           format: date-time
+    TenantSuspendedData:
+      type: object
+      additionalProperties: false
+      required: [tenantId, reason, statusVersion, suspendedAt]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+        statusVersion:
+          type: integer
+          minimum: 1
+          description: Counts the tenant's status changes; apply only one above the version already known
+        suspendedAt:
+          type: string
+          format: date-time
+    TenantReactivatedData:
+      type: object
+      additionalProperties: false
+      required: [tenantId, statusVersion, reactivatedAt]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        statusVersion:
+          type: integer
+          minimum: 2
+        reactivatedAt:
+          type: string
+          format: date-time
     MemberJoinedData:
       type: object
       additionalProperties: false
@@ -192,8 +271,8 @@ components:
           format: date-time
         via:
           type: string
-          enum: [invite, share_link]
-          description: How the user joined. Optional; events written before it existed lack it.
+          enum: [invite, share_link, created]
+          description: How the user joined; `created` is the creator of the tenant, its first tenant admin. Optional; events written before it existed lack it.
         marketId:
           type: string
           format: uuid
@@ -251,3 +330,25 @@ components:
               pattern: '^member/'
             data:
               $ref: '#/components/schemas/MemberRoleChangedData'
+    TenantSuspendedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.tenants.TenantSuspended.v1
+            subject:
+              pattern: '^tenant/'
+            data:
+              $ref: '#/components/schemas/TenantSuspendedData'
+    TenantReactivatedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.tenants.TenantReactivated.v1
+            subject:
+              pattern: '^tenant/'
+            data:
+              $ref: '#/components/schemas/TenantReactivatedData'

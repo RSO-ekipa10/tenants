@@ -26,6 +26,7 @@ export const problemSchema = {
     instance: text,
     code: text,
     errors: { type: "array", items: fieldError },
+    limit: { type: "integer" },
   },
 } as const;
 
@@ -33,13 +34,25 @@ const errorResponses = { "4xx": problemSchema, "5xx": problemSchema } as const;
 
 const tenant = {
   type: "object",
-  properties: { id: uuid, name: text, slug: text, status: { type: "string", enum: ["active", "suspended"] }, createdBy: text, createdAt: dateTime },
+  properties: {
+    id: uuid,
+    name: text,
+    slug: text,
+    status: { type: "string", enum: ["active", "suspended"] },
+    createdBy: text,
+    createdAt: dateTime,
+    statusVersion: { type: "integer" },
+    suspendedAt: { type: ["string", "null"], format: "date-time" },
+    suspendedReason: nullableText,
+  },
 } as const;
 
 const invite = {
   type: "object",
   properties: { code: text, role, maxUses: { type: "integer" }, expiresAt: dateTime },
 } as const;
+
+const tenantListItem = { type: "object", properties: { ...tenant.properties, memberCount: { type: "integer" } } } as const;
 
 const member = {
   type: "object",
@@ -48,7 +61,7 @@ const member = {
 
 const organization = {
   type: "object",
-  properties: { alias: text, tenantId: uuid, name: text, slug: text, role, joinedAt: dateTime },
+  properties: { alias: text, tenantId: uuid, name: text, slug: text, role, joinedAt: dateTime, status: { type: "string", enum: ["active", "suspended"] } },
 } as const;
 
 const membership = {
@@ -80,11 +93,25 @@ export const schemas = {
         slug: { type: "string", minLength: 3, maxLength: 40, pattern: "^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$" },
       },
     },
-    response: { 201: { type: "object", properties: { tenant, adminInvite: invite } }, ...errorResponses },
+    response: { 201: { type: "object", properties: { tenant, membership } }, ...errorResponses },
   },
   listTenants: {
-    querystring: pageQuery,
-    response: { 200: pageOf(tenant), ...errorResponses },
+    querystring: { ...pageQuery, properties: { ...pageQuery.properties, status: { type: "string", enum: ["active", "suspended"] } } },
+    response: { 200: pageOf(tenantListItem), ...errorResponses },
+  },
+  suspendTenant: {
+    params: tenantIdParams,
+    body: {
+      type: "object",
+      additionalProperties: false,
+      required: ["reason"],
+      properties: { reason: { type: "string", minLength: 1, maxLength: 500 } },
+    },
+    response: { 200: tenant, ...errorResponses },
+  },
+  reactivateTenant: {
+    params: tenantIdParams,
+    response: { 200: tenant, ...errorResponses },
   },
   getMe: {
     response: {
@@ -94,6 +121,7 @@ export const schemas = {
           userId: text,
           tenantId: nullableText,
           role: { type: ["string", "null"], enum: ["trader", "tenant-admin", null] },
+          tenantStatus: { type: ["string", "null"], enum: ["active", "suspended", null] },
           tokenTenantId: nullableText,
           tokenNeedsRefresh: { type: "boolean" },
           identityPending: { type: "boolean" },
@@ -124,7 +152,7 @@ export const schemas = {
   },
   listMembers: {
     params: tenantIdParams,
-    querystring: pageQuery,
+    querystring: { ...pageQuery, properties: { ...pageQuery.properties, role } },
     response: { 200: pageOf(member), ...errorResponses },
   },
   changeMemberRole: {

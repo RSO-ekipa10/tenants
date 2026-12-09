@@ -2,7 +2,7 @@ import type { CloudEvent } from "../domain/events.js";
 import type { InviteCode } from "../domain/invite.js";
 import type { Membership } from "../domain/membership.js";
 import type { Role } from "../domain/role.js";
-import type { Tenant } from "../domain/tenant.js";
+import type { Tenant, TenantStatus } from "../domain/tenant.js";
 
 // What the use cases need from outside; the adapters implement it (ADR-001).
 
@@ -29,8 +29,25 @@ export interface TenantRepository {
    */
   findById(id: string, options?: { lock: boolean }): Promise<Tenant | null>;
   findBySlug(slug: string): Promise<Tenant | null>;
-  /** Oldest first, by (createdAt, id). */
-  list(limit: number, after: Keyset | null): Promise<Tenant[]>;
+  /** Oldest first, by (createdAt, id), each with its number of members; only one status when it is given. */
+  list(limit: number, after: Keyset | null, status: TenantStatus | null): Promise<TenantSummary[]>;
+  /** Writes the status fields of the tenant (status, statusVersion, suspendedAt, suspendedReason); the rest stays. */
+  updateStatus(tenant: Tenant): Promise<void>;
+  /**
+   * Inside a transaction: waits until no other transaction holds this user's creation lock, then holds it to the end
+   * of this one, so the count below and the insert of one user's creations run one after the other.
+   */
+  lockCreator(userId: string): Promise<void>;
+  /** The tenants this user created, whatever their status now. */
+  countCreatedBy(userId: string): Promise<number>;
+  /** How many tenants were created after `since`, and when the oldest of them was (null: none). */
+  countCreatedSince(since: Date): Promise<{ count: number; oldest: Date | null }>;
+}
+
+/** A tenant as the platform admin's list shows it. */
+export interface TenantSummary {
+  tenant: Tenant;
+  memberCount: number;
 }
 
 /** A membership of a user and its tenant. */
@@ -43,8 +60,8 @@ export interface MembershipRepository {
   find(tenantId: string, userId: string): Promise<Membership | null>;
   /** A user's memberships with their tenants, oldest first, by (joinedAt, tenantId). */
   listByUser(userId: string, limit: number, after: Keyset | null): Promise<UserOrganization[]>;
-  /** A tenant's members, oldest first, by (joinedAt, userId). */
-  list(tenantId: string, limit: number, after: Keyset | null): Promise<Membership[]>;
+  /** A tenant's members, oldest first, by (joinedAt, userId); only those of one role when it is given. */
+  list(tenantId: string, limit: number, after: Keyset | null, role: Role | null): Promise<Membership[]>;
   countAdmins(tenantId: string): Promise<number>;
   /** Rejects with Conflict("already_member") when the user is in this tenant already. */
   insert(membership: Membership): Promise<void>;
@@ -164,8 +181,11 @@ export interface Store extends IdentitySyncQueue {
  * again soon) or IdentityProviderRejected (the provider answered no: trying again helps only once someone fixed why).
  */
 export interface IdentityProvider {
-  /** The organization of the tenant exists and holds its two groups, "tenant-admin" and "trader". */
-  ensureOrganization(tenantId: string, name: string): Promise<void>;
+  /**
+   * The organization of the tenant exists, holds its two groups, "tenant-admin" and "trader", and is enabled or not:
+   * a suspended tenant's organization is disabled, so new tokens stop naming it.
+   */
+  ensureOrganization(tenantId: string, name: string, enabled: boolean): Promise<void>;
   addMember(tenantId: string, userId: string): Promise<void>;
   /**
    * The user is in exactly one of the organization's two role groups, the one of `role` (token contract v2: the tenant

@@ -18,6 +18,7 @@ import { AcceptInvite } from "./usecases/accept-invite.js";
 import { ChangeMemberRole } from "./usecases/change-member-role.js";
 import { CreateInvite } from "./usecases/create-invite.js";
 import { CreateTenant } from "./usecases/create-tenant.js";
+import { ReactivateTenant, SuspendTenant } from "./usecases/tenant-status.js";
 import { GetMe } from "./usecases/get-me.js";
 import { ListMembers } from "./usecases/list-members.js";
 import { ListMyOrganizations } from "./usecases/list-my-organizations.js";
@@ -104,8 +105,10 @@ async function main(): Promise<void> {
   const app = buildApp({
     logger,
     useCases: {
-      createTenant: new CreateTenant(deps, config.adminInviteTtlHours),
+      createTenant: new CreateTenant(deps, config.tenantCreation),
       listTenants: new ListTenants(store),
+      suspendTenant: new SuspendTenant(deps),
+      reactivateTenant: new ReactivateTenant(deps),
       getMe: new GetMe(store),
       listMyOrganizations: new ListMyOrganizations(store),
       createInvite: new CreateInvite(deps),

@@ -7,8 +7,7 @@ import { caller, createCore } from "../support/harness.js";
 async function acme() {
   const core = createCore();
   const { useCases } = core;
-  const { tenant, adminInvite } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
-  await useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+  const { tenant } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
   const invite = await useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 5, expiresInHours: 24, caller: caller("founder") });
   await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") });
   return { ...core, tenant };
@@ -20,6 +19,23 @@ describe("ReconcileIdentity", () => {
     await useCases.changeMemberRole.execute({ tenantId: tenant.id, userId: "user-1", role: "tenant-admin", caller: caller("founder") });
 
     expect(identity.calls).toEqual([]);
+  });
+
+  it("disables the organization of a suspended tenant, keeps it disabled for its members' items, and enables it again", async () => {
+    const { identity, identitySync, useCases, tenant, reconcile } = await acme();
+    await identitySync.runOnce();
+    expect(identity.disabled.has(tenant.id)).toBe(false);
+
+    await useCases.suspendTenant.execute({ tenantId: tenant.id, reason: "Spam", caller: caller("platform-1") });
+    await identitySync.runOnce();
+    expect(identity.disabled.has(tenant.id)).toBe(true);
+    // A member item of that tenant, e.g. from a role change queued before the suspension, must not enable it again.
+    await reconcile.execute({ kind: "member", target: "user-1" });
+    expect(identity.disabled.has(tenant.id)).toBe(true);
+
+    await useCases.reactivateTenant.execute({ tenantId: tenant.id, caller: caller("platform-1") });
+    await identitySync.runOnce();
+    expect(identity.disabled.has(tenant.id)).toBe(false);
   });
 
   it("is the only use case that names the provider, so no request can come to depend on it", async () => {
@@ -74,8 +90,7 @@ describe("ReconcileIdentity", () => {
     const tenantIds: string[] = [];
     for (let n = 1; n <= 52; n += 1) {
       core.clock.tick();
-      const { tenant, adminInvite } = await core.useCases.createTenant.execute({ name: `T${n}`, slug: `t-${n}`, caller: caller("platform-1") });
-      await core.useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+      const { tenant } = await core.useCases.createTenant.execute({ name: `T${n}`, slug: `t-${n}`, emailVerified: true, caller: caller("founder") });
       tenantIds.push(tenant.id);
     }
 

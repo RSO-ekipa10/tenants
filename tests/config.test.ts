@@ -38,10 +38,10 @@ describe("loadConfig", () => {
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
       natsUrl: production.NATS_URL,
-      adminInviteTtlHours: 168,
       outboxPollMs: 300,
       identitySyncPollMs: 500,
       shutdownDelayMs: 5000,
+      tenantCreation: { perUserMax: 3, perHourMax: 20, open: true },
       keycloak: { url: "http://identity:8080", realm: "chance", clientId: "tenants", clientSecret: "kc-secret-value" },
       marketsUrl: "http://markets:8080",
       marketsClient: { clientId: "tenants-markets", clientSecret: "markets-secret-value" },
@@ -64,10 +64,12 @@ describe("loadConfig", () => {
       DATABASE_POOL_MAX: "12",
       AUTH_ROLES_CLAIM: "resource_access.chance.roles",
       AUTH_TENANT_CLAIM: "org",
-      INVITE_ADMIN_TTL_HOURS: "24",
       OUTBOX_POLL_MS: "1000",
       IDENTITY_SYNC_POLL_MS: "250",
       SHUTDOWN_DELAY_MS: "0",
+      TENANTS_PER_USER_MAX: "1",
+      TENANT_CREATIONS_PER_HOUR_MAX: "500",
+      TENANT_CREATION: "closed",
     });
     expect(config).toMatchObject({
       appEnv: "dev",
@@ -75,10 +77,10 @@ describe("loadConfig", () => {
       port: 9000,
       logLevel: "debug",
       databasePoolMax: 12,
-      adminInviteTtlHours: 24,
       outboxPollMs: 1000,
       identitySyncPollMs: 250,
       shutdownDelayMs: 0,
+      tenantCreation: { perUserMax: 1, perHourMax: 500, open: false },
       auth: expect.objectContaining({ rolesClaim: "resource_access.chance.roles", tenantClaim: "org" }),
     });
   });
@@ -146,8 +148,18 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...production, AUTH_JWKS_URL: jwksUrl })).toEqual([expect.stringContaining("AUTH_JWKS_URL must be a URL")]);
   });
 
-  it.each(["0", "721", "1.5"])("refuses INVITE_ADMIN_TTL_HOURS=%s", (hours) => {
-    expect(problemsOf({ ...production, INVITE_ADMIN_TTL_HOURS: hours })).toEqual([expect.stringContaining("INVITE_ADMIN_TTL_HOURS")]);
+  it.each([
+    ["TENANTS_PER_USER_MAX", "0"],
+    ["TENANTS_PER_USER_MAX", "101"],
+    ["TENANT_CREATIONS_PER_HOUR_MAX", "0"],
+    ["TENANT_CREATIONS_PER_HOUR_MAX", "10001"],
+    ["TENANT_CREATION", "paused"],
+  ])("refuses %s=%s", (name, value) => {
+    expect(problemsOf({ ...production, [name]: value })).toEqual([expect.stringContaining(name)]);
+  });
+
+  it.each(["49", "60001", "1.5"])("refuses OUTBOX_POLL_MS=%s", (ms) => {
+    expect(problemsOf({ ...production, OUTBOX_POLL_MS: ms })).toEqual([expect.stringContaining("OUTBOX_POLL_MS")]);
   });
 
   it("names a database URL that is no PostgreSQL URL without printing it", () => {

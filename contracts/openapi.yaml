@@ -9,9 +9,9 @@ info:
     - A user may belong to several organizations, one membership in each with a role of its own. A token names one
       organization or none (the web app signs in with the scope `chance-organization:<alias>`). The tenant of a
       tenant-scoped call comes from the token only (claim `organization`), never from the request: a tenant-scoped
-      path whose `{id}` is not the token's tenant answers `404`. `GET /v1/me/organizations`,
+      path whose `{id}` is not the token's tenant answers `404`. `POST /v1/tenants`, `GET /v1/me/organizations`,
       `POST /v1/invites/{code}/accept` and `POST /v1/share-joins` also work with a token without an organization:
-      that is how a user finds and joins the organizations to sign in to.
+      that is how a user creates, finds and joins the organizations to sign in to.
     - The role in an organization is a group of that organization in the identity provider (`tenant-admin` or
       `trader`); tenant roles are never realm roles.
     - Errors are RFC 9457 `application/problem+json`.
@@ -44,11 +44,12 @@ paths:
     post:
       tags: [Tenants]
       operationId: createTenant
-      summary: Create a tenant and its first admin invite
+      summary: Create a tenant and become its tenant admin
       description: |
-        Platform admin only. The tenant, a one-time `tenant-admin` invite, the event TenantCreated and an
-        identity-sync item for its organization are stored in one transaction; the worker creates the organization
-        afterwards. The invite code is in this answer and nowhere else.
+        Any signed-in user whose token says `email_verified: true`, also without an organization. The tenant, the
+        caller's membership as `tenant-admin`, the events TenantCreated and MemberJoined (`via` `created`) and the
+        identity-sync items of the organization and of the caller are stored in one transaction; the worker updates
+        the identity provider afterwards, and the caller then signs in again for the new organization.
       requestBody:
         required: true
         content:
@@ -67,9 +68,26 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          description: The e-mail address of the token is not verified (code `email_not_verified`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '409':
-          description: The slug is taken
+          description: |
+            The slug is taken or reserved (code `slug_taken`), or the caller has created as many tenants as one user
+            may, whatever their status now (code `tenant_limit_reached`, the member `limit` says how many)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Many tenants were created across the platform in the last hour (code `tenant_creation_busy`)
+          headers:
+            Retry-After:
+              description: Seconds until the hour's oldest creation leaves the window
+              schema:
+                type: integer
           content:
             application/problem+json:
               schema:
@@ -80,8 +98,17 @@ paths:
       tags: [Tenants]
       operationId: listTenants
       summary: List tenants
-      description: Platform admin only. Oldest first, with cursor pagination.
+      description: |
+        Platform admin only. Oldest first, with cursor pagination; each tenant with its creator, status and number of
+        members, so the platform admin can watch who creates what without reading any tenant's data.
       parameters:
+        - name: status
+          in: query
+          required: false
+          description: Only the tenants of this status
+          schema:
+            type: string
+            enum: [active, suspended]
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
       responses:
@@ -97,6 +124,69 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/tenants/{id}/suspend:
+    post:
+      tags: [Tenants]
+      operationId: suspendTenant
+      summary: Suspend a tenant
+      description: |
+        Platform admin only (checked by the service: the gateway routes this path with the tenant's other paths). The
+        tenant is frozen: tenants refuses its invites, joins and role changes, markets and trading refuse its changes
+        and orders (403 `tenant_suspended`), reads and withdrawals keep working. Its organization in the identity
+        provider is disabled afterwards. The status, the event TenantSuspended (with the next `statusVersion`) and the
+        identity-sync item are stored in one transaction. A suspended tenant stays as it is and no event goes out.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuspendTenantRequest'
+      responses:
+        '200':
+          description: The tenant, suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/tenants/{id}/reactivate:
+    post:
+      tags: [Tenants]
+      operationId: reactivateTenant
+      summary: Reactivate a suspended tenant
+      description: |
+        Platform admin only. The tenant works again, TenantReactivated goes out with the next `statusVersion`, and the
+        organization in the identity provider is enabled afterwards. An active tenant stays as it is.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      responses:
+        '200':
+          description: The tenant, active
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/me:
@@ -190,6 +280,12 @@ paths:
         provider keeps names and e-mails, and the web UI looks them up there.
       parameters:
         - $ref: '#/components/parameters/TenantId'
+        - name: role
+          in: query
+          required: false
+          description: Only the members of this role, e.g. `tenant-admin` with `limit=2` to learn whether there is only one
+          schema:
+            $ref: '#/components/schemas/Role'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
       responses:
@@ -284,6 +380,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The invite's tenant is suspended (code `tenant_suspended`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '404':
           $ref: '#/components/responses/NotFound'
         '410':
@@ -339,7 +441,8 @@ paths:
         '403':
           description: |
             The link does not let this caller in: `share_link_members_only` (members only, the caller is none) or
-            `share_link_not_permitted` (chosen profiles, the address is not listed or not verified)
+            `share_link_not_permitted` (chosen profiles, the address is not listed or not verified); or the market's
+            organization is suspended (`tenant_suspended`)
           content:
             application/problem+json:
               schema:
@@ -475,7 +578,8 @@ components:
       description: |
         The identity provider's signing keys cannot be fetched, so the token cannot be checked; the token may be fine
         (code `identity_provider_unavailable`). `POST /v1/share-joins` also answers 503 when markets cannot be asked
-        (code `market_service_unavailable`). Either way nothing changed, and the request may be repeated.
+        (code `market_service_unavailable`), and `POST /v1/tenants` while the operator has paused creating tenants
+        (code `tenant_creation_paused`, Retry-After 300). Either way nothing changed, and the request may be repeated.
       headers:
         Retry-After:
           description: Seconds to wait before trying again
@@ -486,7 +590,9 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Forbidden:
-      description: The token lacks the role
+      description: |
+        The token lacks the role (code `forbidden`), or the tenant is suspended by the platform admin, so it can be
+        read but not changed (code `tenant_suspended`)
       content:
         application/problem+json:
           schema:
@@ -524,6 +630,9 @@ components:
           type: string
           description: Machine-readable problem code
           examples: [slug_taken]
+        limit:
+          type: integer
+          description: The limit that was reached (code `tenant_limit_reached`)
         errors:
           type: array
           description: The invalid fields of a 400 answer
@@ -544,7 +653,7 @@ components:
           enum: [up]
     Tenant:
       type: object
-      required: [id, name, slug, status, createdBy, createdAt]
+      required: [id, name, slug, status, createdBy, createdAt, statusVersion, suspendedAt, suspendedReason]
       properties:
         id:
           type: string
@@ -558,10 +667,30 @@ components:
           enum: [active, suspended]
         createdBy:
           type: string
-          description: Subject of the platform admin who created the tenant
+          description: Subject of the user who created the tenant, its first tenant admin
         createdAt:
           type: string
           format: date-time
+        statusVersion:
+          type: integer
+          minimum: 0
+          description: Counts the status changes; TenantSuspended and TenantReactivated carry it
+        suspendedAt:
+          type: [string, 'null']
+          format: date-time
+        suspendedReason:
+          type: [string, 'null']
+          description: The platform admin's reason while suspended
+    SuspendTenantRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Why, for the audit log and the tenant's members; one line of text
     CreateTenantRequest:
       type: object
       additionalProperties: false
@@ -594,12 +723,12 @@ components:
           format: date-time
     CreateTenantResponse:
       type: object
-      required: [tenant, adminInvite]
+      required: [tenant, membership]
       properties:
         tenant:
           $ref: '#/components/schemas/Tenant'
-        adminInvite:
-          $ref: '#/components/schemas/Invite'
+        membership:
+          $ref: '#/components/schemas/Membership'
     TenantPage:
       type: object
       required: [items, nextCursor]
@@ -607,13 +736,22 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Tenant'
+            $ref: '#/components/schemas/TenantListItem'
         nextCursor:
           type: [string, 'null']
           description: Null on the last page
+    TenantListItem:
+      allOf:
+        - $ref: '#/components/schemas/Tenant'
+        - type: object
+          required: [memberCount]
+          properties:
+            memberCount:
+              type: integer
+              minimum: 0
     Me:
       type: object
-      required: [userId, tenantId, role, tokenTenantId, tokenNeedsRefresh, identityPending]
+      required: [userId, tenantId, role, tenantStatus, tokenTenantId, tokenNeedsRefresh, identityPending]
       properties:
         userId:
           type: string
@@ -625,6 +763,10 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Role'
             - type: 'null'
+        tenantStatus:
+          type: [string, 'null']
+          enum: [active, suspended, null]
+          description: Status of that tenant; a suspended one can be read but not changed
         tokenTenantId:
           type: [string, 'null']
           description: The tenant claim of the presented token
@@ -635,7 +777,7 @@ components:
           description: The user's last change is not in the identity provider yet; renew the token once it is false
     Organization:
       type: object
-      required: [alias, tenantId, name, slug, role, joinedAt]
+      required: [alias, tenantId, name, slug, role, joinedAt, status]
       properties:
         alias:
           type: string
@@ -653,6 +795,9 @@ components:
         joinedAt:
           type: string
           format: date-time
+        status:
+          type: string
+          enum: [active, suspended]
     OrganizationPage:
       type: object
       required: [items, nextCursor, identityPending]

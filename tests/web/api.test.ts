@@ -14,6 +14,9 @@ afterAll(async () => {
 });
 
 const PLATFORM: TokenOptions = { sub: "platform-1", roles: ["platform-admin"] };
+/** Any signed-in user with a verified address may create a tenant. */
+const VERIFIED = { email_verified: true };
+const CREATOR: TokenOptions = { sub: "creator-1", claims: VERIFIED };
 
 interface Answer {
   status: number;
@@ -101,11 +104,12 @@ describe("authentication", () => {
 describe("roles (token contract v2)", () => {
   it("answers 403 to a caller without the role", async () => {
     expect(await call("GET", "/v1/tenants", { token: { roles: ["trader"] } })).toMatchObject({ status: 403, body: { code: "forbidden" } });
-    expect((await call("POST", "/v1/tenants", { token: { roles: ["tenant-admin"] }, body: { name: "Acme", slug: "acme-x" } })).status).toBe(403);
   });
 
   it("checks the role before it looks at the body", async () => {
-    expect((await call("POST", "/v1/tenants", { token: { roles: ["trader"] }, body: { nonsense: true } })).status).toBe(403);
+    const tenantId = "00000000-0000-7000-8000-0000000000ab";
+    const token = { roles: ["trader"], organization: [tenantId] };
+    expect((await call("POST", `/v1/tenants/${tenantId}/invites`, { token, body: { nonsense: true } })).status).toBe(403);
   });
 
   it("takes platform-admin from the realm roles", async () => {
@@ -124,24 +128,34 @@ describe("roles (token contract v2)", () => {
   });
 });
 
-describe("platform admin endpoints", () => {
-  it("creates a tenant, shows the admin invite once and lists the tenant", async () => {
-    const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Acme Ltd", slug: "acme" } });
+describe("creating and listing tenants", () => {
+  it("lets a verified user create a tenant as its tenant admin, and the platform admin list it", async () => {
+    const created = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Acme Ltd", slug: "acme" } });
     expect(created.status).toBe(201);
     expect(created.body).toMatchObject({
-      tenant: { name: "Acme Ltd", slug: "acme", status: "active", createdBy: "platform-1" },
-      adminInvite: { role: "tenant-admin", maxUses: 1, code: expect.any(String), expiresAt: expect.any(String) },
+      tenant: { name: "Acme Ltd", slug: "acme", status: "active", createdBy: "creator-1" },
+      membership: { userId: "creator-1", role: "tenant-admin" },
     });
+    expect(created.body?.["membership"].tenantId).toBe(created.body?.["tenant"].id);
+    expect(created.body).not.toHaveProperty("adminInvite");
     expectContract("/v1/tenants", "post", created);
 
     const list = await call("GET", "/v1/tenants?limit=10", { token: PLATFORM });
     expect(list.body).toEqual({ items: [expect.objectContaining({ slug: "acme" })], nextCursor: null });
     expectContract("/v1/tenants", "get", list);
-    expect(JSON.stringify(list.body)).not.toContain(created.body?.["adminInvite"].code);
+  });
+
+  it("answers 403 email_not_verified to a token whose address is not verified, whatever its roles", async () => {
+    for (const token of [{ sub: "u1" }, { sub: "u2", claims: { email_verified: "true" } }, { ...PLATFORM, claims: { email_verified: false } }]) {
+      const refused = await call("POST", "/v1/tenants", { token, body: { name: "Unverified", slug: "unverified" } });
+      expect(refused).toMatchObject({ status: 403, body: { code: "email_not_verified" } });
+      expectContract("/v1/tenants", "post", refused);
+    }
+    expect((await call("POST", "/v1/tenants", { token: { ...PLATFORM, claims: VERIFIED }, body: { name: "Ops", slug: "ops" } })).status).toBe(201);
   });
 
   it("answers 409 problem details for a slug that is taken", async () => {
-    const again = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Other", slug: "acme" } });
+    const again = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Other", slug: "acme" } });
     expect(again.headers["content-type"]).toContain("application/problem+json");
     expect(again).toMatchObject({
       status: 409,
@@ -162,23 +176,23 @@ describe("platform admin endpoints", () => {
     ["a line break", "Acme\nCorp"],
     ["half of a surrogate pair", "Acme \ud83d"],
   ])("answers 400 for a name with %s, before it reaches the store", async (_case, name) => {
-    const refused = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name, slug: "bad-name" } });
+    const refused = await call("POST", "/v1/tenants", { token: CREATOR, body: { name, slug: "bad-name" } });
     expect(refused).toMatchObject({ status: 400, body: { code: "validation_failed", errors: [{ field: "name" }] } });
     expectContract("/v1/tenants", "post", refused);
     expect(h.store.snapshot().tenants.some((tenant) => tenant.slug === "bad-name")).toBe(false);
   });
 
   it("answers 400 naming every invalid field, whether the schema or the domain finds it", async () => {
-    const bySchema = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "", slug: "Bad Slug", extra: 1 } });
+    const bySchema = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "", slug: "Bad Slug", extra: 1 } });
     expect(bySchema).toMatchObject({ status: 400, body: { code: "validation_failed" } });
     expect(fieldsOf(bySchema)).toEqual(["extra", "name", "slug"]);
     expectContract("/v1/tenants", "post", bySchema);
 
-    const missing = await call("POST", "/v1/tenants", { token: PLATFORM, body: {} });
+    const missing = await call("POST", "/v1/tenants", { token: CREATOR, body: {} });
     expect(fieldsOf(missing)).toEqual(["name", "slug"]);
 
     // Only blanks: long enough for the schema, empty once trimmed.
-    const byDomain = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "   ", slug: "blanks" } });
+    const byDomain = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "   ", slug: "blanks" } });
     expect(byDomain).toMatchObject({ status: 400, body: { errors: [{ field: "name" }] } });
   });
 
@@ -207,7 +221,7 @@ describe("platform admin endpoints", () => {
   });
 
   it("pages through tenants with the cursor of the answer", async () => {
-    await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Second", slug: "second" } });
+    await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Second", slug: "second" } });
     const first = await call("GET", "/v1/tenants?limit=1", { token: PLATFORM });
     expect(first.body?.["nextCursor"]).toEqual(expect.any(String));
     const second = await call("GET", `/v1/tenants?limit=1&cursor=${first.body?.["nextCursor"]}`, { token: PLATFORM });
@@ -217,24 +231,111 @@ describe("platform admin endpoints", () => {
   });
 });
 
+describe("suspending tenants", () => {
+  it("lets only the platform admin suspend and reactivate, and a suspended tenant refuses its admin's changes", async () => {
+    const created = await call("POST", "/v1/tenants", { token: { sub: "boss", claims: VERIFIED }, body: { name: "Pied Piper", slug: "pied-piper" } });
+    const id = created.body?.["tenant"].id as string;
+    const owner: TokenOptions = { sub: "boss", roles: ["tenant-admin"], organization: [id] };
+
+    expect(await call("POST", `/v1/tenants/${id}/suspend`, { token: owner, body: { reason: "Mine" } })).toMatchObject({ status: 403, body: { code: "forbidden" } });
+
+    const suspended = await call("POST", `/v1/tenants/${id}/suspend`, { token: PLATFORM, body: { reason: "Spam" } });
+    expect(suspended).toMatchObject({ status: 200, body: { id, status: "suspended", statusVersion: 1, suspendedReason: "Spam" } });
+    expectContract("/v1/tenants/{id}/suspend", "post", suspended);
+
+    const refused = await call("POST", `/v1/tenants/${id}/invites`, { token: owner });
+    expect(refused).toMatchObject({ status: 403, body: { code: "tenant_suspended" } });
+    expectContract("/v1/tenants/{id}/invites", "post", refused);
+    expect((await call("GET", `/v1/tenants/${id}/members`, { token: owner })).status).toBe(200);
+
+    const reactivated = await call("POST", `/v1/tenants/${id}/reactivate`, { token: PLATFORM });
+    expect(reactivated).toMatchObject({ status: 200, body: { status: "active", statusVersion: 2, suspendedAt: null, suspendedReason: null } });
+    expectContract("/v1/tenants/{id}/reactivate", "post", reactivated);
+    expect((await call("POST", `/v1/tenants/${id}/invites`, { token: owner })).status).toBe(201);
+  });
+
+  it("lists tenants with their member count, filtered by status, and members filtered by role", async () => {
+    const created = await call("POST", "/v1/tenants", { token: { sub: "lister", claims: VERIFIED }, body: { name: "Massive Dynamic", slug: "massive" } });
+    const id = created.body?.["tenant"].id as string;
+    await call("POST", `/v1/tenants/${id}/suspend`, { token: PLATFORM, body: { reason: "Checked" } });
+
+    const suspended = await call("GET", "/v1/tenants?status=suspended&limit=100", { token: PLATFORM });
+    expect(suspended.body?.["items"]).toContainEqual(expect.objectContaining({ id, status: "suspended", memberCount: 1, createdBy: "lister" }));
+    expect((suspended.body?.["items"] as { status: string }[]).every((item) => item.status === "suspended")).toBe(true);
+    expectContract("/v1/tenants", "get", suspended);
+    expect(fieldsOf(await call("GET", "/v1/tenants?status=gone", { token: PLATFORM }))).toEqual(["status"]);
+
+    const owner: TokenOptions = { sub: "lister", roles: ["tenant-admin"], organization: [id] };
+    const admins = await call("GET", `/v1/tenants/${id}/members?role=tenant-admin&limit=2`, { token: owner });
+    expect(admins.body).toEqual({ items: [{ userId: "lister", role: "tenant-admin", joinedAt: expect.any(String) }], nextCursor: null });
+    expectContract("/v1/tenants/{id}/members", "get", admins);
+    expect((await call("GET", `/v1/tenants/${id}/members?role=trader`, { token: owner })).body).toEqual({ items: [], nextCursor: null });
+    expect((await call("GET", "/v1/me", { token: owner })).body).toMatchObject({ tenantStatus: "suspended" });
+  });
+
+  it("answers 400 for a missing or empty reason and 404 for an unknown tenant", async () => {
+    const unknown = "00000000-0000-7000-8000-0000000000fe";
+    expect(fieldsOf(await call("POST", `/v1/tenants/${unknown}/suspend`, { token: PLATFORM, body: {} }))).toEqual(["reason"]);
+    expect((await call("POST", `/v1/tenants/${unknown}/suspend`, { token: PLATFORM, body: { reason: "" } })).status).toBe(400);
+    const missing = await call("POST", `/v1/tenants/${unknown}/suspend`, { token: PLATFORM, body: { reason: "Spam" } });
+    expect(missing).toMatchObject({ status: 404, body: { code: "tenant_not_found" } });
+    expectContract("/v1/tenants/{id}/suspend", "post", missing);
+    expect((await call("POST", `/v1/tenants/${unknown}/reactivate`, { token: PLATFORM })).status).toBe(404);
+  });
+});
+
+describe("limits on creating tenants", () => {
+  let limited: Harness;
+  const post = async (sub: string, slug: string) => {
+    const auth = await limited.bearer({ sub, claims: VERIFIED });
+    const response = await limited.app.inject({ method: "POST", url: "/v1/tenants", headers: auth, payload: { name: slug, slug } });
+    return { status: response.statusCode, headers: response.headers, body: JSON.parse(response.body) as Record<string, any> };
+  };
+
+  afterEach(async () => {
+    await limited.app.close();
+  });
+
+  it("answers 409 tenant_limit_reached with the limit once a user has created that many", async () => {
+    limited = await createHarness({ perUserMax: 1, perHourMax: 100, open: true });
+    expect((await post("u1", "first")).status).toBe(201);
+
+    const refused = await post("u1", "second");
+    expect(refused).toMatchObject({ status: 409, body: { code: "tenant_limit_reached", limit: 1 } });
+    expect(responseErrors("/v1/tenants", "post", refused.status, refused.body)).toEqual([]);
+  });
+
+  it("answers 429 tenant_creation_busy with Retry-After once the hour's cap is reached", async () => {
+    limited = await createHarness({ perUserMax: 5, perHourMax: 1, open: true });
+    expect((await post("u1", "first")).status).toBe(201);
+    limited.clock.advanceMs(15 * 60_000);
+
+    const refused = await post("u2", "second");
+    expect(refused).toMatchObject({ status: 429, headers: { "retry-after": "2700" }, body: { code: "tenant_creation_busy" } });
+    expect(responseErrors("/v1/tenants", "post", refused.status, refused.body)).toEqual([]);
+  });
+
+  it("answers 503 tenant_creation_paused with Retry-After while creation is closed", async () => {
+    limited = await createHarness({ perUserMax: 5, perHourMax: 100, open: false });
+
+    const refused = await post("u1", "first");
+    expect(refused).toMatchObject({ status: 503, headers: { "retry-after": "300" }, body: { code: "tenant_creation_paused" } });
+    expect(responseErrors("/v1/tenants", "post", refused.status, refused.body)).toEqual([]);
+  });
+});
+
 describe("a tenant's own endpoints", () => {
   let tenantId = "";
-  let adminCode = "";
   const admin = (): TokenOptions => ({ sub: "founder", roles: ["tenant-admin"], organization: [tenantId] });
 
   beforeAll(async () => {
-    const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Globex", slug: "globex" } });
+    const created = await call("POST", "/v1/tenants", { token: { sub: "founder", claims: VERIFIED }, body: { name: "Globex", slug: "globex" } });
     tenantId = created.body?.["tenant"].id;
-    adminCode = created.body?.["adminInvite"].code;
   });
 
-  it("lets a new user join with the admin invite, and /v1/me says the token is behind", async () => {
-    const joined = await call("POST", `/v1/invites/${adminCode}/accept`, { token: { sub: "founder" } });
-    expect(joined).toMatchObject({ status: 200, body: { tenantId, role: "tenant-admin" } });
-    expectContract("/v1/invites/{code}/accept", "post", joined);
-
+  it("makes the creator its tenant admin, and /v1/me says the token is behind", async () => {
     const stale = await call("GET", "/v1/me", { token: { sub: "founder" } });
-    expect(stale.body).toEqual({ userId: "founder", tenantId, role: "tenant-admin", tokenTenantId: null, tokenNeedsRefresh: true, identityPending: true });
+    expect(stale.body).toEqual({ userId: "founder", tenantId, role: "tenant-admin", tenantStatus: "active", tokenTenantId: null, tokenNeedsRefresh: true, identityPending: true });
     expectContract("/v1/me", "get", stale);
 
     const renewed = await call("GET", "/v1/me", { token: admin() });
@@ -256,7 +357,7 @@ describe("a tenant's own endpoints", () => {
   });
 
   it("answers 404, never 403, for another tenant's id, and 403 for the own one without the role", async () => {
-    const other = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Initech", slug: "initech" } });
+    const other = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Initech", slug: "initech" } });
     const response = await call("POST", `/v1/tenants/${other.body?.["tenant"].id}/invites`, { token: admin() });
     expect(response).toMatchObject({ status: 404, body: { code: "not_found", title: "Not Found" } });
     // A platform admin belongs to no tenant.
@@ -281,8 +382,13 @@ describe("a tenant's own endpoints", () => {
   });
 
   it("lets a member of one tenant join another, and answers a repeat the same", async () => {
-    const other = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Umbrella", slug: "umbrella" } });
-    const code = other.body?.["adminInvite"].code as string;
+    const other = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Umbrella", slug: "umbrella" } });
+    const otherId = other.body?.["tenant"].id as string;
+    const invite = await call("POST", `/v1/tenants/${otherId}/invites`, {
+      token: { sub: "creator-1", roles: ["tenant-admin"], organization: [otherId] },
+      body: { role: "tenant-admin" },
+    });
+    const code = invite.body?.["code"] as string;
 
     const joined = await call("POST", `/v1/invites/${code}/accept`, { token: { sub: "founder", roles: ["tenant-admin"], organization: [tenantId] } });
     expect(joined.body).toEqual({ tenantId: other.body?.["tenant"].id, role: "tenant-admin" });
@@ -344,7 +450,7 @@ describe("a tenant's own endpoints", () => {
   });
 
   it("answers 404, never 403, on the members of another tenant", async () => {
-    const other = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Hooli", slug: "hooli" } });
+    const other = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Hooli", slug: "hooli" } });
     const otherId = other.body?.["tenant"].id as string;
     const trader: TokenOptions = { sub: "member-a", roles: ["trader"], organization: [tenantId] };
 
@@ -369,7 +475,7 @@ describe("crafted cursors", () => {
   });
 
   it("answers 400 on the member list for a key that no user id can be", async () => {
-    const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Cursors", slug: "cursors" } });
+    const created = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Cursors", slug: "cursors" } });
     const tenantId = created.body?.["tenant"].id as string;
     const admin: TokenOptions = { sub: "cursor-admin", roles: ["tenant-admin"], organization: [tenantId] };
 
@@ -392,11 +498,9 @@ describe("identity sync", () => {
 
   it("keeps answering while the identity provider is down, and /v1/me shows when it has caught up", async () => {
     h.identity.available = false;
-    const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Vandelay", slug: "vandelay" } });
+    const created = await call("POST", "/v1/tenants", { token: { sub: "art", claims: VERIFIED }, body: { name: "Vandelay", slug: "vandelay" } });
     expect(created.status).toBe(201);
     const tenantId = created.body?.["tenant"].id as string;
-    const joined = await call("POST", `/v1/invites/${created.body?.["adminInvite"].code as string}/accept`, { token: { sub: "art" } });
-    expect(joined.status).toBe(200);
 
     await drain();
     expect((await call("GET", "/v1/me", { token: { sub: "art" } })).body).toMatchObject({ tenantId, identityPending: true });
@@ -416,7 +520,7 @@ describe("identity sync", () => {
 
 describe("correlation", () => {
   it("answers with the caller's correlation id and carries it in the event all the way to the broker", async () => {
-    const created = await call("POST", "/v1/tenants", { token: PLATFORM, body: { name: "Correlated", slug: "correlated" }, headers: { "x-correlation-id": "trace-abc.123" } });
+    const created = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Correlated", slug: "correlated" }, headers: { "x-correlation-id": "trace-abc.123" } });
     expect(created.headers["x-correlation-id"]).toBe("trace-abc.123");
     const tenantId = created.body?.["tenant"].id as string;
 

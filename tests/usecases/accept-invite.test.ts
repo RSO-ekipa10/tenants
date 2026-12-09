@@ -3,11 +3,11 @@ import type { StoreState } from "../../src/adapters/memory/memory-store.js";
 import { hashInviteCode } from "../../src/domain/invite.js";
 import type { Role } from "../../src/domain/role.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
-import { caller, createCore, queueOf, storeFailingAtCommit, storeWaitingBeforeTransactions } from "../support/harness.js";
+import { caller, createCore, insertBareTenant, queueOf, storeFailingAtCommit, storeWaitingBeforeTransactions } from "../support/harness.js";
 
 async function withInvite({ maxUses = 1, role = "trader", hours = 24 }: { maxUses?: number; role?: Role; hours?: number } = {}) {
   const core = createCore();
-  const { tenant } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+  const tenant = await insertBareTenant(core);
   const invite = await core.useCases.createInvite.execute({ tenantId: tenant.id, role, maxUses, expiresInHours: hours, caller: caller("admin-1") });
   return { ...core, tenant, invite };
 }
@@ -32,11 +32,12 @@ describe("AcceptInvite", () => {
     expect(state.identitySync).toContainEqual(expect.objectContaining({ key: "member/user-1", kind: "member", target: "user-1", attempts: 0 }));
   });
 
-  it("gives the role of the invite: the admin invite of a new tenant makes its first admin", async () => {
+  it("gives the role of the invite: a tenant-admin invite makes another tenant admin", async () => {
     const core = createCore();
-    const { tenant, adminInvite } = await core.useCases.createTenant.execute({ name: "Zed", slug: "zed", caller: caller("platform-1") });
+    const { tenant } = await core.useCases.createTenant.execute({ name: "Zed", slug: "zed", emailVerified: true, caller: caller("founder") });
+    const invite = await core.useCases.createInvite.execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
 
-    await expect(core.useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") })).resolves.toEqual({
+    await expect(core.useCases.acceptInvite.execute({ code: invite.code, caller: caller("second") })).resolves.toEqual({
       tenantId: tenant.id,
       role: "tenant-admin",
     });
@@ -77,8 +78,7 @@ describe("AcceptInvite", () => {
 
   it("lets the member of another tenant join this one too, with a role and an event of its own", async () => {
     const { useCases, store, tenant, invite } = await withInvite({ maxUses: 5 });
-    const other = await useCases.createTenant.execute({ name: "Other", slug: "other", caller: caller("platform-1") });
-    await useCases.acceptInvite.execute({ code: other.adminInvite.code, caller: caller("user-1") });
+    const other = await useCases.createTenant.execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("user-1") });
 
     await expect(useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") })).resolves.toEqual({ tenantId: tenant.id, role: "trader" });
 

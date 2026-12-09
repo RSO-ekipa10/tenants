@@ -48,8 +48,8 @@ export interface Config {
   marketsUrl: string | null;
   /** Null when Keycloak or markets is not configured, which only APP_ENV=local allows. */
   marketsClient: MarketsClientConfig | null;
-  /** How long the admin invite of a new tenant stays usable. */
-  adminInviteTtlHours: number;
+  /** How many tenants may be created (ADR-065): per user, per hour across the platform, and whether at all. */
+  tenantCreation: { perUserMax: number; perHourMax: number; open: boolean };
   /** The relay's pause between two looks at an empty outbox. */
   outboxPollMs: number;
   /** The identity-sync worker's pause between two looks at a queue with nothing due. */
@@ -160,6 +160,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
   }
 
+  const creation = text("TENANT_CREATION") ?? "open";
+  if (creation !== "open" && creation !== "closed") problems.push("TENANT_CREATION must be open or closed");
+
   const config: Config = {
     appEnv,
     isLocal,
@@ -172,7 +175,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     keycloak,
     marketsUrl,
     marketsClient,
-    adminInviteTtlHours: integer("INVITE_ADMIN_TTL_HOURS", 168, 1, 720),
+    tenantCreation: {
+      perUserMax: integer("TENANTS_PER_USER_MAX", 3, 1, 100),
+      perHourMax: integer("TENANT_CREATIONS_PER_HOUR_MAX", 20, 1, 10_000),
+      open: creation !== "closed",
+    },
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
     identitySyncPollMs: integer("IDENTITY_SYNC_POLL_MS", 500, 50, 60_000),
     // Locally nothing routes to the service, so nothing has to drain.

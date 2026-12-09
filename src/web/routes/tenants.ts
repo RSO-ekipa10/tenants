@@ -1,9 +1,9 @@
 import type { FastifyInstance } from "fastify";
 import type { Membership } from "../../domain/membership.js";
 import type { Role } from "../../domain/role.js";
-import type { Tenant } from "../../domain/tenant.js";
-import type { IssuedInvite } from "../../usecases/create-tenant.js";
-import { platformAdminHook, requireTenantAdmin, tenantAdminHook } from "../auth.js";
+import type { Tenant, TenantStatus } from "../../domain/tenant.js";
+import type { IssuedInvite } from "../../usecases/create-invite.js";
+import { platformAdminHook, requireAuth, requireTenantAdmin, tenantAdminHook } from "../auth.js";
 import type { RequestHook } from "../auth.js";
 import { callerOf } from "../context.js";
 import type { UseCases } from "../context.js";
@@ -12,7 +12,17 @@ import { schemas } from "../schemas.js";
 // The defaults of contracts/openapi.yaml's CreateInviteRequest.
 const INVITE_DEFAULTS = { role: "trader" as Role, maxUses: 1, expiresInHours: 168 };
 
-const tenantBody = ({ id, name, slug, status, createdBy, createdAt }: Tenant) => ({ id, name, slug, status, createdBy, createdAt: createdAt.toISOString() });
+const tenantBody = ({ id, name, slug, status, createdBy, createdAt, statusVersion, suspendedAt, suspendedReason }: Tenant) => ({
+  id,
+  name,
+  slug,
+  status,
+  createdBy,
+  createdAt: createdAt.toISOString(),
+  statusVersion,
+  suspendedAt: suspendedAt?.toISOString() ?? null,
+  suspendedReason,
+});
 
 const inviteBody = ({ code, role, maxUses, expiresAt }: IssuedInvite) => ({ code, role, maxUses, expiresAt: expiresAt.toISOString() });
 
@@ -38,6 +48,14 @@ interface PageQuery {
   cursor?: string;
 }
 
+interface TenantPageQuery extends PageQuery {
+  status?: TenantStatus;
+}
+
+interface MemberPageQuery extends PageQuery {
+  role?: Role;
+}
+
 interface InviteBody {
   role?: Role;
   maxUses?: number;
@@ -49,23 +67,34 @@ interface InviteBody {
  * without the rights learns nothing from the validation of the body.
  */
 export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, authenticate: RequestHook): void {
-  app.post<{ Body: { name: string; slug: string } }>(
-    "/v1/tenants",
-    { schema: schemas.createTenant, onRequest: authenticate, preValidation: platformAdminHook },
-    async (request, reply) => {
-      const { name, slug } = request.body;
-      const { tenant, adminInvite } = await useCases.createTenant.execute({ name, slug, caller: callerOf(request) });
-      return reply.code(201).send({ tenant: tenantBody(tenant), adminInvite: inviteBody(adminInvite) });
-    },
-  );
+  // Any signed-in user, also one without an organization: creating one is how a user gets one.
+  app.post<{ Body: { name: string; slug: string } }>("/v1/tenants", { schema: schemas.createTenant, onRequest: authenticate }, async (request, reply) => {
+    const { name, slug } = request.body;
+    const { emailVerified } = requireAuth(request);
+    const { tenant, membership } = await useCases.createTenant.execute({ name, slug, emailVerified, caller: callerOf(request) });
+    return reply.code(201).send({ tenant: tenantBody(tenant), membership: membershipBody(membership) });
+  });
 
-  app.get<{ Querystring: PageQuery }>(
+  app.get<{ Querystring: TenantPageQuery }>(
     "/v1/tenants",
     { schema: schemas.listTenants, onRequest: authenticate, preValidation: platformAdminHook },
     async (request) => {
       const page = await useCases.listTenants.execute(request.query);
-      return { items: page.items.map(tenantBody), nextCursor: page.nextCursor };
+      return { items: page.items.map(({ tenant, memberCount }) => ({ ...tenantBody(tenant), memberCount })), nextCursor: page.nextCursor };
     },
+  );
+
+  // The gateway routes these with the other /v1/tenants/{id} paths, so the platform-admin check is here.
+  app.post<{ Params: { id: string }; Body: { reason: string } }>(
+    "/v1/tenants/:id/suspend",
+    { schema: schemas.suspendTenant, onRequest: authenticate, preValidation: platformAdminHook },
+    async (request) => tenantBody(await useCases.suspendTenant.execute({ tenantId: request.params.id, reason: request.body.reason, caller: callerOf(request) })),
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/v1/tenants/:id/reactivate",
+    { schema: schemas.reactivateTenant, onRequest: authenticate, preValidation: platformAdminHook },
+    async (request) => tenantBody(await useCases.reactivateTenant.execute({ tenantId: request.params.id, caller: callerOf(request) })),
   );
 
   app.post<{ Params: { id: string }; Body?: InviteBody }>(
@@ -82,7 +111,7 @@ export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, a
     },
   );
 
-  app.get<{ Params: { id: string }; Querystring: PageQuery }>(
+  app.get<{ Params: { id: string }; Querystring: MemberPageQuery }>(
     "/v1/tenants/:id/members",
     { schema: schemas.listMembers, onRequest: authenticate, preValidation: tenantAdminHook },
     async (request) => {

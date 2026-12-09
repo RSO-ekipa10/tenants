@@ -62,7 +62,31 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
       },
       findById: (id) => done(state().tenants.find((tenant) => tenant.id === id) ?? null),
       findBySlug: (slug) => done(state().tenants.find((tenant) => tenant.slug === slug) ?? null),
-      list: (limit, after) => done(pageOf(state().tenants, (tenant) => ({ at: tenant.createdAt, key: tenant.id }), after, limit)),
+      list(limit, after, status) {
+        const { tenants, memberships } = state();
+        const rows = tenants.filter((tenant) => status === null || tenant.status === status);
+        return done(
+          pageOf(rows, (tenant) => ({ at: tenant.createdAt, key: tenant.id }), after, limit).map((tenant) => ({
+            tenant,
+            memberCount: memberships.filter((membership) => membership.tenantId === tenant.id).length,
+          })),
+        );
+      },
+      updateStatus(tenant) {
+        const rows = state().tenants;
+        const index = rows.findIndex((row) => row.id === tenant.id);
+        if (index >= 0) rows[index] = tenant;
+        return done(undefined);
+      },
+      // Transactions run one at a time here, which is the lock already.
+      lockCreator: () => done(undefined),
+      countCreatedBy: (userId) => done(state().tenants.filter((tenant) => tenant.createdBy === userId).length),
+      countCreatedSince(since) {
+        const times = state()
+          .tenants.map((tenant) => tenant.createdAt.getTime())
+          .filter((time) => time > since.getTime());
+        return done({ count: times.length, oldest: times.length === 0 ? null : new Date(Math.min(...times)) });
+      },
     },
     memberships: {
       find: (tenantId, userId) => done(state().memberships.find((m) => m.tenantId === tenantId && m.userId === userId) ?? null),
@@ -76,8 +100,15 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
           });
         return done(pageOf(rows, (row) => ({ at: row.membership.joinedAt, key: row.tenant.id }), after, limit));
       },
-      list: (tenantId, limit, after) =>
-        done(pageOf(membersOf(state(), tenantId), (member) => ({ at: member.joinedAt, key: member.userId }), after, limit)),
+      list: (tenantId, limit, after, role) =>
+        done(
+          pageOf(
+            membersOf(state(), tenantId).filter((member) => role === null || member.role === role),
+            (member) => ({ at: member.joinedAt, key: member.userId }),
+            after,
+            limit,
+          ),
+        ),
       countAdmins: (tenantId) => done(membersOf(state(), tenantId).filter((member) => member.role === "tenant-admin").length),
       insert(membership) {
         // The primary key (tenant, user) of the table.

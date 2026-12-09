@@ -4,6 +4,7 @@ export type DomainErrorCode =
   | "invalid_slug"
   | "invalid_role"
   | "invalid_limit"
+  | "invalid_reason"
   | "invite_expired"
   | "invite_used_up"
   | "last_admin";

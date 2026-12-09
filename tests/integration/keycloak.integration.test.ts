@@ -68,8 +68,8 @@ describe.runIf(runs)("KeycloakIdentityProvider against Keycloak", () => {
     const userId = created.location?.split("/").at(-1) ?? "";
     users.push(userId);
 
-    await identity.ensureOrganization(tenantId, "Acme");
-    await identity.ensureOrganization(tenantId, "Acme");
+    await identity.ensureOrganization(tenantId, "Acme", true);
+    await identity.ensureOrganization(tenantId, "Acme", true);
     const organizations = await organizationsNamed(tenantId);
     expect(organizations).toEqual([expect.objectContaining({ name: tenantId, alias: tenantId, description: "Acme" })]);
     const organizationId = String(organizations[0]?.["id"]);
@@ -91,5 +91,21 @@ describe.runIf(runs)("KeycloakIdentityProvider against Keycloak", () => {
     const realmRoles = ((await asAdmin("GET", `/users/${userId}/role-mappings/realm`)).json as Row[]).map((role) => role["name"]);
     expect(realmRoles).not.toContain("tenant-admin");
     expect(realmRoles).not.toContain("trader");
+  });
+
+  it("disables the organization of a suspended tenant and enables it again, keeping its groups and fields", async () => {
+    const tenantId = randomUUID();
+    tenants.push(tenantId);
+
+    await identity.ensureOrganization(tenantId, "Initech", true);
+    const [before] = await organizationsNamed(tenantId);
+    await identity.ensureOrganization(tenantId, "Initech", false);
+    const [disabled] = await organizationsNamed(tenantId);
+    expect(disabled).toMatchObject({ id: before?.["id"], enabled: false, description: "Initech" });
+    const groups = (await asAdmin("GET", `/organizations/${String(disabled?.["id"])}/groups`)).json as Row[];
+    expect(groups.map((group) => group["name"]).sort()).toEqual(["tenant-admin", "trader"]);
+
+    await identity.ensureOrganization(tenantId, "Initech", true);
+    expect((await organizationsNamed(tenantId))[0]).toMatchObject({ enabled: true, alias: tenantId });
   });
 });

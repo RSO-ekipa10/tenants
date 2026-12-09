@@ -55,16 +55,17 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     this.serviceToken = new ClientCredentialsToken({ ...settings, keycloakUrl: root });
   }
 
-  ensureOrganization(tenantId: string, name: string): Promise<void> {
+  ensureOrganization(tenantId: string, name: string, enabled: boolean): Promise<void> {
     return this.named("ensureOrganization", async () => {
-      let organizationId = await this.findOrganization(tenantId);
-      if (organizationId === null) {
+      let found = await this.findOrganization(tenantId);
+      if (found === null) {
         // 409: another instance created it a moment ago. The answer has no body to rely on, so it is read back.
-        await this.send("POST", "/organizations", { body: { name: tenantId, alias: tenantId, description: name, enabled: true }, accept: [409] });
-        organizationId = await this.organizationOf(tenantId);
+        await this.send("POST", "/organizations", { body: { name: tenantId, alias: tenantId, description: name, enabled }, accept: [409] });
+        found = await this.foundOrganization(tenantId);
       }
+      if (found.enabled !== enabled) await this.setEnabled(found.id, enabled);
       // Also for an organization that was there: one of its groups may have been deleted by hand.
-      await this.roleGroups(organizationId);
+      await this.roleGroups(found.id);
     });
   }
 
@@ -122,17 +123,30 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     return new Set(listOf(json).flatMap((group) => (typeof group["id"] === "string" ? [group["id"]] : [])));
   }
 
-  private async findOrganization(tenantId: string): Promise<string | null> {
+  /** The organization's id and whether it is enabled; a representation without `enabled` counts as enabled. */
+  private async findOrganization(tenantId: string): Promise<{ id: string; enabled: boolean } | null> {
     const { json } = await this.send("GET", "/organizations", { query: { search: tenantId, exact: "true", max: "5" } });
     const found = listOf(json).find((organization) => organization["alias"] === tenantId);
-    return typeof found?.["id"] === "string" ? found["id"] : null;
+    return typeof found?.["id"] === "string" ? { id: found["id"], enabled: found["enabled"] !== false } : null;
   }
 
   /** A missing organization is neither an outage nor a refusal: the tenant item has not run yet, or someone removed it. */
+  private async foundOrganization(tenantId: string): Promise<{ id: string; enabled: boolean }> {
+    const found = await this.findOrganization(tenantId);
+    if (found === null) throw new Error(`Keycloak has no organization for the tenant ${tenantId}`);
+    return found;
+  }
+
   private async organizationOf(tenantId: string): Promise<string> {
-    const id = await this.findOrganization(tenantId);
-    if (id === null) throw new Error(`Keycloak has no organization for the tenant ${tenantId}`);
-    return id;
+    return (await this.foundOrganization(tenantId)).id;
+  }
+
+  /** PUT replaces the whole representation (domains, attributes), so it starts from the one Keycloak has. */
+  private async setEnabled(organizationId: string, enabled: boolean): Promise<void> {
+    const path = `/organizations/${segment(organizationId)}`;
+    const { json } = await this.send("GET", path);
+    if (!isObject(json)) throw new Error(`Keycloak answered no organization for ${organizationId}`);
+    await this.send("PUT", path, { body: { ...json, enabled } });
   }
 
   /** Runs an operation and turns what failed into the port's two errors; anything else (a bug, an odd answer) stays. */

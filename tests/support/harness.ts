@@ -5,16 +5,20 @@ import { FakeIdentityProvider } from "../../src/adapters/memory/fake-identity-pr
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
+import { newTenant } from "../../src/domain/tenant.js";
+import type { Tenant } from "../../src/domain/tenant.js";
 import { createLogger } from "../../src/logger.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
 import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
 import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
+import type { TenantCreationLimits } from "../../src/usecases/create-tenant.js";
 import { GetMe } from "../../src/usecases/get-me.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
+import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-status.js";
 import type { Caller, Clock, IdGenerator, IdentitySyncQueue, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { buildApp } from "../../src/web/app.js";
@@ -110,6 +114,19 @@ export function storeWaitingBeforeTransactions(store: MemoryStore, turn: Promise
   };
 }
 
+/**
+ * A tenant row alone, without its creator's membership, events or queue items: for tests about something other than
+ * creating a tenant, whose assertions then see only their own rows.
+ */
+export async function insertBareTenant(core: { store: Store; clock: Clock; ids: IdGenerator }, slug = "acme"): Promise<Tenant> {
+  const tenant = newTenant({ id: core.ids.newId(), name: slug.toUpperCase(), slug, createdBy: "admin-1", now: core.clock.now() });
+  await core.store.transaction((repositories) => repositories.tenants.insert(tenant));
+  return tenant;
+}
+
+/** Far above what any test creates; the tests of the limits set their own. */
+export const TEST_LIMITS: TenantCreationLimits = { perUserMax: 100, perHourMax: 10_000, open: true };
+
 export const caller = (userId = "admin-1", request = 1): Caller => ({
   userId,
   correlationId: `corr-${request}`,
@@ -120,7 +137,7 @@ export const caller = (userId = "admin-1", request = 1): Caller => ({
  * The use cases over in-memory adapters, with the clock, ids and logger the tests can look into. The identity-sync
  * worker is not started: a test runs `identitySync.runOnce()` when it wants the fake provider to catch up.
  */
-export function createCore() {
+export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
   const store = new MemoryStore();
   const clock = new TestClock();
   const ids = new SequentialIds();
@@ -131,8 +148,10 @@ export function createCore() {
   const identitySync = new IdentitySyncWorker({ queue: store, reconcile, clock, logger, pollMs: 1000 });
   const markets = new FakeMarkets();
   const useCases = {
-    createTenant: new CreateTenant(deps, 168),
+    createTenant: new CreateTenant(deps, limits),
     listTenants: new ListTenants(store),
+    suspendTenant: new SuspendTenant(deps),
+    reactivateTenant: new ReactivateTenant(deps),
     getMe: new GetMe(store),
     listMyOrganizations: new ListMyOrganizations(store),
     createInvite: new CreateInvite(deps),
@@ -150,8 +169,8 @@ export function createCore() {
  * `failKeys(error)` makes the key lookup fail with that error, as a remote key set would, until `failKeys(null)`;
  * `setDraining(true)` is what the shutdown does to readiness.
  */
-export async function createHarness() {
-  const core = createCore();
+export async function createHarness(limits: TenantCreationLimits = TEST_LIMITS) {
+  const core = createCore(limits);
   const keys = await createTestKeys();
   let keyFailure: unknown = null;
   let draining = false;

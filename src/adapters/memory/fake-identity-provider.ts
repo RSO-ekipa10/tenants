@@ -9,6 +9,8 @@ export const ROLE_GROUPS: readonly Role[] = ["tenant-admin", "trader"];
 export class FakeIdentityProvider implements IdentityProvider {
   /** Organization name by tenant id. */
   readonly organizations = new Map<string, string>();
+  /** The tenant ids of the disabled organizations. */
+  readonly disabled = new Set<string>();
   /** The role groups of each organization, by tenant id. */
   readonly groups = new Map<string, Set<Role>>();
   /** "<tenantId>:<userId>" for every member. */
@@ -22,10 +24,12 @@ export class FakeIdentityProvider implements IdentityProvider {
   /** When set, every call fails as if the provider answered this status and refused. */
   rejectWith: number | null = null;
 
-  ensureOrganization(tenantId: string, name: string): Promise<void> {
+  ensureOrganization(tenantId: string, name: string, enabled: boolean): Promise<void> {
     return this.call(`ensureOrganization:${tenantId}`, () => {
       this.organizations.set(tenantId, name);
       this.groups.set(tenantId, new Set(ROLE_GROUPS));
+      if (enabled) this.disabled.delete(tenantId);
+      else this.disabled.add(tenantId);
     });
   }
 

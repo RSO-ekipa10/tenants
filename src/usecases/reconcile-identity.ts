@@ -1,3 +1,4 @@
+import type { Tenant } from "../domain/tenant.js";
 import type { IdentityProvider, IdentitySyncItem, Keyset, Store } from "./ports.js";
 
 export interface ReconcileDeps {
@@ -22,6 +23,8 @@ const PAGE_SIZE = 50;
  * A provider failure (IdentityProviderUnavailable, IdentityProviderRejected) is thrown as it is; the worker decides
  * when to try again.
  */
+const isEnabled = (tenant: Pick<Tenant, "status">): boolean => tenant.status === "active";
+
 export class ReconcileIdentity {
   constructor(private readonly deps: ReconcileDeps) {}
 
@@ -29,7 +32,7 @@ export class ReconcileIdentity {
     const { store, identity } = this.deps;
     if (item.kind === "tenant") {
       const tenant = await store.repositories.tenants.findById(item.target);
-      if (tenant) await identity.ensureOrganization(tenant.id, tenant.name);
+      if (tenant) await identity.ensureOrganization(tenant.id, tenant.name, isEnabled(tenant));
       return;
     }
 
@@ -38,7 +41,8 @@ export class ReconcileIdentity {
       const page = await store.repositories.memberships.listByUser(item.target, PAGE_SIZE, after);
       // Each organization on its own: the calls for one never touch the groups of another.
       for (const { membership, tenant } of page) {
-        await identity.ensureOrganization(tenant.id, tenant.name);
+        // The tenant's status too: a member item must not enable a suspended tenant's organization again.
+        await identity.ensureOrganization(tenant.id, tenant.name, isEnabled(tenant));
         await identity.addMember(tenant.id, membership.userId);
         await identity.setRole(tenant.id, membership.userId, membership.role);
       }

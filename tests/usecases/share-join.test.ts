@@ -10,8 +10,7 @@ const MARKET = "018f3c1e-7a00-7000-8000-0000000000bb";
 /** Acme with its founder as admin, and one share link of Acme's market with these settings. */
 async function acmeWithLink(link: Partial<FakeLink> = {}) {
   const core = createCore();
-  const { tenant, adminInvite } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
-  await core.useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+  const { tenant } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
   core.markets.links.set(shareToken(1), { linkType: "everyone", tenantId: tenant.id, marketId: MARKET, ...link });
   const join = (userId: string, claims: { email?: string | null; emailVerified?: boolean } = {}, token = shareToken(1)) =>
     core.useCases.shareJoin.execute({ token, email: claims.email ?? null, emailVerified: claims.emailVerified ?? false, caller: caller(userId, 9) });
