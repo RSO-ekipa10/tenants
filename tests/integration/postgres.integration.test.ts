@@ -61,12 +61,18 @@ const count = async (sql: string) => (await pool.query(sql)).rowCount;
 /** Use-case dependencies over the real store, with a fresh clock and ids per test. */
 const depsOver = (target: PostgresStore): UseCaseDeps => ({ store: target, clock: new TestClock(), ids: new SequentialIds(), logger });
 
+/** A tenant founded by "founder" (slug "acme" unless given) and a single-use tenant-admin invite to it. */
+async function acmeInvite(deps: UseCaseDeps, slug = "acme") {
+  const { tenant } = await new CreateTenant(deps).execute({ name: slug, slug, emailVerified: true, caller: caller("founder") });
+  const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
+  return { ...invite, tenantId: tenant.id };
+}
+
 /** Acme with these tenant admins, the first one its founder; each joins a millisecond after the one before. */
 async function acmeWithAdmins(deps: UseCaseDeps, ...admins: string[]) {
-  const { tenant, adminInvite } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
-  const accept = new AcceptInvite(deps);
   const [founder = "founder", ...others] = admins;
-  await accept.execute({ code: adminInvite.code, caller: caller(founder) });
+  const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller(founder) });
+  const accept = new AcceptInvite(deps);
   const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 10, expiresInHours: 1, caller: caller(founder) });
   for (const admin of others) {
     (deps.clock as TestClock).tick();
@@ -201,7 +207,7 @@ describe("transactions", () => {
   });
 
   it("commit the tenant, its invite, its outbox row and its identity-sync item together", async () => {
-    const { tenant } = await new CreateTenant(depsOver(store), 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const { tenant } = await new CreateTenant(depsOver(store)).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
 
     await expect(store.repositories.tenants.findById(tenant.id)).resolves.toEqual(tenant);
     await expect(store.repositories.tenants.findBySlug("acme")).resolves.toEqual(tenant);
@@ -219,64 +225,62 @@ describe("transactions", () => {
 describe("use cases over PostgreSQL", () => {
   it("let one of two users win a single-use invite", async () => {
     const deps = depsOver(store);
-    const { adminInvite } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const invite = await acmeInvite(deps);
     const accept = new AcceptInvite(deps);
 
     const settled = await Promise.allSettled([
-      accept.execute({ code: adminInvite.code, caller: caller("user-1") }),
-      accept.execute({ code: adminInvite.code, caller: caller("user-2") }),
+      accept.execute({ code: invite.code, caller: caller("user-1") }),
+      accept.execute({ code: invite.code, caller: caller("user-2") }),
     ]);
 
     expect(settled.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
     expect(settled.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "invite_used_up" } });
     expect((await pool.query("SELECT uses FROM shared.invite_codes")).rows).toEqual([{ uses: 1 }]);
-    expect(await count("SELECT 1 FROM shared.memberships")).toBe(1);
+    expect(await count("SELECT 1 FROM shared.memberships WHERE user_id <> 'founder'")).toBe(1);
   });
 
   it("make one membership of the same user's two simultaneous requests", async () => {
     const deps = depsOver(store);
-    const { tenant, adminInvite } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const invite = await acmeInvite(deps);
+    const tenant = { id: invite.tenantId };
     const accept = new AcceptInvite(deps);
 
     const answers = await Promise.all([
-      accept.execute({ code: adminInvite.code, caller: caller("user-1", 1) }),
-      accept.execute({ code: adminInvite.code, caller: caller("user-1", 2) }),
+      accept.execute({ code: invite.code, caller: caller("user-1", 1) }),
+      accept.execute({ code: invite.code, caller: caller("user-1", 2) }),
     ]);
 
     expect(answers).toEqual([
       { tenantId: tenant.id, role: "tenant-admin" },
       { tenantId: tenant.id, role: "tenant-admin" },
     ]);
-    expect(await count("SELECT 1 FROM shared.memberships")).toBe(1);
-    expect(await count("SELECT 1 FROM shared.outbox WHERE type = 'si.chance.tenants.MemberJoined.v1'")).toBe(1);
+    expect(await count("SELECT 1 FROM shared.memberships WHERE user_id = 'user-1'")).toBe(1);
+    expect(await count("SELECT 1 FROM shared.outbox WHERE type = 'si.chance.tenants.MemberJoined.v1' AND aggregate_id = 'user-1'")).toBe(1);
   });
 
   it("let a user join two tenants at the same moment: two memberships, both invites used, one queue item", async () => {
     const deps = depsOver(store);
-    const create = new CreateTenant(deps, 168);
-    const one = await create.execute({ name: "One", slug: "one", caller: caller("platform-1") });
-    const two = await create.execute({ name: "Two", slug: "two", caller: caller("platform-1") });
+    const one = await acmeInvite(deps, "one");
+    const two = await acmeInvite(deps, "two");
     const accept = new AcceptInvite(deps);
 
     const answers = await Promise.all([
-      accept.execute({ code: one.adminInvite.code, caller: caller("user-1", 1) }),
-      accept.execute({ code: two.adminInvite.code, caller: caller("user-1", 2) }),
+      accept.execute({ code: one.code, caller: caller("user-1", 1) }),
+      accept.execute({ code: two.code, caller: caller("user-1", 2) }),
     ]);
 
-    expect(answers.map((answer) => answer.tenantId).sort()).toEqual([one.tenant.id, two.tenant.id].sort());
+    expect(answers.map((answer) => answer.tenantId).sort()).toEqual([one.tenantId, two.tenantId].sort());
     expect(await count("SELECT 1 FROM shared.memberships WHERE user_id = 'user-1'")).toBe(2);
     expect((await pool.query("SELECT sum(uses)::int AS used FROM shared.invite_codes")).rows).toEqual([{ used: 2 }]);
-    expect(await count("SELECT 1 FROM shared.identity_sync WHERE kind = 'member'")).toBe(1);
+    expect(await count("SELECT 1 FROM shared.identity_sync WHERE kind = 'member' AND target = 'user-1'")).toBe(1);
   });
 
   it("list a user's organizations in the order of joining, page by page", async () => {
     const deps = depsOver(store);
-    const create = new CreateTenant(deps, 168);
-    const accept = new AcceptInvite(deps);
+    const create = new CreateTenant(deps);
     const joined: string[] = [];
     for (const slug of ["one", "two", "three"]) {
-      const { tenant, adminInvite } = await create.execute({ name: slug, slug, caller: caller("platform-1") });
-      await accept.execute({ code: adminInvite.code, caller: caller("user-1") });
+      const { tenant } = await create.execute({ name: slug, slug, emailVerified: true, caller: caller("user-1") });
       joined.push(tenant.id);
       (deps.clock as TestClock).tick();
     }
@@ -294,7 +298,7 @@ describe("use cases over PostgreSQL", () => {
 
   it("make one membership of a share join and an invite of the same user for the same tenant at the same moment", async () => {
     const deps = depsOver(store);
-    const { tenant } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
     const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
     const markets = new FakeMarkets();
     markets.links.set(shareToken(1), { linkType: "everyone", tenantId: tenant.id, marketId: "018f3c1e-7a00-7000-8000-0000000000bb" });
@@ -313,8 +317,7 @@ describe("use cases over PostgreSQL", () => {
 
   it("show the joined membership with its tenant to GetMe", async () => {
     const deps = depsOver(store);
-    const { tenant, adminInvite } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
-    await new AcceptInvite(deps).execute({ code: adminInvite.code, caller: caller("founder") });
+    const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
 
     await expect(new GetMe(store).execute({ userId: "founder", tokenTenantId: null, tokenRoles: [] })).resolves.toMatchObject({
       tenantId: tenant.id,
@@ -386,7 +389,7 @@ describe("use cases over PostgreSQL", () => {
 
   it("answer crafted cursors with a validation error, never with a database error", async () => {
     const deps = depsOver(store);
-    const { tenant } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
     const forged = (key: string) => Buffer.from(JSON.stringify({ a: "2026-11-01T10:00:00.000Z", k: key }), "utf8").toString("base64url");
 
     // Each of these would have reached PostgreSQL as a uuid or text parameter it refuses.
@@ -397,7 +400,7 @@ describe("use cases over PostgreSQL", () => {
   });
 
   it("refuse a tenant name with NUL before the database sees it", async () => {
-    await expect(new CreateTenant(depsOver(store), 168).execute({ name: "Acme\u0000", slug: "acme", caller: caller("platform-1") })).rejects.toMatchObject({
+    await expect(new CreateTenant(depsOver(store)).execute({ name: "Acme\u0000", slug: "acme", emailVerified: true, caller: caller("platform-1") })).rejects.toMatchObject({
       kind: "validation",
       fields: [{ field: "name" }],
     });
@@ -406,10 +409,10 @@ describe("use cases over PostgreSQL", () => {
 
   it("page through tenants with a keyset cursor", async () => {
     const deps = depsOver(store);
-    const create = new CreateTenant(deps, 168);
+    const create = new CreateTenant(deps);
     for (const slug of ["alpha", "bravo", "charlie", "delta", "echo"]) {
       (deps.clock as TestClock).tick();
-      await create.execute({ name: slug, slug, caller: caller("platform-1") });
+      await create.execute({ name: slug, slug, emailVerified: true, caller: caller("platform-1") });
     }
     const list = new ListTenants(store);
     const seen: string[] = [];
@@ -552,7 +555,7 @@ describe("identity-sync queue", () => {
 
   it("gets an item with the change that queued it, or not at all", async () => {
     const deps = depsOver(store);
-    const { tenant } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
     await expect(
       store.transaction(async (r) => {
         await r.identitySync.enqueue("member", "user-1", NOW);
@@ -628,8 +631,7 @@ describe("identity-sync queue", () => {
 
   it("are worked off by the worker until the provider matches the database", async () => {
     const deps = depsOver(store);
-    const { tenant, adminInvite } = await new CreateTenant(deps, 168).execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
-    await new AcceptInvite(deps).execute({ code: adminInvite.code, caller: caller("founder") });
+    const { tenant } = await new CreateTenant(deps).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
     const identity = new FakeIdentityProvider();
     const worker = new IdentitySyncWorker({ queue: store, reconcile: new ReconcileIdentity({ store, identity }), clock: deps.clock, logger, pollMs: 10 });
 

@@ -38,7 +38,8 @@ export interface TenantCreatedData {
 }
 
 /** How a user joined a tenant. */
-export type JoinedVia = "invite" | "share_link";
+/** How a user joined a tenant: "created" is the creator, its first tenant admin. */
+export type JoinedVia = "invite" | "share_link" | "created";
 
 export interface MemberJoinedData {
   tenantId: string;
@@ -91,7 +92,7 @@ export function tenantCreatedEvent(tenant: Pick<Tenant, "id" | "name" | "slug" |
 export function memberJoinedEvent(
   membership: Pick<Membership, "tenantId" | "userId" | "role" | "joinedAt">,
   ctx: EventContext,
-  how: { via: "invite" } | { via: "share_link"; marketId: string },
+  how: { via: "invite" | "created" } | { via: "share_link"; marketId: string },
 ): CloudEvent<MemberJoinedData> {
   const data = { tenantId: membership.tenantId, userId: membership.userId, role: membership.role, joinedAt: membership.joinedAt.toISOString(), ...how };
   return cloudEvent("MemberJoined", `member/${membership.userId}`, membership.tenantId, ctx, data);

@@ -80,7 +80,7 @@ export const schemas = {
         slug: { type: "string", minLength: 3, maxLength: 40, pattern: "^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$" },
       },
     },
-    response: { 201: { type: "object", properties: { tenant, adminInvite: invite } }, ...errorResponses },
+    response: { 201: { type: "object", properties: { tenant, membership } }, ...errorResponses },
   },
   listTenants: {
     querystring: pageQuery,

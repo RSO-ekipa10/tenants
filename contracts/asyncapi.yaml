@@ -192,8 +192,8 @@ components:
           format: date-time
         via:
           type: string
-          enum: [invite, share_link]
-          description: How the user joined. Optional; events written before it existed lack it.
+          enum: [invite, share_link, created]
+          description: How the user joined; `created` is the creator of the tenant, its first tenant admin. Optional; events written before it existed lack it.
         marketId:
           type: string
           format: uuid

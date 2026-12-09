@@ -11,7 +11,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 
 | Method and path | Who | What |
 |---|---|---|
-| `POST /v1/tenants` | platform admin | Create a tenant; the answer holds its one-time `tenant-admin` invite code |
+| `POST /v1/tenants` | any valid token with `email_verified` | Create a tenant and become its tenant admin at once (no organization needed in the token); then sign in again for it |
 | `GET /v1/tenants` | platform admin | List the tenants, oldest first, with a cursor |
 | `GET /v1/me` | any valid token | My membership in the token's organization (a token without one shows the only membership, if there is exactly one); `tokenNeedsRefresh` tells the web UI to renew the token after a change, `identityPending` that the identity provider has not caught up with it yet |
 | `GET /v1/me/organizations` | any valid token | The organizations I belong to with my role in each, oldest membership first, in pages; the web app picks the one to sign in to (scope `chance-organization:<alias>`, the alias is the tenant id) |
@@ -48,8 +48,8 @@ The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) (AsyncAPI 3
 
 | Event | Written when |
 |---|---|
-| `si.chance.tenants.TenantCreated.v1` | a platform admin creates a tenant |
-| `si.chance.tenants.MemberJoined.v1` | a user accepts an invite or joins through a share link (`via` says which; `marketId` names the shared market) |
+| `si.chance.tenants.TenantCreated.v1` | a user creates a tenant |
+| `si.chance.tenants.MemberJoined.v1` | a user creates a tenant (`via` `created`), accepts an invite or joins through a share link (`via` says which; `marketId` names the shared market) |
 | `si.chance.tenants.MemberRoleChanged.v1` | a tenant admin changes a member's role |
 
 Each event is a CloudEvent 1.0 on NATS JetStream, in the stream `TENANTS` under `chance.tenants.<Event>.<tenantId>`.
@@ -113,7 +113,6 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `AUTH_AUDIENCE` | required | no | Expected `aud` of the tokens |
 | `AUTH_ROLES_CLAIM` | `realm_access.roles` | no | Claim path of the realm roles; only `platform-admin` counts from there |
 | `AUTH_TENANT_CLAIM` | `organization` | no | Claim of the organization, whose alias is the tenant id; the token holds one, and its group `/tenant-admin` or `/trader` in `organization.<alias>.groups` is the tenant role |
-| `INVITE_ADMIN_TTL_HOURS` | `168` | no | How long the first admin's invite stays usable (1 to 720) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `APP_ENV=local`) | no | How long the service keeps serving after SIGTERM, with readiness at `503`, before it closes (0 to 15000; see "Shutdown") |
 
 With `APP_ENV=local` the three `AUTH_` settings default to a Keycloak on `http://localhost:8081` (realm `chance`,

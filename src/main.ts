@@ -104,7 +104,7 @@ async function main(): Promise<void> {
   const app = buildApp({
     logger,
     useCases: {
-      createTenant: new CreateTenant(deps, config.adminInviteTtlHours),
+      createTenant: new CreateTenant(deps),
       listTenants: new ListTenants(store),
       getMe: new GetMe(store),
       listMyOrganizations: new ListMyOrganizations(store),

@@ -2,14 +2,24 @@ import { describe, expect, it } from "vitest";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import type { RelayOptions } from "../../src/adapters/outbox/relay.js";
-import { caller, createCore } from "../support/harness.js";
+import { tenantCreatedEvent } from "../../src/domain/events.js";
+import { eventContext, outboxMessage } from "../../src/usecases/support.js";
+import { caller, createCore, insertBareTenant } from "../support/harness.js";
+
+/** A tenant and its TenantCreated row in the outbox, nothing else: one event per tenant. */
+async function addTenantCreated(core: ReturnType<typeof createCore>, slug: string, request = 1): Promise<void> {
+  const tenant = await insertBareTenant(core, slug);
+  const now = core.clock.now();
+  const event = tenantCreatedEvent(tenant, eventContext(core.deps, caller("admin-1", request), now));
+  await core.store.transaction((repositories) => repositories.outbox.add(outboxMessage("TenantCreated", event, tenant.id, now)));
+}
 
 /** `count` tenants created one millisecond apart, so their TenantCreated rows have a known order. */
 async function withEvents(count: number, options: Partial<RelayOptions> = {}) {
   const core = createCore();
   for (let n = 1; n <= count; n += 1) {
     core.clock.tick();
-    await core.useCases.createTenant.execute({ name: `Tenant ${n}`, slug: `tenant-${n}`, caller: caller("platform-1", n) });
+    await addTenantCreated(core, `tenant-${n}`, n);
   }
   const publisher = new MemoryEventPublisher();
   const relay = new OutboxRelay({ store: core.store, publisher, clock: core.clock, logger: core.logger, pollMs: 5, maxBackoffMs: 20, ...options });
@@ -114,7 +124,8 @@ describe("OutboxRelay", () => {
   });
 
   it("polls in the background, gets over failed publishes and stops cleanly", async () => {
-    const { relay, publisher, store, useCases } = await withEvents(2);
+    const events = await withEvents(2);
+    const { relay, publisher, store } = events;
     publisher.failNext = 2;
 
     relay.start();
@@ -124,7 +135,7 @@ describe("OutboxRelay", () => {
     expect(store.snapshot().outbox.every((row) => row.publishedAt !== null)).toBe(true);
 
     // Stopped for good: a new event stays in the outbox.
-    await useCases.createTenant.execute({ name: "Late", slug: "late", caller: caller("platform-1", 9) });
+    await addTenantCreated(events, "late", 9);
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(publisher.published).toHaveLength(2);
     expect(store.snapshot().outbox.filter((row) => row.publishedAt === null)).toHaveLength(1);
@@ -151,12 +162,13 @@ describe("OutboxRelay", () => {
     const DAY = 86_400_000;
 
     it("deletes the published rows past the retention, and keeps the newer and the unpublished ones", async () => {
-      const { relay, store, clock, useCases } = await withEvents(2, { retentionMs: 10 * DAY });
+      const events = await withEvents(2, { retentionMs: 10 * DAY });
+      const { relay, store, clock } = events;
       await relay.runOnce();
       clock.advanceMs(5 * DAY);
-      await useCases.createTenant.execute({ name: "Fresh", slug: "fresh", caller: caller("platform-1") });
+      await addTenantCreated(events, "fresh");
       await relay.runOnce();
-      await useCases.createTenant.execute({ name: "Waiting", slug: "waiting", caller: caller("platform-1") });
+      await addTenantCreated(events, "waiting");
       clock.advanceMs(6 * DAY);
 
       await expect(relay.purgeIfDue()).resolves.toBe(2);

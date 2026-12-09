@@ -2,8 +2,8 @@ import type { FastifyInstance } from "fastify";
 import type { Membership } from "../../domain/membership.js";
 import type { Role } from "../../domain/role.js";
 import type { Tenant } from "../../domain/tenant.js";
-import type { IssuedInvite } from "../../usecases/create-tenant.js";
-import { platformAdminHook, requireTenantAdmin, tenantAdminHook } from "../auth.js";
+import type { IssuedInvite } from "../../usecases/create-invite.js";
+import { platformAdminHook, requireAuth, requireTenantAdmin, tenantAdminHook } from "../auth.js";
 import type { RequestHook } from "../auth.js";
 import { callerOf } from "../context.js";
 import type { UseCases } from "../context.js";
@@ -49,15 +49,13 @@ interface InviteBody {
  * without the rights learns nothing from the validation of the body.
  */
 export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, authenticate: RequestHook): void {
-  app.post<{ Body: { name: string; slug: string } }>(
-    "/v1/tenants",
-    { schema: schemas.createTenant, onRequest: authenticate, preValidation: platformAdminHook },
-    async (request, reply) => {
-      const { name, slug } = request.body;
-      const { tenant, adminInvite } = await useCases.createTenant.execute({ name, slug, caller: callerOf(request) });
-      return reply.code(201).send({ tenant: tenantBody(tenant), adminInvite: inviteBody(adminInvite) });
-    },
-  );
+  // Any signed-in user, also one without an organization: creating one is how a user gets one.
+  app.post<{ Body: { name: string; slug: string } }>("/v1/tenants", { schema: schemas.createTenant, onRequest: authenticate }, async (request, reply) => {
+    const { name, slug } = request.body;
+    const { emailVerified } = requireAuth(request);
+    const { tenant, membership } = await useCases.createTenant.execute({ name, slug, emailVerified, caller: callerOf(request) });
+    return reply.code(201).send({ tenant: tenantBody(tenant), membership: membershipBody(membership) });
+  });
 
   app.get<{ Querystring: PageQuery }>(
     "/v1/tenants",

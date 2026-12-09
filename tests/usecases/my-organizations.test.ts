@@ -6,8 +6,7 @@ async function memberOf(...slugs: string[]) {
   const core = createCore();
   const ids: string[] = [];
   for (const slug of slugs) {
-    const { tenant, adminInvite } = await core.useCases.createTenant.execute({ name: `Org ${slug}`, slug, caller: caller("platform-1") });
-    await core.useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("user-1") });
+    const { tenant } = await core.useCases.createTenant.execute({ name: `Org ${slug}`, slug, emailVerified: true, caller: caller("user-1") });
     ids.push(tenant.id);
     core.clock.tick();
   }
@@ -30,9 +29,8 @@ describe("ListMyOrganizations", () => {
   it("pages with a cursor, also through memberships that share a join time", async () => {
     const core = await memberOf("one", "two", "three");
     // A fourth organization joined in the same millisecond as the third: the tenant id breaks the tie.
-    const { tenant, adminInvite } = await core.useCases.createTenant.execute({ name: "Org four", slug: "four", caller: caller("platform-1") });
     core.clock.advanceMs(-1);
-    await core.useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("user-1") });
+    const { tenant } = await core.useCases.createTenant.execute({ name: "Org four", slug: "four", emailVerified: true, caller: caller("user-1") });
 
     const seen: string[] = [];
     let cursor: string | undefined;
@@ -49,8 +47,7 @@ describe("ListMyOrganizations", () => {
 
   it("shows nobody else's memberships, and an empty page to a user without any", async () => {
     const { list, useCases } = await memberOf("one");
-    const other = await useCases.createTenant.execute({ name: "Other", slug: "other", caller: caller("platform-1") });
-    await useCases.acceptInvite.execute({ code: other.adminInvite.code, caller: caller("user-2") });
+    await useCases.createTenant.execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("user-2") });
 
     expect((await list.execute({ userId: "user-1" })).items).toHaveLength(1);
     await expect(list.execute({ userId: "nobody" })).resolves.toEqual({ items: [], nextCursor: null, identityPending: false });

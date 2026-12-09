@@ -21,9 +21,12 @@ beforeAll(async () => {
     ["alpha", "tenant-admin"],
     ["beta", "trader"],
   ] as const) {
-    const { tenant, adminInvite } = await h.useCases.createTenant.execute({ name: slug.toUpperCase(), slug, caller: caller("platform-1") });
-    const invite = role === "trader" ? await h.useCases.createInvite.execute({ tenantId: tenant.id, role, maxUses: 1, expiresInHours: 1, caller: caller("x") }) : adminInvite;
-    await h.useCases.acceptInvite.execute({ code: invite.code, caller: caller("multi") });
+    const creator = role === "tenant-admin" ? "multi" : "x";
+    const { tenant } = await h.useCases.createTenant.execute({ name: slug.toUpperCase(), slug, emailVerified: true, caller: caller(creator) });
+    if (role === "trader") {
+      const invite = await h.useCases.createInvite.execute({ tenantId: tenant.id, role, maxUses: 1, expiresInHours: 1, caller: caller("x") });
+      await h.useCases.acceptInvite.execute({ code: invite.code, caller: caller("multi") });
+    }
     tenantIds.push(tenant.id);
     h.clock.tick();
   }

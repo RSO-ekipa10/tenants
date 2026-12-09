@@ -16,7 +16,7 @@ describe("ListTenants", () => {
     const core = createCore();
     for (const slug of slugs) {
       core.clock.tick();
-      await core.useCases.createTenant.execute({ name: slug.toUpperCase(), slug, caller: caller("platform-1") });
+      await core.useCases.createTenant.execute({ name: slug.toUpperCase(), slug, emailVerified: true, caller: caller("platform-1") });
     }
     return core;
   }
@@ -127,8 +127,7 @@ describe("GetMe", () => {
 
   it("says the identity provider is behind until the worker has reconciled the user", async () => {
     const core = createCore();
-    const { tenant, adminInvite } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
-    await core.useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+    const { tenant } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
     const me = () => core.useCases.getMe.execute({ userId: "founder", tokenTenantId: null, tokenRoles: [] });
 
     await expect(me()).resolves.toMatchObject({ identityPending: true });
@@ -139,8 +138,7 @@ describe("GetMe", () => {
 
   it("asks for a token refresh right after a join, and no more once the token has caught up", async () => {
     const core = createCore();
-    const { tenant, adminInvite } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
-    await core.useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+    const { tenant } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
     const me = (tokenTenantId: string | null, tokenRoles: string[]) => core.useCases.getMe.execute({ userId: "founder", tokenTenantId, tokenRoles });
 
     await expect(me(null, [])).resolves.toMatchObject({ tenantId: tenant.id, role: "tenant-admin", tokenNeedsRefresh: true });
@@ -151,8 +149,7 @@ describe("GetMe", () => {
   it("shows nothing to a token without an organization when the user is in two tenants", async () => {
     const core = createCore();
     for (const slug of ["acme", "zenith"]) {
-      const { adminInvite } = await core.useCases.createTenant.execute({ name: slug, slug, caller: caller("platform-1") });
-      await core.useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+      await core.useCases.createTenant.execute({ name: slug, slug, emailVerified: true, caller: caller("founder") });
     }
 
     await expect(core.useCases.getMe.execute({ userId: "founder", tokenTenantId: null, tokenRoles: [] })).resolves.toMatchObject({
@@ -173,7 +170,7 @@ describe("GetMe", () => {
 describe("CreateInvite and ListMembers", () => {
   it("issues invites for a tenant that exists", async () => {
     const core = createCore();
-    const { tenant } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const { tenant } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
     const create = (fields: { tenantId?: string; maxUses?: number }) =>
       core.useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 3, expiresInHours: 2, caller: caller(), ...fields });
 
@@ -184,8 +181,7 @@ describe("CreateInvite and ListMembers", () => {
 
   it("lists members in the order they joined, a page at a time", async () => {
     const { useCases, clock } = createCore();
-    const { tenant, adminInvite } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
-    await useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+    const { tenant } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
     const invite = await useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 10, expiresInHours: 5, caller: caller("founder") });
     // Joined in this order, but sorted the other way by id: the join time decides.
     for (const user of ["u-3", "u-2", "u-1"]) {
@@ -237,7 +233,8 @@ describe("MemoryStore", () => {
 
   it("refuses an invite code twice, and a use beyond the last or of an unknown invite", async () => {
     const core = createCore();
-    const { tenant: acme } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller() });
+    const { tenant: acme } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller() });
+    await core.useCases.createInvite.execute({ tenantId: acme.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller() });
     const [invite] = core.store.snapshot().invites;
     if (!invite) throw new Error("the tenant has no invite");
     const { invites } = core.store.repositories;

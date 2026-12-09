@@ -48,8 +48,6 @@ export interface Config {
   marketsUrl: string | null;
   /** Null when Keycloak or markets is not configured, which only APP_ENV=local allows. */
   marketsClient: MarketsClientConfig | null;
-  /** How long the admin invite of a new tenant stays usable. */
-  adminInviteTtlHours: number;
   /** The relay's pause between two looks at an empty outbox. */
   outboxPollMs: number;
   /** The identity-sync worker's pause between two looks at a queue with nothing due. */
@@ -172,7 +170,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     keycloak,
     marketsUrl,
     marketsClient,
-    adminInviteTtlHours: integer("INVITE_ADMIN_TTL_HOURS", 168, 1, 720),
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
     identitySyncPollMs: integer("IDENTITY_SYNC_POLL_MS", 500, 50, 60_000),
     // Locally nothing routes to the service, so nothing has to drain.

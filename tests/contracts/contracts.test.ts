@@ -110,8 +110,7 @@ describe("contracts/asyncapi.yaml", () => {
 
   it("accepts every event the use cases put into the outbox", async () => {
     const { useCases, store } = createCore();
-    const { tenant, adminInvite } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
-    await useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+    const { tenant } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
     const invite = await useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
     await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") });
     await useCases.changeMemberRole.execute({ tenantId: tenant.id, userId: "user-1", role: "tenant-admin", caller: caller("founder") });

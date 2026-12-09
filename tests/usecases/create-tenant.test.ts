@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { hashInviteCode } from "../../src/domain/invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import { Conflict, ValidationFailed } from "../../src/usecases/errors.js";
 import { caller, createCore, storeFailingAtCommit } from "../support/harness.js";
@@ -7,48 +6,65 @@ import { caller, createCore, storeFailingAtCommit } from "../support/harness.js"
 const EMPTY = { tenants: [], memberships: [], invites: [], outbox: [], identitySync: [] };
 
 describe("CreateTenant", () => {
-  it("stores the tenant, a one-time admin invite, TenantCreated and its identity-sync item together", async () => {
+  it("stores the tenant, its creator as tenant admin, both events and both identity-sync items together", async () => {
     const { useCases, store } = createCore();
 
-    const { tenant, adminInvite } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
+    const { tenant, membership } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
 
-    expect(tenant).toMatchObject({ name: "Acme", slug: "acme", status: "active", createdBy: "platform-1" });
-    // 168 hours of the harness.
-    expect(adminInvite).toMatchObject({ role: "tenant-admin", maxUses: 1, expiresAt: new Date("2026-11-08T10:00:00.000Z") });
+    expect(tenant).toMatchObject({ name: "Acme", slug: "acme", status: "active", createdBy: "founder" });
+    expect(membership).toEqual({ tenantId: tenant.id, userId: "founder", role: "tenant-admin", joinedAt: tenant.createdAt, updatedAt: tenant.createdAt });
 
     const state = store.snapshot();
     expect(state.tenants).toEqual([tenant]);
-    expect(state.invites).toEqual([
-      expect.objectContaining({ codeHash: hashInviteCode(adminInvite.code), tenantId: tenant.id, role: "tenant-admin", maxUses: 1, uses: 0 }),
-    ]);
-    expect(JSON.stringify(state)).not.toContain(adminInvite.code);
-    expect(state.outbox).toEqual([
-      expect.objectContaining({
-        aggregateId: tenant.id,
-        subject: `chance.tenants.TenantCreated.${tenant.id}`,
-        type: "si.chance.tenants.TenantCreated.v1",
-        publishedAt: null,
-        attempts: 0,
-        lastError: null,
-      }),
+    expect(state.memberships).toEqual([membership]);
+    expect(state.invites).toEqual([]);
+    expect(state.outbox.map(({ subject, aggregateId }) => ({ subject, aggregateId }))).toEqual([
+      { subject: `chance.tenants.TenantCreated.${tenant.id}`, aggregateId: tenant.id },
+      { subject: `chance.tenants.MemberJoined.${tenant.id}`, aggregateId: "founder" },
     ]);
     expect(state.outbox[0]?.payload).toMatchObject({
+      type: "si.chance.tenants.TenantCreated.v1",
       tenantid: tenant.id,
       correlationid: "corr-1",
       causationid: "req-1",
       data: { tenantId: tenant.id, name: "Acme", slug: "acme" },
     });
+    expect(state.outbox[1]?.payload).toMatchObject({
+      type: "si.chance.tenants.MemberJoined.v1",
+      data: { tenantId: tenant.id, userId: "founder", role: "tenant-admin", via: "created" },
+    });
+    expect(state.outbox[0]?.id).not.toEqual(state.outbox[1]?.id);
     expect(state.identitySync).toEqual([
-      expect.objectContaining({ key: `tenant/${tenant.id}`, kind: "tenant", target: tenant.id, dueAt: tenant.createdAt, leaseUntil: null, attempts: 0 }),
+      expect.objectContaining({ key: `tenant/${tenant.id}`, kind: "tenant", target: tenant.id, leaseUntil: null, attempts: 0 }),
+      expect.objectContaining({ key: "member/founder", kind: "member", target: "founder", leaseUntil: null, attempts: 0 }),
     ]);
+  });
+
+  it("gives the creator the organization in the identity provider once the worker ran", async () => {
+    const { useCases, identity, identitySync } = createCore();
+    const { tenant } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+
+    await identitySync.runOnce();
+
+    expect(identity.roleOf(tenant.id, "founder")).toBe("tenant-admin");
+  });
+
+  it("refuses a caller whose e-mail address is not verified and writes nothing", async () => {
+    const { useCases, store } = createCore();
+
+    await expect(useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: false, caller: caller() })).rejects.toMatchObject({
+      kind: "forbidden",
+      code: "email_not_verified",
+    });
+    expect(store.snapshot()).toEqual(EMPTY);
   });
 
   it("refuses a slug that is taken and changes nothing", async () => {
     const { useCases, store } = createCore();
-    await useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller() });
+    await useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller() });
     const before = store.snapshot();
 
-    await expect(useCases.createTenant.execute({ name: "Other", slug: "acme", caller: caller() })).rejects.toMatchObject({
+    await expect(useCases.createTenant.execute({ name: "Other", slug: "acme", emailVerified: true, caller: caller("other") })).rejects.toMatchObject({
       kind: "conflict",
       code: "slug_taken",
     });
@@ -63,44 +79,35 @@ describe("CreateTenant", () => {
     tenants.findBySlug = async (slug) => {
       if (raced) return findBySlug(slug);
       raced = true;
-      await useCases.createTenant.execute({ name: "Winner", slug, caller: caller() });
+      await useCases.createTenant.execute({ name: "Winner", slug, emailVerified: true, caller: caller("winner") });
       return null;
     };
 
-    await expect(useCases.createTenant.execute({ name: "Loser", slug: "race", caller: caller() })).rejects.toBeInstanceOf(Conflict);
+    await expect(useCases.createTenant.execute({ name: "Loser", slug: "race", emailVerified: true, caller: caller("loser") })).rejects.toBeInstanceOf(Conflict);
 
     const state = store.snapshot();
     expect(state.tenants.map((tenant) => tenant.name)).toEqual(["Winner"]);
-    expect(state.invites).toHaveLength(1);
-    expect(state.outbox).toHaveLength(1);
-    expect(state.identitySync).toHaveLength(1);
+    expect(state.memberships.map((membership) => membership.userId)).toEqual(["winner"]);
+    expect(state.outbox).toHaveLength(2);
+    expect(state.identitySync.map((item) => item.key)).not.toContain("member/loser");
   });
 
   it("writes nothing when the transaction fails", async () => {
     const core = createCore();
-    const create = new CreateTenant({ ...core.deps, store: storeFailingAtCommit(core.store) }, 168);
+    const create = new CreateTenant({ ...core.deps, store: storeFailingAtCommit(core.store) });
 
-    await expect(create.execute({ name: "Acme", slug: "acme", caller: caller() })).rejects.toThrow("database is down");
+    await expect(create.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller() })).rejects.toThrow("database is down");
     expect(core.store.snapshot()).toEqual(EMPTY);
   });
 
   it("reports a bad slug or name as a validation error of that field", async () => {
     const { useCases, store } = createCore();
 
-    await expect(useCases.createTenant.execute({ name: "Acme", slug: "-acme-", caller: caller() })).rejects.toBeInstanceOf(ValidationFailed);
-    await expect(useCases.createTenant.execute({ name: "  ", slug: "acme", caller: caller() })).rejects.toMatchObject({
+    await expect(useCases.createTenant.execute({ name: "Acme", slug: "-acme-", emailVerified: true, caller: caller() })).rejects.toBeInstanceOf(ValidationFailed);
+    await expect(useCases.createTenant.execute({ name: "  ", slug: "acme", emailVerified: true, caller: caller() })).rejects.toMatchObject({
       kind: "validation",
       fields: [expect.objectContaining({ field: "name" })],
     });
     expect(store.snapshot()).toEqual(EMPTY);
-  });
-
-  it("uses the admin invite lifetime it is given", async () => {
-    const core = createCore();
-    const create = new CreateTenant(core.deps, 2);
-
-    const { adminInvite } = await create.execute({ name: "Acme", slug: "acme", caller: caller() });
-
-    expect(adminInvite.expiresAt).toEqual(new Date("2026-11-01T12:00:00.000Z"));
   });
 });

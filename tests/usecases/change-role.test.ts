@@ -9,8 +9,7 @@ import { caller, createCore, storeFailingAtCommit, storeWaitingBeforeTransaction
 async function acme() {
   const core = createCore();
   const { useCases } = core;
-  const { tenant, adminInvite } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", caller: caller("platform-1") });
-  await useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("admin-1") });
+  const { tenant } = await useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("admin-1") });
   const invite = await useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 5, expiresInHours: 24, caller: caller("admin-1") });
   await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") });
 

@@ -359,8 +359,7 @@ describe("KeycloakIdentityProvider", () => {
     const reconcile = new ReconcileIdentity({ store: core.store, identity });
     const tenants: string[] = [];
     for (const slug of ["acme", "globex"]) {
-      const { tenant, adminInvite } = await core.useCases.createTenant.execute({ name: slug, slug, caller: caller("platform-1") });
-      await core.useCases.acceptInvite.execute({ code: adminInvite.code, caller: caller("founder") });
+      const { tenant } = await core.useCases.createTenant.execute({ name: slug, slug, emailVerified: true, caller: caller("founder") });
       tenants.push(tenant.id);
     }
     const [first = "", second = ""] = tenants;

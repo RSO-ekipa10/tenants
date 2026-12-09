@@ -3,7 +3,7 @@ import { DEFAULT_LEASE_MS, IdentitySyncWorker } from "../../src/adapters/identit
 import type { IdentitySyncWorkerOptions, ItemReconciler } from "../../src/adapters/identity-sync/worker.js";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
 import type { IdentitySyncItem, IdentitySyncQueue } from "../../src/usecases/ports.js";
-import { RecordingLogger, TestClock, caller, createCore } from "../support/harness.js";
+import { RecordingLogger, TestClock, createCore, insertBareTenant } from "../support/harness.js";
 
 /** `count` tenants, one millisecond apart, each with a queued item; nothing reconciled yet. */
 async function withTenants(count: number) {
@@ -11,7 +11,8 @@ async function withTenants(count: number) {
   const ids: string[] = [];
   for (let n = 1; n <= count; n += 1) {
     core.clock.tick();
-    const { tenant } = await core.useCases.createTenant.execute({ name: `Tenant ${n}`, slug: `tenant-${n}`, caller: caller("platform-1") });
+    const tenant = await insertBareTenant(core, `tenant-${n}`);
+    await core.store.transaction((repositories) => repositories.identitySync.enqueue("tenant", tenant.id, core.clock.now()));
     ids.push(tenant.id);
   }
   const workerWith = (options: Partial<IdentitySyncWorkerOptions> = {}) =>

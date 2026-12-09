@@ -1,9 +1,16 @@
 import { newInvite } from "../domain/invite.js";
 import type { Role } from "../domain/role.js";
-import type { IssuedInvite } from "./create-tenant.js";
 import { guardDomain } from "./errors.js";
 import type { Caller, UseCaseDeps } from "./ports.js";
 import { tenantNotFound } from "./support.js";
+
+export interface IssuedInvite {
+  /** Only in this answer: the store keeps the hash. */
+  code: string;
+  role: Role;
+  maxUses: number;
+  expiresAt: Date;
+}
 
 export interface CreateInviteInput {
   tenantId: string;

@@ -9,9 +9,9 @@ info:
     - A user may belong to several organizations, one membership in each with a role of its own. A token names one
       organization or none (the web app signs in with the scope `chance-organization:<alias>`). The tenant of a
       tenant-scoped call comes from the token only (claim `organization`), never from the request: a tenant-scoped
-      path whose `{id}` is not the token's tenant answers `404`. `GET /v1/me/organizations`,
+      path whose `{id}` is not the token's tenant answers `404`. `POST /v1/tenants`, `GET /v1/me/organizations`,
       `POST /v1/invites/{code}/accept` and `POST /v1/share-joins` also work with a token without an organization:
-      that is how a user finds and joins the organizations to sign in to.
+      that is how a user creates, finds and joins the organizations to sign in to.
     - The role in an organization is a group of that organization in the identity provider (`tenant-admin` or
       `trader`); tenant roles are never realm roles.
     - Errors are RFC 9457 `application/problem+json`.
@@ -44,11 +44,12 @@ paths:
     post:
       tags: [Tenants]
       operationId: createTenant
-      summary: Create a tenant and its first admin invite
+      summary: Create a tenant and become its tenant admin
       description: |
-        Platform admin only. The tenant, a one-time `tenant-admin` invite, the event TenantCreated and an
-        identity-sync item for its organization are stored in one transaction; the worker creates the organization
-        afterwards. The invite code is in this answer and nowhere else.
+        Any signed-in user whose token says `email_verified: true`, also without an organization. The tenant, the
+        caller's membership as `tenant-admin`, the events TenantCreated and MemberJoined (`via` `created`) and the
+        identity-sync items of the organization and of the caller are stored in one transaction; the worker updates
+        the identity provider afterwards, and the caller then signs in again for the new organization.
       requestBody:
         required: true
         content:
@@ -67,7 +68,11 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/Forbidden'
+          description: The e-mail address of the token is not verified (code `email_not_verified`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '409':
           description: The slug is taken
           content:
@@ -594,12 +599,12 @@ components:
           format: date-time
     CreateTenantResponse:
       type: object
-      required: [tenant, adminInvite]
+      required: [tenant, membership]
       properties:
         tenant:
           $ref: '#/components/schemas/Tenant'
-        adminInvite:
-          $ref: '#/components/schemas/Invite'
+        membership:
+          $ref: '#/components/schemas/Membership'
     TenantPage:
       type: object
       required: [items, nextCursor]
