@@ -156,12 +156,17 @@ export function repositoriesOver(db: Queryable): Repositories {
         const { rows } = await db.query<TenantRow>("SELECT * FROM shared.tenants WHERE slug = $1", [slug]);
         return first(rows, toTenant);
       },
-      async list(limit, after) {
-        const { rows } = await db.query<TenantRow>(
-          `SELECT * FROM shared.tenants WHERE ${AFTER("created_at, id", "uuid", 1)} ORDER BY created_at, id LIMIT $3`,
-          [after?.at ?? null, after?.key ?? null, limit],
+      async list(limit, after, status) {
+        // The count per row of the page in the same statement; the memberships' primary key starts with tenant_id.
+        const { rows } = await db.query<TenantRow & { member_count: number }>(
+          `SELECT t.*, (SELECT count(*)::int FROM shared.memberships m WHERE m.tenant_id = t.id) AS member_count
+             FROM shared.tenants t
+            WHERE ($4::text IS NULL OR t.status = $4) AND ${AFTER("t.created_at, t.id", "uuid", 1)}
+            ORDER BY t.created_at, t.id
+            LIMIT $3`,
+          [after?.at ?? null, after?.key ?? null, limit, status],
         );
-        return rows.map(toTenant);
+        return rows.map((row) => ({ tenant: toTenant(row), memberCount: row.member_count }));
       },
       async updateStatus(tenant) {
         await db.query("UPDATE shared.tenants SET status = $2, status_version = $3, suspended_at = $4, suspended_reason = $5 WHERE id = $1", [
@@ -205,13 +210,13 @@ export function repositoriesOver(db: Queryable): Repositories {
         );
         return rows.map((row) => ({ membership: toMembership(row), tenant: toTenant({ ...row.tenant, created_at: new Date(row.tenant.created_at) }) }));
       },
-      async list(tenantId, limit, after) {
+      async list(tenantId, limit, after, role) {
         const { rows } = await db.query<MembershipRow>(
           `SELECT * FROM shared.memberships
-            WHERE tenant_id = $1 AND ${AFTER("joined_at, user_id", "text", 2)}
+            WHERE tenant_id = $1 AND ($5::text IS NULL OR role = $5) AND ${AFTER("joined_at, user_id", "text", 2)}
             ORDER BY joined_at, user_id
             LIMIT $4`,
-          [tenantId, after?.at ?? null, after?.key ?? null, limit],
+          [tenantId, after?.at ?? null, after?.key ?? null, limit, role],
         );
         return rows.map(toMembership);
       },

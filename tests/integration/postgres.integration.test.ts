@@ -307,6 +307,20 @@ describe("use cases over PostgreSQL", () => {
     await expect(pool.query("UPDATE shared.tenants SET status = 'suspended' WHERE id = $1", [tenant.id])).rejects.toThrow(/tenants_suspension_complete/);
   });
 
+  it("list tenants with member counts and a status filter, and members of one role", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+    const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "trader", maxUses: 5, expiresInHours: 1, caller: caller("founder") });
+    await new AcceptInvite(deps).execute({ code: invite.code, caller: caller("trader-1") });
+    await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Empty", slug: "empty", emailVerified: true, caller: caller("solo") });
+    await new SuspendTenant(deps).execute({ tenantId: tenant.id, reason: "Spam", caller: caller("platform-1") });
+
+    const all = await store.repositories.tenants.list(10, null, null);
+    expect(all.map(({ tenant: row, memberCount }) => [row.slug, memberCount])).toEqual([["acme", 2], ["empty", 1]]);
+    expect((await store.repositories.tenants.list(10, null, "suspended")).map(({ tenant: row }) => row.slug)).toEqual(["acme"]);
+    expect((await store.repositories.memberships.list(tenant.id, 10, null, "trader")).map((member) => member.userId)).toEqual(["trader-1"]);
+  });
+
   it("count the creations of the last hour and name the oldest", async () => {
     const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
     await store.transaction(async (r) => {
@@ -464,7 +478,7 @@ describe("use cases over PostgreSQL", () => {
     let cursor: string | undefined;
     do {
       const page = await list.execute({ limit: 2, cursor });
-      seen.push(...page.items.map((tenant) => tenant.slug));
+      seen.push(...page.items.map(({ tenant }) => tenant.slug));
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
     expect(seen).toEqual(["alpha", "bravo", "charlie", "delta", "echo"]);

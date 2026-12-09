@@ -2,7 +2,7 @@ import type { CloudEvent } from "../domain/events.js";
 import type { InviteCode } from "../domain/invite.js";
 import type { Membership } from "../domain/membership.js";
 import type { Role } from "../domain/role.js";
-import type { Tenant } from "../domain/tenant.js";
+import type { Tenant, TenantStatus } from "../domain/tenant.js";
 
 // What the use cases need from outside; the adapters implement it (ADR-001).
 
@@ -29,8 +29,8 @@ export interface TenantRepository {
    */
   findById(id: string, options?: { lock: boolean }): Promise<Tenant | null>;
   findBySlug(slug: string): Promise<Tenant | null>;
-  /** Oldest first, by (createdAt, id). */
-  list(limit: number, after: Keyset | null): Promise<Tenant[]>;
+  /** Oldest first, by (createdAt, id), each with its number of members; only one status when it is given. */
+  list(limit: number, after: Keyset | null, status: TenantStatus | null): Promise<TenantSummary[]>;
   /** Writes the status fields of the tenant (status, statusVersion, suspendedAt, suspendedReason); the rest stays. */
   updateStatus(tenant: Tenant): Promise<void>;
   /**
@@ -44,6 +44,12 @@ export interface TenantRepository {
   countCreatedSince(since: Date): Promise<{ count: number; oldest: Date | null }>;
 }
 
+/** A tenant as the platform admin's list shows it. */
+export interface TenantSummary {
+  tenant: Tenant;
+  memberCount: number;
+}
+
 /** A membership of a user and its tenant. */
 export interface UserOrganization {
   membership: Membership;
@@ -54,8 +60,8 @@ export interface MembershipRepository {
   find(tenantId: string, userId: string): Promise<Membership | null>;
   /** A user's memberships with their tenants, oldest first, by (joinedAt, tenantId). */
   listByUser(userId: string, limit: number, after: Keyset | null): Promise<UserOrganization[]>;
-  /** A tenant's members, oldest first, by (joinedAt, userId). */
-  list(tenantId: string, limit: number, after: Keyset | null): Promise<Membership[]>;
+  /** A tenant's members, oldest first, by (joinedAt, userId); only those of one role when it is given. */
+  list(tenantId: string, limit: number, after: Keyset | null, role: Role | null): Promise<Membership[]>;
   countAdmins(tenantId: string): Promise<number>;
   /** Rejects with Conflict("already_member") when the user is in this tenant already. */
   insert(membership: Membership): Promise<void>;

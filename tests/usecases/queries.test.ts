@@ -27,7 +27,7 @@ describe("ListTenants", () => {
     let cursor: string | undefined;
     do {
       const page = await useCases.listTenants.execute({ limit: 2, cursor });
-      slugs.push(page.items.map((tenant) => tenant.slug));
+      slugs.push(page.items.map(({ tenant }) => tenant.slug));
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
 
@@ -119,6 +119,7 @@ describe("GetMe", () => {
       userId: "user-1",
       tenantId: null,
       role: null,
+      tenantStatus: null,
       tokenTenantId: null,
       tokenNeedsRefresh: false,
       identityPending: false,

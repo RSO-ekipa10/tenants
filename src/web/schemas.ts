@@ -52,6 +52,8 @@ const invite = {
   properties: { code: text, role, maxUses: { type: "integer" }, expiresAt: dateTime },
 } as const;
 
+const tenantListItem = { type: "object", properties: { ...tenant.properties, memberCount: { type: "integer" } } } as const;
+
 const member = {
   type: "object",
   properties: { userId: text, role, joinedAt: dateTime },
@@ -59,7 +61,7 @@ const member = {
 
 const organization = {
   type: "object",
-  properties: { alias: text, tenantId: uuid, name: text, slug: text, role, joinedAt: dateTime },
+  properties: { alias: text, tenantId: uuid, name: text, slug: text, role, joinedAt: dateTime, status: { type: "string", enum: ["active", "suspended"] } },
 } as const;
 
 const membership = {
@@ -94,8 +96,8 @@ export const schemas = {
     response: { 201: { type: "object", properties: { tenant, membership } }, ...errorResponses },
   },
   listTenants: {
-    querystring: pageQuery,
-    response: { 200: pageOf(tenant), ...errorResponses },
+    querystring: { ...pageQuery, properties: { ...pageQuery.properties, status: { type: "string", enum: ["active", "suspended"] } } },
+    response: { 200: pageOf(tenantListItem), ...errorResponses },
   },
   suspendTenant: {
     params: tenantIdParams,
@@ -119,6 +121,7 @@ export const schemas = {
           userId: text,
           tenantId: nullableText,
           role: { type: ["string", "null"], enum: ["trader", "tenant-admin", null] },
+          tenantStatus: { type: ["string", "null"], enum: ["active", "suspended", null] },
           tokenTenantId: nullableText,
           tokenNeedsRefresh: { type: "boolean" },
           identityPending: { type: "boolean" },
@@ -149,7 +152,7 @@ export const schemas = {
   },
   listMembers: {
     params: tenantIdParams,
-    querystring: pageQuery,
+    querystring: { ...pageQuery, properties: { ...pageQuery.properties, role } },
     response: { 200: pageOf(member), ...errorResponses },
   },
   changeMemberRole: {

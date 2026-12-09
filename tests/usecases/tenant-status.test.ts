@@ -104,3 +104,31 @@ describe("a suspended tenant", () => {
     await expect(useCases.acceptInvite.execute({ code: invite.code, caller: caller("newcomer") })).resolves.toMatchObject({ role: "trader" });
   });
 });
+
+describe("what the platform admin and the members see", () => {
+  it("lists the tenants with their member counts, or only those of one status", async () => {
+    const { useCases, suspend, tenant } = await acme();
+    const { tenant: other } = await useCases.createTenant.execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("solo") });
+    await suspend();
+
+    const all = await useCases.listTenants.execute({});
+    expect(all.items.map(({ tenant: row, memberCount }) => [row.slug, row.status, memberCount])).toEqual([
+      ["acme", "suspended", 2],
+      ["other", "active", 1],
+    ]);
+    await expect(useCases.listTenants.execute({ status: "active" })).resolves.toMatchObject({ items: [{ tenant: { id: other.id } }] });
+    await expect(useCases.listTenants.execute({ status: "suspended" })).resolves.toMatchObject({ items: [{ tenant: { id: tenant.id } }] });
+  });
+
+  it("lists the members of one role, and shows the tenant's status in /v1/me and in the organizations", async () => {
+    const { useCases, suspend, tenant } = await acme();
+    await suspend();
+
+    await expect(useCases.listMembers.execute({ tenantId: tenant.id, role: "tenant-admin" })).resolves.toMatchObject({ items: [{ userId: "founder" }] });
+    await expect(useCases.listMembers.execute({ tenantId: tenant.id, role: "trader" })).resolves.toMatchObject({ items: [{ userId: "trader-1" }] });
+    await expect(useCases.getMe.execute({ userId: "trader-1", tokenTenantId: tenant.id, tokenRoles: ["trader"] })).resolves.toMatchObject({
+      tenantStatus: "suspended",
+    });
+    await expect(useCases.listMyOrganizations.execute({ userId: "trader-1" })).resolves.toMatchObject({ items: [{ status: "suspended" }] });
+  });
+});

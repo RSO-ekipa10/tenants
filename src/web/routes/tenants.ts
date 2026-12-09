@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { Membership } from "../../domain/membership.js";
 import type { Role } from "../../domain/role.js";
-import type { Tenant } from "../../domain/tenant.js";
+import type { Tenant, TenantStatus } from "../../domain/tenant.js";
 import type { IssuedInvite } from "../../usecases/create-invite.js";
 import { platformAdminHook, requireAuth, requireTenantAdmin, tenantAdminHook } from "../auth.js";
 import type { RequestHook } from "../auth.js";
@@ -48,6 +48,14 @@ interface PageQuery {
   cursor?: string;
 }
 
+interface TenantPageQuery extends PageQuery {
+  status?: TenantStatus;
+}
+
+interface MemberPageQuery extends PageQuery {
+  role?: Role;
+}
+
 interface InviteBody {
   role?: Role;
   maxUses?: number;
@@ -67,12 +75,12 @@ export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, a
     return reply.code(201).send({ tenant: tenantBody(tenant), membership: membershipBody(membership) });
   });
 
-  app.get<{ Querystring: PageQuery }>(
+  app.get<{ Querystring: TenantPageQuery }>(
     "/v1/tenants",
     { schema: schemas.listTenants, onRequest: authenticate, preValidation: platformAdminHook },
     async (request) => {
       const page = await useCases.listTenants.execute(request.query);
-      return { items: page.items.map(tenantBody), nextCursor: page.nextCursor };
+      return { items: page.items.map(({ tenant, memberCount }) => ({ ...tenantBody(tenant), memberCount })), nextCursor: page.nextCursor };
     },
   );
 
@@ -103,7 +111,7 @@ export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, a
     },
   );
 
-  app.get<{ Params: { id: string }; Querystring: PageQuery }>(
+  app.get<{ Params: { id: string }; Querystring: MemberPageQuery }>(
     "/v1/tenants/:id/members",
     { schema: schemas.listMembers, onRequest: authenticate, preValidation: tenantAdminHook },
     async (request) => {

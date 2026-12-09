@@ -1,5 +1,6 @@
 import type { Membership } from "../domain/membership.js";
 import type { Role } from "../domain/role.js";
+import type { TenantStatus } from "../domain/tenant.js";
 import type { Store } from "./ports.js";
 import { identitySyncKey } from "./support.js";
 
@@ -15,6 +16,8 @@ export interface Me {
   userId: string;
   tenantId: string | null;
   role: Role | null;
+  /** Of the tenant above; a suspended one can be read, not changed. */
+  tenantStatus: TenantStatus | null;
   tokenTenantId: string | null;
   /** The token's tenant or role is not what the database says: the UI renews the token. */
   tokenNeedsRefresh: boolean;
@@ -42,10 +45,12 @@ export class GetMe {
     const membership = await this.membershipFor(input);
     const tenantId = membership?.tenantId ?? null;
     const role = membership?.role ?? null;
+    const tenant = tenantId === null ? null : await this.store.repositories.tenants.findById(tenantId);
     return {
       userId: input.userId,
       tenantId,
       role,
+      tenantStatus: tenant?.status ?? null,
       tokenTenantId: input.tokenTenantId,
       tokenNeedsRefresh: tenantId !== input.tokenTenantId || role !== tokenMembershipRole(input.tokenRoles),
       identityPending: await this.store.isIdentitySyncPending(identitySyncKey("member", input.userId)),

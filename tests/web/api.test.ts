@@ -254,6 +254,25 @@ describe("suspending tenants", () => {
     expect((await call("POST", `/v1/tenants/${id}/invites`, { token: owner })).status).toBe(201);
   });
 
+  it("lists tenants with their member count, filtered by status, and members filtered by role", async () => {
+    const created = await call("POST", "/v1/tenants", { token: { sub: "lister", claims: VERIFIED }, body: { name: "Massive Dynamic", slug: "massive" } });
+    const id = created.body?.["tenant"].id as string;
+    await call("POST", `/v1/tenants/${id}/suspend`, { token: PLATFORM, body: { reason: "Checked" } });
+
+    const suspended = await call("GET", "/v1/tenants?status=suspended&limit=100", { token: PLATFORM });
+    expect(suspended.body?.["items"]).toContainEqual(expect.objectContaining({ id, status: "suspended", memberCount: 1, createdBy: "lister" }));
+    expect((suspended.body?.["items"] as { status: string }[]).every((item) => item.status === "suspended")).toBe(true);
+    expectContract("/v1/tenants", "get", suspended);
+    expect(fieldsOf(await call("GET", "/v1/tenants?status=gone", { token: PLATFORM }))).toEqual(["status"]);
+
+    const owner: TokenOptions = { sub: "lister", roles: ["tenant-admin"], organization: [id] };
+    const admins = await call("GET", `/v1/tenants/${id}/members?role=tenant-admin&limit=2`, { token: owner });
+    expect(admins.body).toEqual({ items: [{ userId: "lister", role: "tenant-admin", joinedAt: expect.any(String) }], nextCursor: null });
+    expectContract("/v1/tenants/{id}/members", "get", admins);
+    expect((await call("GET", `/v1/tenants/${id}/members?role=trader`, { token: owner })).body).toEqual({ items: [], nextCursor: null });
+    expect((await call("GET", "/v1/me", { token: owner })).body).toMatchObject({ tenantStatus: "suspended" });
+  });
+
   it("answers 400 for a missing or empty reason and 404 for an unknown tenant", async () => {
     const unknown = "00000000-0000-7000-8000-0000000000fe";
     expect(fieldsOf(await call("POST", `/v1/tenants/${unknown}/suspend`, { token: PLATFORM, body: {} }))).toEqual(["reason"]);
@@ -316,7 +335,7 @@ describe("a tenant's own endpoints", () => {
 
   it("makes the creator its tenant admin, and /v1/me says the token is behind", async () => {
     const stale = await call("GET", "/v1/me", { token: { sub: "founder" } });
-    expect(stale.body).toEqual({ userId: "founder", tenantId, role: "tenant-admin", tokenTenantId: null, tokenNeedsRefresh: true, identityPending: true });
+    expect(stale.body).toEqual({ userId: "founder", tenantId, role: "tenant-admin", tenantStatus: "active", tokenTenantId: null, tokenNeedsRefresh: true, identityPending: true });
     expectContract("/v1/me", "get", stale);
 
     const renewed = await call("GET", "/v1/me", { token: admin() });

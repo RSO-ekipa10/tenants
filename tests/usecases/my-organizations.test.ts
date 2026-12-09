@@ -20,8 +20,8 @@ describe("ListMyOrganizations", () => {
     const page = await list.execute({ userId: "user-1" });
 
     expect(page.items).toEqual([
-      { alias: ids[0], tenantId: ids[0], name: "Org one", slug: "one", role: "tenant-admin", joinedAt: expect.any(Date) },
-      { alias: ids[1], tenantId: ids[1], name: "Org two", slug: "two", role: "tenant-admin", joinedAt: expect.any(Date) },
+      { alias: ids[0], tenantId: ids[0], name: "Org one", slug: "one", role: "tenant-admin", joinedAt: expect.any(Date), status: "active" },
+      { alias: ids[1], tenantId: ids[1], name: "Org two", slug: "two", role: "tenant-admin", joinedAt: expect.any(Date), status: "active" },
     ]);
     expect(page.nextCursor).toBeNull();
   });

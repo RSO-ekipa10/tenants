@@ -98,8 +98,17 @@ paths:
       tags: [Tenants]
       operationId: listTenants
       summary: List tenants
-      description: Platform admin only. Oldest first, with cursor pagination.
+      description: |
+        Platform admin only. Oldest first, with cursor pagination; each tenant with its creator, status and number of
+        members, so the platform admin can watch who creates what without reading any tenant's data.
       parameters:
+        - name: status
+          in: query
+          required: false
+          description: Only the tenants of this status
+          schema:
+            type: string
+            enum: [active, suspended]
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
       responses:
@@ -271,6 +280,12 @@ paths:
         provider keeps names and e-mails, and the web UI looks them up there.
       parameters:
         - $ref: '#/components/parameters/TenantId'
+        - name: role
+          in: query
+          required: false
+          description: Only the members of this role, e.g. `tenant-admin` with `limit=2` to learn whether there is only one
+          schema:
+            $ref: '#/components/schemas/Role'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
       responses:
@@ -721,13 +736,22 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/Tenant'
+            $ref: '#/components/schemas/TenantListItem'
         nextCursor:
           type: [string, 'null']
           description: Null on the last page
+    TenantListItem:
+      allOf:
+        - $ref: '#/components/schemas/Tenant'
+        - type: object
+          required: [memberCount]
+          properties:
+            memberCount:
+              type: integer
+              minimum: 0
     Me:
       type: object
-      required: [userId, tenantId, role, tokenTenantId, tokenNeedsRefresh, identityPending]
+      required: [userId, tenantId, role, tenantStatus, tokenTenantId, tokenNeedsRefresh, identityPending]
       properties:
         userId:
           type: string
@@ -739,6 +763,10 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Role'
             - type: 'null'
+        tenantStatus:
+          type: [string, 'null']
+          enum: [active, suspended, null]
+          description: Status of that tenant; a suspended one can be read but not changed
         tokenTenantId:
           type: [string, 'null']
           description: The tenant claim of the presented token
@@ -749,7 +777,7 @@ components:
           description: The user's last change is not in the identity provider yet; renew the token once it is false
     Organization:
       type: object
-      required: [alias, tenantId, name, slug, role, joinedAt]
+      required: [alias, tenantId, name, slug, role, joinedAt, status]
       properties:
         alias:
           type: string
@@ -767,6 +795,9 @@ components:
         joinedAt:
           type: string
           format: date-time
+        status:
+          type: string
+          enum: [active, suspended]
     OrganizationPage:
       type: object
       required: [items, nextCursor, identityPending]

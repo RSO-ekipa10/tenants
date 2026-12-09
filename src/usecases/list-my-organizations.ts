@@ -1,4 +1,5 @@
 import type { Role } from "../domain/role.js";
+import type { TenantStatus } from "../domain/tenant.js";
 import type { Store } from "./ports.js";
 import { identitySyncKey, readPage, tenantCursorKey } from "./support.js";
 import type { PageInput, PageOf } from "./support.js";
@@ -11,6 +12,7 @@ export interface MyOrganization {
   slug: string;
   role: Role;
   joinedAt: Date;
+  status: TenantStatus;
 }
 
 export interface MyOrganizationsPage extends PageOf<MyOrganization> {
@@ -37,6 +39,7 @@ export class ListMyOrganizations {
         slug: tenant.slug,
         role: membership.role,
         joinedAt: membership.joinedAt,
+        status: tenant.status,
       })),
       nextCursor: page.nextCursor,
       identityPending: await this.store.isIdentitySyncPending(identitySyncKey("member", input.userId)),
