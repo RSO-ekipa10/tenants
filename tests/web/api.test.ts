@@ -459,6 +459,47 @@ describe("a tenant's own endpoints", () => {
     expect((await call("GET", `/v1/tenants/${tenantId}/members`, { token: trader })).status).toBe(403);
     expect((await call("PUT", `/v1/tenants/${tenantId}/members/member-a/role`, { token: trader, body: { role: "tenant-admin" } })).status).toBe(403);
   });
+
+  it("answers 403 to an admin demoted after the token was issued, while the admin who did it carries on", async () => {
+    const invite = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin(), body: { role: "tenant-admin" } });
+    await call("POST", `/v1/invites/${invite.body?.["code"]}/accept`, { token: { sub: "demoted" } });
+    const members = `/v1/tenants/${tenantId}/members`;
+    // Still says tenant-admin: issued before the demotion and not renewed yet.
+    const stale: TokenOptions = { sub: "demoted", roles: ["tenant-admin"], organization: [tenantId] };
+    expect((await call("GET", members, { token: stale })).status).toBe(200);
+    expect((await call("PUT", `${members}/demoted/role`, { token: admin(), body: { role: "trader" } })).body).toMatchObject({ role: "trader" });
+
+    const backUp = await call("PUT", `${members}/demoted/role`, { token: stale, body: { role: "tenant-admin" } });
+    expect(backUp).toMatchObject({ status: 403, body: { code: "forbidden", type: "urn:chance:problem:forbidden", detail: "The tenant-admin role is required" } });
+    expectContract("/v1/tenants/{id}/members/{userId}/role", "put", backUp);
+    const otherDown = await call("PUT", `${members}/founder/role`, { token: stale, body: { role: "trader" } });
+    expect(otherDown).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    const newInvite = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: stale, body: { role: "tenant-admin" } });
+    expect(newInvite).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    expectContract("/v1/tenants/{id}/invites", "post", newInvite);
+    const listed = await call("GET", members, { token: stale });
+    expect(listed).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    expectContract("/v1/tenants/{id}/members", "get", listed);
+
+    expect(h.store.snapshot().memberships.filter((row) => row.tenantId === tenantId && ["demoted", "founder"].includes(row.userId))).toEqual([
+      expect.objectContaining({ userId: "founder", role: "tenant-admin" }),
+      expect.objectContaining({ userId: "demoted", role: "trader" }),
+    ]);
+    expect((await call("GET", members, { token: admin() })).status).toBe(200);
+    expect((await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin() })).status).toBe(201);
+  });
+
+  it("answers 403 to a token that names the tenant-admin role for someone who is no member", async () => {
+    const outsider: TokenOptions = { sub: "never-joined", roles: ["tenant-admin"], organization: [tenantId] };
+
+    for (const answer of [
+      await call("GET", `/v1/tenants/${tenantId}/members`, { token: outsider }),
+      await call("POST", `/v1/tenants/${tenantId}/invites`, { token: outsider }),
+      await call("PUT", `/v1/tenants/${tenantId}/members/founder/role`, { token: outsider, body: { role: "trader" } }),
+    ]) {
+      expect(answer).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    }
+  });
 });
 
 describe("crafted cursors", () => {
@@ -477,7 +518,7 @@ describe("crafted cursors", () => {
   it("answers 400 on the member list for a key that no user id can be", async () => {
     const created = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Cursors", slug: "cursors" } });
     const tenantId = created.body?.["tenant"].id as string;
-    const admin: TokenOptions = { sub: "cursor-admin", roles: ["tenant-admin"], organization: [tenantId] };
+    const admin: TokenOptions = { sub: "creator-1", roles: ["tenant-admin"], organization: [tenantId] };
 
     for (const key of ["", "nul\u0000", "x".repeat(256)]) {
       const answer = await call("GET", `/v1/tenants/${tenantId}/members?cursor=${forged({ a: at, k: key })}`, { token: admin });

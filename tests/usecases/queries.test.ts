@@ -171,7 +171,7 @@ describe("GetMe", () => {
 describe("CreateInvite and ListMembers", () => {
   it("issues invites for a tenant that exists", async () => {
     const core = createCore();
-    const { tenant } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
+    const { tenant } = await core.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller() });
     const create = (fields: { tenantId?: string; maxUses?: number }) =>
       core.useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 3, expiresInHours: 2, caller: caller(), ...fields });
 
@@ -190,12 +190,12 @@ describe("CreateInvite and ListMembers", () => {
       await useCases.acceptInvite.execute({ code: invite.code, caller: caller(user) });
     }
 
-    const first = await useCases.listMembers.execute({ tenantId: tenant.id, limit: 2 });
-    const rest = await useCases.listMembers.execute({ tenantId: tenant.id, limit: 2, cursor: first.nextCursor ?? undefined });
+    const first = await useCases.listMembers.execute({ tenantId: tenant.id, callerId: "founder", limit: 2 });
+    const rest = await useCases.listMembers.execute({ tenantId: tenant.id, callerId: "founder", limit: 2, cursor: first.nextCursor ?? undefined });
 
     expect(first.items.map((member) => member.userId)).toEqual(["founder", "u-3"]);
     expect(rest).toMatchObject({ items: [{ userId: "u-2" }, { userId: "u-1" }], nextCursor: null });
-    await expect(useCases.listMembers.execute({ tenantId: "00000000-0000-7000-8000-00000000ffff" })).rejects.toMatchObject({
+    await expect(useCases.listMembers.execute({ tenantId: "00000000-0000-7000-8000-00000000ffff", callerId: "founder" })).rejects.toMatchObject({
       kind: "not_found",
       code: "tenant_not_found",
     });

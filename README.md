@@ -41,6 +41,8 @@ Status codes worth knowing:
   again rather than signing in again. A key id the key set lacks stays `401`.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
+- `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
+  `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion.
 - `403 email_not_verified`, `409 tenant_limit_reached` (with `limit`), `429 tenant_creation_busy` and
   `503 tenant_creation_paused` (both with `Retry-After`), `409 slug_taken`: the limits on creating tenants, below.
 

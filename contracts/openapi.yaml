@@ -591,8 +591,9 @@ components:
             $ref: '#/components/schemas/Problem'
     Forbidden:
       description: |
-        The token lacks the role (code `forbidden`), or the tenant is suspended by the platform admin, so it can be
-        read but not changed (code `tenant_suspended`)
+        The token lacks the role, or the caller's membership no longer has it, e.g. after a demotion the token does
+        not show yet (code `forbidden`); or the tenant is suspended by the platform admin, so it can be read but not
+        changed (code `tenant_suspended`)
       content:
         application/problem+json:
           schema:
