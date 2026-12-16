@@ -238,6 +238,7 @@ describe("suspending tenants", () => {
     const owner: TokenOptions = { sub: "boss", roles: ["tenant-admin"], organization: [id] };
 
     expect(await call("POST", `/v1/tenants/${id}/suspend`, { token: owner, body: { reason: "Mine" } })).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    const invite = await call("POST", `/v1/tenants/${id}/invites`, { token: owner });
 
     const suspended = await call("POST", `/v1/tenants/${id}/suspend`, { token: PLATFORM, body: { reason: "Spam" } });
     expect(suspended).toMatchObject({ status: 200, body: { id, status: "suspended", statusVersion: 1, suspendedReason: "Spam" } });
@@ -247,6 +248,10 @@ describe("suspending tenants", () => {
     expect(refused).toMatchObject({ status: 403, body: { code: "tenant_suspended" } });
     expectContract("/v1/tenants/{id}/invites", "post", refused);
     expect((await call("GET", `/v1/tenants/${id}/members`, { token: owner })).status).toBe(200);
+    const join = await call("POST", `/v1/invites/${invite.body?.["code"]}/accept`, { token: { sub: "newcomer" } });
+    expect(join).toMatchObject({ status: 403, body: { code: "tenant_suspended", detail: expect.stringMatching(/takes no new members/) } });
+    expect(join.body?.["detail"]).not.toMatch(/can be read/);
+    expectContract("/v1/invites/{code}/accept", "post", join);
 
     const reactivated = await call("POST", `/v1/tenants/${id}/reactivate`, { token: PLATFORM });
     expect(reactivated).toMatchObject({ status: 200, body: { status: "active", statusVersion: 2, suspendedAt: null, suspendedReason: null } });

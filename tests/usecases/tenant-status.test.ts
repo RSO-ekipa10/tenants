@@ -82,8 +82,10 @@ describe("a suspended tenant", () => {
     const refused = { kind: "forbidden", code: "tenant_suspended" };
 
     await expect(useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") })).rejects.toMatchObject(refused);
-    await expect(useCases.acceptInvite.execute({ code: invite.code, caller: caller("newcomer") })).rejects.toMatchObject(refused);
-    await expect(useCases.shareJoin.execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("visitor") })).rejects.toMatchObject(refused);
+    // Someone who would join is no member: told the organization takes nobody new, not what members may still do.
+    const joinRefused = { ...refused, message: expect.stringMatching(/takes no new members until it is reactivated$/) };
+    await expect(useCases.acceptInvite.execute({ code: invite.code, caller: caller("newcomer") })).rejects.toMatchObject(joinRefused);
+    await expect(useCases.shareJoin.execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("visitor") })).rejects.toMatchObject(joinRefused);
     await expect(useCases.changeMemberRole.execute({ tenantId: tenant.id, userId: "trader-1", role: "tenant-admin", caller: caller("founder") })).rejects.toMatchObject(refused);
     expect(store.snapshot()).toEqual(before);
   });

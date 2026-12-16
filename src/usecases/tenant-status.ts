@@ -25,6 +25,13 @@ export function assertActive(tenant: Pick<Tenant, "status">): void {
   if (tenant.status === "suspended") throw tenantSuspended();
 }
 
+/** Refuses a join while the tenant is suspended: the same code, worded for someone who is no member yet. */
+export function assertJoinable(tenant: Pick<Tenant, "status">): void {
+  if (tenant.status === "suspended") {
+    throw new Forbidden("tenant_suspended", "The organization is suspended by the platform operator and takes no new members until it is reactivated");
+  }
+}
+
 type Change = (tenant: Tenant, now: Date) => Tenant | null;
 
 /**
