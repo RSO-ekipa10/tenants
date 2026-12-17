@@ -9,6 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { IdentitySyncWorker } from "../../src/adapters/identity-sync/worker.js";
 import { FakeIdentityProvider } from "../../src/adapters/memory/fake-identity-provider.js";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
+import { createMetrics } from "../../src/adapters/metrics/metrics.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { MIGRATIONS_DIR, runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
@@ -27,6 +28,7 @@ import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
 import { FakeMarkets, shareToken } from "../support/fake-markets.js";
 import { RecordingLogger, SequentialIds, TEST_LIMITS, TestClock, caller } from "../support/harness.js";
+import { parseSamples } from "../support/metrics.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
 
@@ -743,5 +745,33 @@ describe("identity-sync queue", () => {
     expect(identity.roleOf(tenant.id, "founder")).toBe("tenant-admin");
     expect(await count("SELECT 1 FROM shared.identity_sync")).toBe(0);
     await expect(new GetMe(store).execute({ userId: "founder", tokenTenantId: null, tokenRoles: [] })).resolves.toMatchObject({ identityPending: false });
+  });
+});
+
+describe("the pool's gauges", () => {
+  it("follow a real pool of one connection: taken, waited for, idle again", async () => {
+    const single = createPool(container.getConnectionUri(), 1);
+    const { registry } = createMetrics({ tenantOf: () => null, pool: single });
+    const gauges = async () => {
+      const samples = parseSamples(await registry.metrics());
+      const valueOf = (name: string, state?: string) => samples.find((sample) => sample.name === name && sample.labels["state"] === state)?.value;
+      return { total: valueOf("db_pool_connections", "total"), idle: valueOf("db_pool_connections", "idle"), waiting: valueOf("db_pool_waiting_clients") };
+    };
+
+    try {
+      expect(await gauges()).toEqual({ total: 0, idle: 0, waiting: 0 });
+
+      const held = await single.connect();
+      expect(await gauges()).toEqual({ total: 1, idle: 0, waiting: 0 });
+
+      const queued = single.query("SELECT 1");
+      expect(await gauges()).toEqual({ total: 1, idle: 0, waiting: 1 });
+
+      held.release();
+      await queued;
+      expect(await gauges()).toEqual({ total: 1, idle: 1, waiting: 0 });
+    } finally {
+      await single.end();
+    }
   });
 });

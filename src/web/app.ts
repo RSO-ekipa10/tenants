@@ -13,12 +13,17 @@ import { registerInviteRoutes } from "./routes/invites.js";
 import { registerMeRoutes } from "./routes/me.js";
 import { registerShareJoinRoutes } from "./routes/share-joins.js";
 import { registerTenantRoutes } from "./routes/tenants.js";
+import type { TenantCreationRecorder } from "./routes/tenants.js";
 
 export interface WebDeps {
   logger: PinoLogger;
   useCases: UseCases;
   auth: AuthOptions;
   health: HealthChecks;
+  /** Records the request metrics; left out, the application records none (most tests). */
+  metrics?: { attach(app: FastifyInstance): void };
+  /** Counts created tenants and refusals; optional like the request metrics. */
+  tenantCreation?: TenantCreationRecorder;
 }
 
 export interface RegisteredRoute {
@@ -75,12 +80,15 @@ export function buildApp(deps: WebDeps): FastifyInstance {
     done();
   });
 
+  // One hook for every answer, the 404 of a path no route matches included.
+  deps.metrics?.attach(app);
+
   registerProblemHandlers(app);
 
   const authHook = authenticate(deps.auth);
   registerHealthRoutes(app, deps.health);
   registerMeRoutes(app, deps.useCases, authHook);
-  registerTenantRoutes(app, deps.useCases, authHook);
+  registerTenantRoutes(app, deps.useCases, authHook, deps.tenantCreation);
   registerInviteRoutes(app, deps.useCases, authHook);
   registerShareJoinRoutes(app, deps.useCases, authHook);
 

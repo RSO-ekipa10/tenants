@@ -37,6 +37,8 @@ export interface Config {
   appEnv: string;
   isLocal: boolean;
   port: number;
+  /** Where the listener of GET /metrics binds; never the API port. */
+  metricsPort: number;
   logLevel: string;
   /** Null only with APP_ENV=local: the data then stays in memory. */
   databaseUrl: string | null;
@@ -171,10 +173,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const creation = text("TENANT_CREATION") ?? "open";
   if (creation !== "open" && creation !== "closed") problems.push("TENANT_CREATION must be open or closed");
 
+  const port = integer("PORT", 8080, 1, 65535);
+  const metricsPort = integer("METRICS_PORT", 9464, 1, 65535);
+  // Two listeners cannot share a port, and the gateway routes to the API port: /metrics must not be there.
+  if (metricsPort === port) problems.push("METRICS_PORT must differ from PORT (the API port never serves /metrics)");
+
   const config: Config = {
     appEnv,
     isLocal,
-    port: integer("PORT", 8080, 1, 65535),
+    port,
+    metricsPort,
     logLevel,
     databaseUrl,
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),

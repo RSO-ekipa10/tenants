@@ -73,6 +73,9 @@ to any signed-in user but limited in layers, the cheapest refusal first and noth
    the creating transaction under a per-user advisory lock, so two requests of one user cannot both pass the limit.
 5. Reserved slugs (`admin`, `api`, `www`, `chance`, ...) are answered like a taken slug.
 
+Created tenants and every one of these refusals are counted (`tenants_created_total` and
+`tenant_creation_refused_total` by reason, see "Metrics"), so a wave of new tenants or of attempts can be seen.
+
 The gateway adds a rate limit per client address on `POST /v1/tenants`. On its own it is coarse (a NAT or a faculty
 network shares one address, and every gateway replica counts by itself), which is why the service keeps its own
 limits.
@@ -147,6 +150,7 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 |---|---|---|---|
 | `APP_ENV` | `production` | no | `local` allows in-memory replacements for the database, NATS and the identity provider |
 | `PORT` | `8080` | no | HTTP port |
+| `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug` or `trace` |
 | `DATABASE_URL` | required | yes | `postgres://` connection string of the service's own database; without it (local only) the data stays in memory |
 | `DATABASE_POOL_MAX` | `5` | no | Connections in the pool (1 to 50) |
@@ -176,6 +180,45 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 With `APP_ENV=local` the three `AUTH_` settings default to a Keycloak on `http://localhost:8081` (realm `chance`,
 audience `chance`); tokens are verified there too.
 
+## Metrics
+
+The service counts and times every request it answers: rate, errors and duration of the HTTP API in the Prometheus
+text format. The names, the labels and the port are the same in every Node service of the platform, so one dashboard
+reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts)
+(prom-client 15).
+
+| Series | Type | Labels |
+|---|---|---|
+| `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
+| `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
+| `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` (not in use) |
+| `db_pool_waiting_clients` | gauge | none |
+| `tenants_created_total` | counter | none |
+| `tenant_creation_refused_total` | counter | `reason`: `email_not_verified`, `tenant_creation_paused`, `tenant_creation_busy`, `tenant_limit_reached` or `slug_taken` |
+| `process_*`, `nodejs_*` | prom-client's default process metrics | |
+
+- **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
+  The API port never serves `/metrics`, so the gateway cannot route to it. The listener starts with the service and
+  closes with it. Every service has the same default, so two of them started on one machine need different ports.
+- **`route`** is the route's template (`/v1/tenants/:id/members`), or `unmatched` for a path no route matches. An id
+  or a raw URL never becomes a label value, so the number of series stays bounded.
+- **`tenant`** is the tenant of the token the service verified, or `none`: no token, a token that was turned down, or
+  one that names no organization. It is never read from a header or the body.
+- **Errors** are the `status_code` values from 400 up. The duration runs from the arrival of the request to the end
+  of its answer, the token check included.
+- **The database pool** is read at every scrape, so the three series show it as it is at that moment. Waiting clients
+  above 0 mean that requests queue for a connection: the pool is the bottleneck, too small or its connections held
+  too long. Without a database (`APP_ENV=local` and no `DATABASE_URL`) the series are absent.
+- **Created tenants and refusals** are this service's own two counters, counted by `POST /v1/tenants` once the use
+  case has answered; the `reason` is the code of the refusal (see "Limits on creating tenants"). A request without a
+  token or with a body the schema turns away is in neither. Every reason is there from the start with 0, so a rate
+  over it is defined before the first refusal.
+- **In the chart** the port is the value `metrics.port`: rendered as `METRICS_PORT`, as the container port `metrics`
+  and into the Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port` and `prometheus.io/path: /metrics`,
+  where Prometheus finds its target. The Service does not expose it, and rendering fails when it equals
+  `service.port`. With `networkPolicy.enabled`, only the namespace `networkPolicy.metrics.namespace` (`monitoring`)
+  reaches the port.
+
 ## Shutdown
 
 On SIGTERM (Kubernetes) or SIGINT the service stops in two parts, so a rolling update fails no request that was already
@@ -184,9 +227,10 @@ on its way:
 1. **Drain.** From the signal on, `GET /health/ready` answers `503 shutting_down`. For `SHUTDOWN_DELAY_MS` (5 s by
    default) the service keeps serving and its loops keep running: the time Kubernetes needs to take the Pod out of the
    Service's endpoints.
-2. **Close.** It stops taking connections and finishes the requests in flight, then stops the outbox relay and the
-   identity-sync worker (each finishes the batch or item it is on), closes NATS and the database pool, and exits with
-   `0`. A step that fails, or closing that takes more than 10 s after the delay, exits with `1`.
+2. **Close.** It stops taking connections and finishes the requests in flight, closes the metrics listener, then stops
+   the outbox relay and the identity-sync worker (each finishes the batch or item it is on), closes NATS and the
+   database pool, and exits with `0`. A step that fails, or closing that takes more than 10 s after the delay, exits
+   with `1`.
 
 A second signal changes nothing. The chart's `terminationGracePeriodSeconds: 30` leaves room for the longest delay
 (15 s) plus the 10 s of closing before Kubernetes kills the process.
@@ -214,7 +258,7 @@ APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants NAT
 ```bash
 npm run lint                     # ESLint, including the layer rules below
 npm run typecheck
-npm test                         # unit, web and contract tests; npm test -- --coverage for the coverage report
+npm test                         # unit, web, contract and chart tests; npm test -- --coverage for the coverage report
 npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races, the identity-sync queue
 ```
 
@@ -229,13 +273,18 @@ token checks are the production ones; only the JWKS download is left out. The co
 registered that `contracts/openapi.yaml` does not list (or the other way round), when an answer does not match the
 schema the contract gives it, or when an event that the use cases write does not match `contracts/asyncapi.yaml`.
 
+Two things that no test runs are checked by their text. `tests/web/metrics-wiring.test.ts` reads the metrics lines of
+`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart's files for the metrics port: the
+chart lints and renders without the scrape annotations, the port name or the NetworkPolicy rule, and nothing else
+would notice that Prometheus has stopped scraping.
+
 ## Layout (Clean Architecture)
 
 | Folder | Holds | May import |
 |---|---|---|
 | `src/domain` | Entities, rules and event builders, no I/O | nothing outside the domain |
 | `src/usecases` | One class per use case, the ports (interfaces); `ReconcileIdentity` runs in the worker, never in a request | the domain |
-| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the clock and the id generator | use cases and domain |
+| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the markets client, the metrics module, the clock and the id generator | use cases and domain |
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |

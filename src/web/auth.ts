@@ -153,6 +153,14 @@ export function requireAuth(request: FastifyRequest): AuthContext {
   throw unauthorized("A bearer token is required", "Bearer");
 }
 
+/**
+ * The tenant label of the request metrics: the tenant of the token this service verified, or null. `request.auth` is
+ * set only once the token check has passed, so a request with a rejected token or none has no tenant.
+ */
+export function tenantOfRequest(request: FastifyRequest): string | null {
+  return request.auth?.tenantId ?? null;
+}
+
 const forbidden = (role: string): HttpError => new HttpError(403, "forbidden", `The ${role} role is required`);
 
 export function requirePlatformAdmin(request: FastifyRequest): void {

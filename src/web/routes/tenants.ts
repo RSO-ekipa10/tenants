@@ -3,6 +3,7 @@ import type { Membership } from "../../domain/membership.js";
 import type { Role } from "../../domain/role.js";
 import type { Tenant, TenantStatus } from "../../domain/tenant.js";
 import type { IssuedInvite } from "../../usecases/create-invite.js";
+import { UseCaseError } from "../../usecases/errors.js";
 import { platformAdminHook, requireAuth, requireTenantAdmin, tenantAdminHook } from "../auth.js";
 import type { RequestHook } from "../auth.js";
 import { callerOf } from "../context.js";
@@ -62,16 +63,28 @@ interface InviteBody {
   expiresInHours?: number;
 }
 
+/** Hears how each attempt to create a tenant ended; the service's counters in production. */
+export interface TenantCreationRecorder {
+  created(): void;
+  /** `code` is the code of the use case's refusal. */
+  refused(code: string): void;
+}
+
 /**
  * The registry's routes. The token is checked onRequest (401 first), role and tenant in preValidation, so a caller
  * without the rights learns nothing from the validation of the body.
  */
-export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, authenticate: RequestHook): void {
+export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, authenticate: RequestHook, creation?: TenantCreationRecorder): void {
   // Any signed-in user, also one without an organization: creating one is how a user gets one.
   app.post<{ Body: { name: string; slug: string } }>("/v1/tenants", { schema: schemas.createTenant, onRequest: authenticate }, async (request, reply) => {
     const { name, slug } = request.body;
     const { emailVerified } = requireAuth(request);
-    const { tenant, membership } = await useCases.createTenant.execute({ name, slug, emailVerified, caller: callerOf(request) });
+    // Counted once the use case has answered: what the token check or the schema turned away never got that far.
+    const { tenant, membership } = await useCases.createTenant.execute({ name, slug, emailVerified, caller: callerOf(request) }).catch((error: unknown) => {
+      if (error instanceof UseCaseError) creation?.refused(error.code);
+      throw error;
+    });
+    creation?.created();
     return reply.code(201).send({ tenant: tenantBody(tenant), membership: membershipBody(membership) });
   });
 

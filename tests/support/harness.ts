@@ -22,6 +22,7 @@ import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-statu
 import type { Caller, Clock, IdGenerator, IdentitySyncQueue, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { buildApp } from "../../src/web/app.js";
+import type { WebDeps } from "../../src/web/app.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "./tokens.js";
 import { FakeMarkets } from "./fake-markets.js";
 
@@ -167,9 +168,9 @@ export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
  * The whole application over the core above, with real token checks against a local key; its log lines are kept. The
  * relay is not started: a test drains the outbox into `publisher` with `relay.runOnce()` when it wants to.
  * `failKeys(error)` makes the key lookup fail with that error, as a remote key set would, until `failKeys(null)`;
- * `setDraining(true)` is what the shutdown does to readiness.
+ * `setDraining(true)` is what the shutdown does to readiness. Metrics are recorded only by what `options` brings.
  */
-export async function createHarness(limits: TenantCreationLimits = TEST_LIMITS) {
+export async function createHarness(limits: TenantCreationLimits = TEST_LIMITS, options: Pick<WebDeps, "metrics" | "tenantCreation"> = {}) {
   const core = createCore(limits);
   const keys = await createTestKeys();
   let keyFailure: unknown = null;
@@ -195,6 +196,7 @@ export async function createHarness(limits: TenantCreationLimits = TEST_LIMITS) 
     useCases: core.useCases,
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
     health: { ping: () => core.store.ping(), isDraining: () => draining },
+    ...options,
   });
   await app.ready();
   const publisher = new MemoryEventPublisher();

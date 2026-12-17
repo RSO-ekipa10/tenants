@@ -34,6 +34,7 @@ describe("loadConfig", () => {
       appEnv: "production",
       isLocal: false,
       port: 8080,
+      metricsPort: 9464,
       logLevel: "info",
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
@@ -63,6 +64,7 @@ describe("loadConfig", () => {
       ...production,
       APP_ENV: "dev",
       PORT: "9000",
+      METRICS_PORT: "9100",
       LOG_LEVEL: "debug",
       DATABASE_POOL_MAX: "12",
       AUTH_ROLES_CLAIM: "resource_access.chance.roles",
@@ -81,6 +83,7 @@ describe("loadConfig", () => {
       appEnv: "dev",
       isLocal: false,
       port: 9000,
+      metricsPort: 9100,
       logLevel: "debug",
       databasePoolMax: 12,
       outboxPollMs: 1000,
@@ -215,6 +218,25 @@ describe("loadConfig", () => {
   it("takes a NATS URL with nats:// or tls:// only", () => {
     expect(loadConfig({ ...production, NATS_URL: "tls://nats.example:4222" }).natsUrl).toBe("tls://nats.example:4222");
     expect(problemsOf({ ...production, NATS_URL: "http://nats:4222" })).toEqual([expect.stringContaining("NATS_URL must be a URL starting with nats:// or tls://")]);
+  });
+});
+
+describe("METRICS_PORT", () => {
+  it("is 9464 by default, in production and locally", () => {
+    expect(loadConfig(production).metricsPort).toBe(9464);
+    expect(loadConfig({ APP_ENV: "local" }).metricsPort).toBe(9464);
+  });
+
+  it.each(["0", "65536", "9464.5", "metrics"])("refuses %s", (port) => {
+    expect(problemsOf({ ...production, METRICS_PORT: port })).toEqual(["METRICS_PORT must be an integer from 1 to 65535"]);
+  });
+
+  it("has to differ from PORT, whichever of the two was moved", () => {
+    const same = ["METRICS_PORT must differ from PORT (the API port never serves /metrics)"];
+    expect(problemsOf({ ...production, METRICS_PORT: "8080" })).toEqual(same);
+    expect(problemsOf({ ...production, PORT: "9464" })).toEqual(same);
+    expect(problemsOf({ ...production, PORT: "7000", METRICS_PORT: "7000" })).toEqual(same);
+    expect(loadConfig({ ...production, PORT: "9464", METRICS_PORT: "8080" })).toMatchObject({ port: 9464, metricsPort: 8080 });
   });
 });
 
