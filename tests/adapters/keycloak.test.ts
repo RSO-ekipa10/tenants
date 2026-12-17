@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KeycloakIdentityProvider } from "../../src/adapters/keycloak/keycloak-identity-provider.js";
 import type { KeycloakSettings } from "../../src/adapters/keycloak/keycloak-identity-provider.js";
+import { loadConfig } from "../../src/config.js";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { caller, createCore } from "../support/harness.js";
@@ -544,13 +545,16 @@ describe("KeycloakIdentityProvider", () => {
     await expect(identity.ensureOrganization(T1, "Acme", "active")).resolves.toBeUndefined();
   });
 
-  it("times out a call that gets no answer and reports Keycloak as unavailable", async () => {
-    const identity = provider({ attempts: 2, timeoutMs: 30 });
+  it("gives a call KEYCLOAK_TIMEOUT_MS to answer, each attempt anew, and then reports Keycloak as unavailable", async () => {
+    const { keycloakTimeoutMs } = loadConfig({ APP_ENV: "local", KEYCLOAK_TIMEOUT_MS: "100" });
+    const identity = provider({ attempts: 2, timeoutMs: keycloakTimeoutMs });
     keycloak.hang = true;
     const started = Date.now();
 
     await expect(identity.ensureOrganization(T1, "Acme", "active")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
-    expect(Date.now() - started).toBeLessThan(1000);
+    const waited = Date.now() - started;
+    expect(waited).toBeGreaterThanOrEqual(190);
+    expect(waited).toBeLessThan(1500);
     expect(keycloak.calls).toHaveLength(2);
   });
 

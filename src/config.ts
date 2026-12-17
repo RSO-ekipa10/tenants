@@ -46,10 +46,14 @@ export interface Config {
   auth: AuthConfig;
   /** Null only with APP_ENV=local: the identity provider is then a fake in memory. */
   keycloak: KeycloakConfig | null;
+  /** The longest one call to Keycloak may take: an admin API call of the identity sync, a service token request. */
+  keycloakTimeoutMs: number;
   /** markets, asked about share links. Null only with APP_ENV=local: share joins then answer 503. */
   marketsUrl: string | null;
   /** Null when Keycloak or markets is not configured, which only APP_ENV=local allows. */
   marketsClient: MarketsClientConfig | null;
+  /** The longest one attempt at markets may take; a share join makes up to three. */
+  marketsTimeoutMs: number;
   /** How many tenants may be created (ADR-065): per user, per hour across the platform, and whether at all. */
   tenantCreation: { perUserMax: number; perHourMax: number; open: boolean };
   /** The relay's pause between two looks at an empty outbox. */
@@ -177,8 +181,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     natsUrl,
     auth,
     keycloak,
+    keycloakTimeoutMs: integer("KEYCLOAK_TIMEOUT_MS", 3000, 100, 60_000),
     marketsUrl,
     marketsClient,
+    marketsTimeoutMs: integer("MARKETS_TIMEOUT_MS", 3000, 100, 60_000),
     tenantCreation: {
       perUserMax: integer("TENANTS_PER_USER_MAX", 3, 1, 100),
       perHourMax: integer("TENANT_CREATIONS_PER_HOUR_MAX", 20, 1, 10_000),

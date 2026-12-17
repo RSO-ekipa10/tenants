@@ -44,8 +44,10 @@ describe("loadConfig", () => {
       shutdownDelayMs: 5000,
       tenantCreation: { perUserMax: 3, perHourMax: 20, open: true },
       keycloak: { url: "http://identity:8080", realm: "chance", clientId: "tenants", clientSecret: "kc-secret-value" },
+      keycloakTimeoutMs: 3000,
       marketsUrl: "http://markets:8080",
       marketsClient: { clientId: "tenants-markets", clientSecret: "markets-secret-value" },
+      marketsTimeoutMs: 3000,
       auth: {
         jwksUrl: production.AUTH_JWKS_URL,
         issuer: production.AUTH_ISSUER,
@@ -68,6 +70,8 @@ describe("loadConfig", () => {
       OUTBOX_POLL_MS: "1000",
       STREAM_MAX_AGE_DAYS: "45",
       IDENTITY_SYNC_POLL_MS: "250",
+      KEYCLOAK_TIMEOUT_MS: "1500",
+      MARKETS_TIMEOUT_MS: "800",
       SHUTDOWN_DELAY_MS: "0",
       TENANTS_PER_USER_MAX: "1",
       TENANT_CREATIONS_PER_HOUR_MAX: "500",
@@ -82,6 +86,8 @@ describe("loadConfig", () => {
       outboxPollMs: 1000,
       streamMaxAgeDays: 45,
       identitySyncPollMs: 250,
+      keycloakTimeoutMs: 1500,
+      marketsTimeoutMs: 800,
       shutdownDelayMs: 0,
       tenantCreation: { perUserMax: 1, perHourMax: 500, open: false },
       auth: expect.objectContaining({ rolesClaim: "resource_access.chance.roles", tenantClaim: "org" }),
@@ -89,13 +95,28 @@ describe("loadConfig", () => {
   });
 
   it("rejects bad values without printing them", () => {
-    const problems = problemsOf({ ...production, PORT: "99999", LOG_LEVEL: "loud", STREAM_MAX_AGE_DAYS: "0" });
+    const problems = problemsOf({ ...production, PORT: "99999", LOG_LEVEL: "loud", STREAM_MAX_AGE_DAYS: "0", KEYCLOAK_TIMEOUT_MS: "99", MARKETS_TIMEOUT_MS: "60001" });
     expect(problems).toEqual([
       "LOG_LEVEL must be one of: fatal, error, warn, info, debug, trace, silent",
       "PORT must be an integer from 1 to 65535",
+      "KEYCLOAK_TIMEOUT_MS must be an integer from 100 to 60000",
+      "MARKETS_TIMEOUT_MS must be an integer from 100 to 60000",
       "STREAM_MAX_AGE_DAYS must be an integer from 1 to 365",
     ]);
-    expect(problems.join("\n")).not.toMatch(/99999|loud/);
+    expect(problems.join("\n")).not.toMatch(/99999|loud|60001/);
+  });
+
+  it.each(["KEYCLOAK_TIMEOUT_MS", "MARKETS_TIMEOUT_MS"])("takes %s from 100 to 60000 ms", (name) => {
+    for (const ms of ["99", "60001", "2.5", "soon"]) {
+      expect(problemsOf({ ...production, [name]: ms })).toEqual([`${name} must be an integer from 100 to 60000`]);
+    }
+    expect(problemsOf({ ...production, [name]: "100" })).toEqual([]);
+    expect(problemsOf({ ...production, [name]: "60000" })).toEqual([]);
+  });
+
+  it("takes the two timeouts without the URLs they belong to", () => {
+    const config = loadConfig({ APP_ENV: "local", KEYCLOAK_TIMEOUT_MS: "250", MARKETS_TIMEOUT_MS: "400" });
+    expect(config).toMatchObject({ keycloak: null, keycloakTimeoutMs: 250, marketsUrl: null, marketsTimeoutMs: 400 });
   });
 
   it("treats an empty value as missing and rejects a bad APP_ENV", () => {
