@@ -35,10 +35,16 @@ async function asAdmin(method: string, path: string, body?: unknown): Promise<{ 
 }
 
 const organizationsNamed = async (tenantId: string): Promise<Row[]> =>
-  ((await asAdmin("GET", `/organizations?search=${tenantId}&exact=true`)).json as Row[]).filter((organization) => organization["alias"] === tenantId);
+  ((await asAdmin("GET", `/organizations?search=${tenantId}&exact=true&briefRepresentation=false`)).json as Row[]).filter((organization) => organization["alias"] === tenantId);
 
 describe.runIf(runs)("KeycloakIdentityProvider against Keycloak", () => {
-  const identity = new KeycloakIdentityProvider({ url: env.url, realm: "chance", clientId: "tenants", clientSecret: env.clientSecret });
+  /** "METHOD path" of every call the adapter made, the token requests included. */
+  const sent: string[] = [];
+  const recording: typeof fetch = (input, init) => {
+    sent.push(`${init?.method ?? "GET"} ${new URL(input instanceof Request ? input.url : input).pathname}`);
+    return fetch(input, init);
+  };
+  const identity = new KeycloakIdentityProvider({ url: env.url, realm: "chance", clientId: "tenants", clientSecret: env.clientSecret, fetch: recording });
   // Noted before they are made, so a test that stops half-way still leaves nothing behind.
   const tenants: string[] = [];
   const users: string[] = [];
@@ -68,11 +74,15 @@ describe.runIf(runs)("KeycloakIdentityProvider against Keycloak", () => {
     const userId = created.location?.split("/").at(-1) ?? "";
     users.push(userId);
 
-    await identity.ensureOrganization(tenantId, "Acme", true);
-    await identity.ensureOrganization(tenantId, "Acme", true);
+    await identity.ensureOrganization(tenantId, "Acme", "active");
+    await identity.ensureOrganization(tenantId, "Acme", "active");
     const organizations = await organizationsNamed(tenantId);
-    expect(organizations).toEqual([expect.objectContaining({ name: tenantId, alias: tenantId, description: "Acme" })]);
+    expect(organizations).toEqual([
+      expect.objectContaining({ name: tenantId, alias: tenantId, description: "Acme", attributes: { displayName: ["Acme"], status: ["active"] } }),
+    ]);
     const organizationId = String(organizations[0]?.["id"]);
+    // The search gave the adapter the attributes it wrote, so the second run found nothing to change.
+    expect(sent.filter((call) => call === `PUT /admin/realms/chance/organizations/${organizationId}`)).toEqual([]);
     const groups = (await asAdmin("GET", `/organizations/${organizationId}/groups`)).json as Row[];
     expect(groups.map((group) => group["name"]).sort()).toEqual(["tenant-admin", "trader"]);
 
@@ -93,19 +103,30 @@ describe.runIf(runs)("KeycloakIdentityProvider against Keycloak", () => {
     expect(realmRoles).not.toContain("trader");
   });
 
-  it("disables the organization of a suspended tenant and enables it again, keeping its groups and fields", async () => {
+  it("disables and marks the organization of a suspended tenant and enables it again, keeping its groups and fields", async () => {
     const tenantId = randomUUID();
     tenants.push(tenantId);
 
-    await identity.ensureOrganization(tenantId, "Initech", true);
+    await identity.ensureOrganization(tenantId, "Initech", "active");
     const [before] = await organizationsNamed(tenantId);
-    await identity.ensureOrganization(tenantId, "Initech", false);
-    const [disabled] = await organizationsNamed(tenantId);
-    expect(disabled).toMatchObject({ id: before?.["id"], enabled: false, description: "Initech" });
-    const groups = (await asAdmin("GET", `/organizations/${String(disabled?.["id"])}/groups`)).json as Row[];
+    await identity.ensureOrganization(tenantId, "Initech", "suspended");
+    const [suspended] = await organizationsNamed(tenantId);
+    expect(suspended).toMatchObject({ id: before?.["id"], enabled: false, description: "Initech", attributes: { displayName: ["Initech"], status: ["suspended"] } });
+    const groups = (await asAdmin("GET", `/organizations/${String(suspended?.["id"])}/groups`)).json as Row[];
     expect(groups.map((group) => group["name"]).sort()).toEqual(["tenant-admin", "trader"]);
 
-    await identity.ensureOrganization(tenantId, "Initech", true);
-    expect((await organizationsNamed(tenantId))[0]).toMatchObject({ enabled: true, alias: tenantId });
+    await identity.ensureOrganization(tenantId, "Initech", "active");
+    expect((await organizationsNamed(tenantId))[0]).toMatchObject({ enabled: true, alias: tenantId, attributes: { status: ["active"] } });
+  });
+
+  it("gives an organization made without the attributes both of them and keeps what else it has", async () => {
+    const tenantId = randomUUID();
+    tenants.push(tenantId);
+    const body = { name: tenantId, alias: tenantId, description: "Hooli", enabled: true, attributes: { theme: ["dark"] } };
+    expect((await asAdmin("POST", "/organizations", body)).status).toBe(201);
+
+    await identity.ensureOrganization(tenantId, "Hooli", "active");
+
+    expect((await organizationsNamed(tenantId))[0]).toMatchObject({ description: "Hooli", attributes: { theme: ["dark"], displayName: ["Hooli"], status: ["active"] } });
   });
 });

@@ -1,6 +1,7 @@
 import { BrokenCircuitError } from "cockatiel";
 import { ROLES, isRole } from "../../domain/role.js";
 import type { Role } from "../../domain/role.js";
+import type { TenantStatus } from "../../domain/tenant.js";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../usecases/errors.js";
 import type { IdentityProvider } from "../../usecases/ports.js";
 import { ClientCredentialsToken } from "../http/client-credentials-token.js";
@@ -28,10 +29,34 @@ interface Request {
 const listOf = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.filter(isObject) : []);
 const segment = encodeURIComponent;
 
+type Attributes = Record<string, string[]>;
+
+/** What the tenant's row decides about its organization. */
+interface OrganizationState {
+  enabled: boolean;
+  attributes: Attributes;
+}
+
+interface FoundOrganization {
+  id: string;
+  enabled: boolean;
+  attributes: Record<string, unknown>;
+}
+
+/** For the sign-in page's organization picker: its template sees only an organization's name, alias, domains and attributes. */
+const pickerAttributes = (name: string, status: TenantStatus): Attributes => ({ displayName: [name], status: [status] });
+
+const hasAttributes = (actual: Record<string, unknown>, wanted: Attributes): boolean =>
+  Object.entries(wanted).every(([key, values]) => {
+    const current = actual[key];
+    return Array.isArray(current) && current.length === values.length && values.every((value, index) => current[index] === value);
+  });
+
 /**
  * The identity provider over Keycloak's admin REST API (Keycloak 26.8 with Organizations, ADR-033). A tenant is an
  * organization whose name and alias are the tenant id: the alias is what a token's "organization" claim carries, and
- * the exact search finds an organization by name. The tenant's own name, which need not be unique, is the description.
+ * the exact search finds an organization by name. The tenant's own name, which need not be unique, is the description
+ * and the attribute "displayName"; the attribute "status" is the tenant's ("active" or "suspended").
  * A role is a membership in one of the organization's two top-level groups, "tenant-admin" and "trader" (token
  * contract v2, ADR-059); the groups never get role mappings, since Keycloak would copy those into every token.
  *
@@ -55,15 +80,17 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     this.serviceToken = new ClientCredentialsToken({ ...settings, keycloakUrl: root });
   }
 
-  ensureOrganization(tenantId: string, name: string, enabled: boolean): Promise<void> {
+  ensureOrganization(tenantId: string, name: string, status: TenantStatus): Promise<void> {
     return this.named("ensureOrganization", async () => {
+      const wanted: OrganizationState = { enabled: status === "active", attributes: pickerAttributes(name, status) };
       let found = await this.findOrganization(tenantId);
       if (found === null) {
         // 409: another instance created it a moment ago. The answer has no body to rely on, so it is read back.
-        await this.send("POST", "/organizations", { body: { name: tenantId, alias: tenantId, description: name, enabled }, accept: [409] });
+        await this.send("POST", "/organizations", { body: { name: tenantId, alias: tenantId, description: name, ...wanted }, accept: [409] });
         found = await this.foundOrganization(tenantId);
       }
-      if (found.enabled !== enabled) await this.setEnabled(found.id, enabled);
+      // Also an organization from before the attributes: it gets them on its next sync.
+      if (found.enabled !== wanted.enabled || !hasAttributes(found.attributes, wanted.attributes)) await this.update(found.id, wanted);
       // Also for an organization that was there: one of its groups may have been deleted by hand.
       await this.roleGroups(found.id);
     });
@@ -123,15 +150,19 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     return new Set(listOf(json).flatMap((group) => (typeof group["id"] === "string" ? [group["id"]] : [])));
   }
 
-  /** The organization's id and whether it is enabled; a representation without `enabled` counts as enabled. */
-  private async findOrganization(tenantId: string): Promise<{ id: string; enabled: boolean } | null> {
-    const { json } = await this.send("GET", "/organizations", { query: { search: tenantId, exact: "true", max: "5" } });
+  /** The organization's id, whether it is enabled and its attributes; a representation without `enabled` counts as enabled. */
+  private async findOrganization(tenantId: string): Promise<FoundOrganization | null> {
+    // The brief representation, the search's default, leaves the attributes out.
+    const query = { search: tenantId, exact: "true", briefRepresentation: "false", max: "5" };
+    const { json } = await this.send("GET", "/organizations", { query });
     const found = listOf(json).find((organization) => organization["alias"] === tenantId);
-    return typeof found?.["id"] === "string" ? { id: found["id"], enabled: found["enabled"] !== false } : null;
+    if (typeof found?.["id"] !== "string") return null;
+    const attributes = found["attributes"];
+    return { id: found["id"], enabled: found["enabled"] !== false, attributes: isObject(attributes) ? attributes : {} };
   }
 
   /** A missing organization is neither an outage nor a refusal: the tenant item has not run yet, or someone removed it. */
-  private async foundOrganization(tenantId: string): Promise<{ id: string; enabled: boolean }> {
+  private async foundOrganization(tenantId: string): Promise<FoundOrganization> {
     const found = await this.findOrganization(tenantId);
     if (found === null) throw new Error(`Keycloak has no organization for the tenant ${tenantId}`);
     return found;
@@ -141,12 +172,16 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     return (await this.foundOrganization(tenantId)).id;
   }
 
-  /** PUT replaces the whole representation (domains, attributes), so it starts from the one Keycloak has. */
-  private async setEnabled(organizationId: string, enabled: boolean): Promise<void> {
+  /**
+   * Sets the enabled flag and the attributes in one PUT. PUT replaces the whole representation (domains, attributes),
+   * so it starts from the one Keycloak has, and attributes set by someone else stay.
+   */
+  private async update(organizationId: string, { enabled, attributes }: OrganizationState): Promise<void> {
     const path = `/organizations/${segment(organizationId)}`;
     const { json } = await this.send("GET", path);
     if (!isObject(json)) throw new Error(`Keycloak answered no organization for ${organizationId}`);
-    await this.send("PUT", path, { body: { ...json, enabled } });
+    const existing = isObject(json["attributes"]) ? json["attributes"] : {};
+    await this.send("PUT", path, { body: { ...json, enabled, attributes: { ...existing, ...attributes } } });
   }
 
   /** Runs an operation and turns what failed into the port's two errors; anything else (a bug, an odd answer) stays. */

@@ -36,7 +36,7 @@ type Change = (tenant: Tenant, now: Date) => Tenant | null;
 
 /**
  * Locks the tenant row, applies the change and, when it changed anything, writes the row, its event and the sync item
- * that makes the identity provider enable or disable the organization. Nothing changes and no event goes out when the
+ * that brings the status to the identity provider's organization. Nothing changes and no event goes out when the
  * tenant is in that state already, so a repeated request is harmless.
  */
 async function changeStatus(deps: UseCaseDeps, tenantId: string, caller: Caller, change: Change): Promise<Tenant> {

@@ -102,21 +102,23 @@ accepting an invite and changing a role write, in the transaction of the change,
 `identity_sync` (`tenant/<id>` or `member/<userId>`, one row per key). A worker inside the service claims the due
 items and makes Keycloak match the rows as they are by then:
 
-- `tenant/<id>`: the tenant's organization exists, with the groups `tenant-admin` and `trader`, and is enabled while
-  the tenant is active, disabled while it is suspended.
+- `tenant/<id>`: the tenant's organization exists, with the groups `tenant-admin` and `trader` and the tenant's status
+  in the attribute `status`, and is enabled while the tenant is active, disabled while it is suspended.
 - `member/<userId>`: for each membership, the user is in that organization (enabled or not, as the tenant's status
   says) and in exactly the group of the role.
 
 A disabled organization drops out of the `organization` claim of new tokens: Keycloak 26.8.2 puts only enabled
 organizations of which the user is a member into it (`OrganizationMembershipMapper`, `isEligibleForClaim`). Tokens issued
 before last at most 5 minutes; the services do not wait for that, since they refuse a suspended tenant's changes from
-`TenantSuspended` on. Enabling an existing organization reads its whole representation first, because the admin API's
+`TenantSuspended` on. Updating an existing organization reads its whole representation first, because the admin API's
 `PUT` replaces it.
 
 The organization's name and alias are the tenant id (the alias is what the token's `organization` claim carries); the
-tenant's name is its description. The worker talks to Keycloak's admin API as the realm's `tenants` service account,
-with a timeout per call (3 s), up to 3 attempts with backoff for network errors, timeouts, 429 and 5xx, and one
-circuit breaker that opens after 5 such failures in a row and lets a trial call through after 10 s.
+tenant's name is its description. The attributes `displayName` (the tenant's name) and `status` (`active` or
+`suspended`) are for the sign-in page's organization picker, which does not see the description. The worker talks to
+Keycloak's admin API as the realm's `tenants` service account, with a timeout per call (3 s), up to 3 attempts with
+backoff for network errors, timeouts, 429 and 5xx, and one circuit breaker that opens after 5 such failures in a row
+and lets a trial call through after 10 s.
 
 Every call is idempotent, so running an item twice, or late, does no harm. A Keycloak outage therefore never fails a
 request: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and

@@ -1,4 +1,5 @@
 import type { Role } from "../../domain/role.js";
+import type { TenantStatus } from "../../domain/tenant.js";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../usecases/errors.js";
 import type { IdentityProvider } from "../../usecases/ports.js";
 
@@ -9,7 +10,9 @@ export const ROLE_GROUPS: readonly Role[] = ["tenant-admin", "trader"];
 export class FakeIdentityProvider implements IdentityProvider {
   /** Organization name by tenant id. */
   readonly organizations = new Map<string, string>();
-  /** The tenant ids of the disabled organizations. */
+  /** The status each organization carries, by tenant id. */
+  readonly statuses = new Map<string, TenantStatus>();
+  /** The tenant ids of the disabled organizations: those of the suspended tenants. */
   readonly disabled = new Set<string>();
   /** The role groups of each organization, by tenant id. */
   readonly groups = new Map<string, Set<Role>>();
@@ -24,11 +27,12 @@ export class FakeIdentityProvider implements IdentityProvider {
   /** When set, every call fails as if the provider answered this status and refused. */
   rejectWith: number | null = null;
 
-  ensureOrganization(tenantId: string, name: string, enabled: boolean): Promise<void> {
+  ensureOrganization(tenantId: string, name: string, status: TenantStatus): Promise<void> {
     return this.call(`ensureOrganization:${tenantId}`, () => {
       this.organizations.set(tenantId, name);
       this.groups.set(tenantId, new Set(ROLE_GROUPS));
-      if (enabled) this.disabled.delete(tenantId);
+      this.statuses.set(tenantId, status);
+      if (status === "active") this.disabled.delete(tenantId);
       else this.disabled.add(tenantId);
     });
   }
