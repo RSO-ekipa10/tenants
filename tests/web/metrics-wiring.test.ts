@@ -1,0 +1,44 @@
+import { readFileSync } from "node:fs";
+import type { FastifyRequest } from "fastify";
+import { describe, expect, it } from "vitest";
+import { tenantOfRequest } from "../../src/web/auth.js";
+
+// No test starts src/main.ts (it listens on ports and ends the process), so what only it decides about the metrics
+// is read from its text: where the tenant label comes from, the port of the listener, and that the listener closes.
+
+const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8").replace(/\s+/g, " ");
+
+const request = (parts: Record<string, unknown>): FastifyRequest => parts as unknown as FastifyRequest;
+
+describe("tenantOfRequest", () => {
+  it("gives the tenant of the verified token", () => {
+    expect(tenantOfRequest(request({ auth: { userId: "user-1", tenantId: "acme" } }))).toBe("acme");
+  });
+
+  it("gives null for a token without a tenant and for a request whose token was not verified", () => {
+    expect(tenantOfRequest(request({ auth: { userId: "user-1", tenantId: null } }))).toBeNull();
+    expect(tenantOfRequest(request({ auth: null }))).toBeNull();
+  });
+
+  it("looks at nothing the caller wrote: headers, query, parameters, body", () => {
+    const claimed = { "x-tenant-id": "acme", tenant: "acme", tenantId: "acme", id: "acme" };
+    expect(tenantOfRequest(request({ auth: null, headers: claimed, query: claimed, params: claimed, body: claimed }))).toBeNull();
+  });
+});
+
+describe("src/main.ts", () => {
+  it("labels the tenant with tenantOfRequest and hands the metrics to the application", () => {
+    expect(main).toContain("const metrics = createMetrics({ tenantOf: tenantOfRequest });");
+    expect(main).toMatch(/buildApp\(\{ logger, metrics, /);
+  });
+
+  it("serves the metrics on METRICS_PORT, before the API starts to listen", () => {
+    const listener = main.indexOf("startMetricsServer(metrics.registry, { port: config.metricsPort })");
+    expect(listener).toBeGreaterThan(-1);
+    expect(listener).toBeLessThan(main.indexOf("app.listen("));
+  });
+
+  it("closes the listener in the shutdown, right after the server", () => {
+    expect(main).toContain('{ name: "server", run: () => app.close() }, { name: "metrics listener", run: () => metricsServer.close() },');
+  });
+});

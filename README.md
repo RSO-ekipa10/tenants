@@ -244,7 +244,7 @@ APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants NAT
 ```bash
 npm run lint                     # ESLint, including the layer rules below
 npm run typecheck
-npm test                         # unit, web and contract tests; npm test -- --coverage for the coverage report
+npm test                         # unit, web, contract and chart tests; npm test -- --coverage for the coverage report
 npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races, the identity-sync queue
 ```
 
@@ -258,6 +258,11 @@ The web tests sign real tokens with a key pair made at start and run the whole a
 token checks are the production ones; only the JWKS download is left out. The contract tests fail when a route is
 registered that `contracts/openapi.yaml` does not list (or the other way round), when an answer does not match the
 schema the contract gives it, or when an event that the use cases write does not match `contracts/asyncapi.yaml`.
+
+Two things that no test runs are checked by their text. `tests/web/metrics-wiring.test.ts` reads the metrics lines of
+`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart's files for the metrics port: the
+chart lints and renders without the scrape annotations, the port name or the NetworkPolicy rule, and nothing else
+would notice that Prometheus has stopped scraping.
 
 ## Layout (Clean Architecture)
 
