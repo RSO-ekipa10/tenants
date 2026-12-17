@@ -7,6 +7,7 @@ import { FakeIdentityProvider } from "./adapters/memory/fake-identity-provider.j
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
+import { createTenantCreationCounters } from "./adapters/metrics/tenant-creation.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
@@ -112,6 +113,7 @@ async function main(): Promise<void> {
   const app = buildApp({
     logger,
     metrics,
+    tenantCreation: createTenantCreationCounters(metrics.registry),
     useCases: {
       createTenant: new CreateTenant(deps, config.tenantCreation),
       listTenants: new ListTenants(store),

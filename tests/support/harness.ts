@@ -168,9 +168,9 @@ export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
  * The whole application over the core above, with real token checks against a local key; its log lines are kept. The
  * relay is not started: a test drains the outbox into `publisher` with `relay.runOnce()` when it wants to.
  * `failKeys(error)` makes the key lookup fail with that error, as a remote key set would, until `failKeys(null)`;
- * `setDraining(true)` is what the shutdown does to readiness. Request metrics are recorded only when `metrics` is given.
+ * `setDraining(true)` is what the shutdown does to readiness. Metrics are recorded only by what `options` brings.
  */
-export async function createHarness(limits: TenantCreationLimits = TEST_LIMITS, options: Pick<WebDeps, "metrics"> = {}) {
+export async function createHarness(limits: TenantCreationLimits = TEST_LIMITS, options: Pick<WebDeps, "metrics" | "tenantCreation"> = {}) {
   const core = createCore(limits);
   const keys = await createTestKeys();
   let keyFailure: unknown = null;

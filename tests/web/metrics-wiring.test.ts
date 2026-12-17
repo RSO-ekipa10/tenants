@@ -34,6 +34,10 @@ describe("src/main.ts", () => {
     expect(main).toMatch(/buildApp\(\{ logger, metrics, /);
   });
 
+  it("puts the counters of created tenants on the registry that the listener serves", () => {
+    expect(main).toContain("tenantCreation: createTenantCreationCounters(metrics.registry),");
+  });
+
   it("serves the metrics on METRICS_PORT, before the API starts to listen", () => {
     const listener = main.indexOf("startMetricsServer(metrics.registry, { port: config.metricsPort })");
     expect(listener).toBeGreaterThan(-1);

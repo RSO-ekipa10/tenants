@@ -73,6 +73,9 @@ to any signed-in user but limited in layers, the cheapest refusal first and noth
    the creating transaction under a per-user advisory lock, so two requests of one user cannot both pass the limit.
 5. Reserved slugs (`admin`, `api`, `www`, `chance`, ...) are answered like a taken slug.
 
+Created tenants and every one of these refusals are counted (`tenants_created_total` and
+`tenant_creation_refused_total` by reason, see "Metrics"), so a wave of new tenants or of attempts can be seen.
+
 The gateway adds a rate limit per client address on `POST /v1/tenants`. On its own it is coarse (a NAT or a faculty
 network shares one address, and every gateway replica counts by itself), which is why the service keeps its own
 limits.
@@ -190,6 +193,8 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
 | `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
 | `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` (not in use) |
 | `db_pool_waiting_clients` | gauge | none |
+| `tenants_created_total` | counter | none |
+| `tenant_creation_refused_total` | counter | `reason`: `email_not_verified`, `tenant_creation_paused`, `tenant_creation_busy`, `tenant_limit_reached` or `slug_taken` |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
 - **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
@@ -204,6 +209,10 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
 - **The database pool** is read at every scrape, so the three series show it as it is at that moment. Waiting clients
   above 0 mean that requests queue for a connection: the pool is the bottleneck, too small or its connections held
   too long. Without a database (`APP_ENV=local` and no `DATABASE_URL`) the series are absent.
+- **Created tenants and refusals** are this service's own two counters, counted by `POST /v1/tenants` once the use
+  case has answered; the `reason` is the code of the refusal (see "Limits on creating tenants"). A request without a
+  token or with a body the schema turns away is in neither. Every reason is there from the start with 0, so a rate
+  over it is defined before the first refusal.
 - **In the chart** the port is the value `metrics.port`: rendered as `METRICS_PORT`, as the container port `metrics`
   and into the Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port` and `prometheus.io/path: /metrics`,
   where Prometheus finds its target. The Service does not expose it, and rendering fails when it equals
