@@ -48,13 +48,13 @@ export interface Config {
   auth: AuthConfig;
   /** Null only with APP_ENV=local: the identity provider is then a fake in memory. */
   keycloak: KeycloakConfig | null;
-  /** The longest one call to Keycloak may take: an admin API call of the identity sync, a service token request. */
+  /** The longest one call to Keycloak may take: an admin API call of the identity sync, the service token for markets. */
   keycloakTimeoutMs: number;
   /** markets, asked about share links. Null only with APP_ENV=local: share joins then answer 503. */
   marketsUrl: string | null;
   /** Null when Keycloak or markets is not configured, which only APP_ENV=local allows. */
   marketsClient: MarketsClientConfig | null;
-  /** The longest one attempt at markets may take; a share join makes up to three. */
+  /** The longest one question to markets may take, its service token not included; a share join asks up to three times. */
   marketsTimeoutMs: number;
   /** How many tenants may be created (ADR-065): per user, per hour across the platform, and whether at all. */
   tenantCreation: { perUserMax: number; perHourMax: number; open: boolean };

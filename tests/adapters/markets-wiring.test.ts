@@ -75,7 +75,7 @@ describe("buildShareAdmission", () => {
       });
     });
 
-    const outcome = buildShareAdmission({ ...CONFIG, keycloakTimeoutMs: 100, marketsTimeoutMs: 60_000 }, { fetch })?.admit(REQUEST);
+    const outcome = buildShareAdmission({ ...CONFIG, keycloakTimeoutMs: 100 }, { fetch })?.admit(REQUEST);
     await gaveUp;
     await vi.advanceTimersByTimeAsync(5000);
 
@@ -83,6 +83,26 @@ describe("buildShareAdmission", () => {
     expect(tokenRequests).toBe(2);
     expect(waitedMs).toBeGreaterThanOrEqual(90);
     expect(waitedMs).toBeLessThan(2000);
+  });
+
+  it("waits for a token slower than MARKETS_TIMEOUT_MS as long as it comes within KEYCLOAK_TIMEOUT_MS", async () => {
+    const asked: string[] = [];
+    const fetch = fakeFetch(({ url, signal }) => {
+      asked.push(url.endsWith("/token") ? "token" : "markets");
+      if (!url.endsWith("/token")) return Promise.resolve(join());
+      return new Promise((resolve, reject) => {
+        const answered = setTimeout(() => resolve(serviceToken()), 150);
+        signal?.addEventListener("abort", () => {
+          clearTimeout(answered);
+          reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
+        });
+      });
+    });
+
+    const outcome = await buildShareAdmission({ ...CONFIG, keycloakTimeoutMs: 2000, marketsTimeoutMs: 50 }, { fetch })?.admit(REQUEST);
+
+    expect(outcome).toMatchObject({ kind: "answered", decision: "join" });
+    expect(asked).toEqual(["token", "markets"]);
   });
 
   it("is not built without Keycloak, markets or the client of its own (local runs only)", () => {

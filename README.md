@@ -20,7 +20,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor; `role` narrows it (the web app asks `role=tenant-admin&limit=2` to know whether the caller is the only admin) |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
 | `POST /v1/invites/{code}/accept` | any valid token | Join the invite's tenant, also as a member of other tenants (one membership per user and tenant, each with its own role); accepting again as a member gives the same membership back |
-| `POST /v1/share-joins` | any valid token | Join the organization of a shared market with the link's token (in the body): markets says what the link allows, tenants adds a `trader` membership; a member gets the membership back, a link for members only or for other addresses answers 403, an unknown one 404, markets out of reach 503 |
+| `POST /v1/share-joins` | any valid token | Join the organization of a shared market with the link's token (in the body): markets says what the link allows, tenants adds a `trader` membership; a member gets the membership back, a link for members only or for other addresses answers 403, an unknown one 404, markets or the service token for it out of reach 503 |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only and answers `503 shutting_down` from the start of a shutdown |
 
 The tenant always comes from the token, never from the request: a path `{id}` that is not the token's tenant is
@@ -38,10 +38,13 @@ Status codes worth knowing:
   not decode is a `400` and a path parameter far over that length a `414`, both as problem details.
 - `503 identity_provider_unavailable` with `Retry-After: 5`: the identity provider's signing keys cannot be fetched
   (down, too slow, or answering something that is no key set), so no token can be checked. The token may be fine: try
-  again rather than signing in again. A key id the key set lacks stays `401`.
+  again rather than signing in again. A key id the key set lacks stays `401`. A share join answers the same when
+  Keycloak gives no service token for markets, so markets was not asked at all.
 - `503 market_service_unavailable` with `Retry-After: 5` on a share join: markets gave no usable answer. Each of up to
   3 attempts has `MARKETS_TIMEOUT_MS` (3 s by default) and the pauses between them add up, so the answer takes about
-  10 s while markets stays silent, and comes at once when the circuit to it is open.
+  10 s while markets stays silent, and comes at once when the circuit to it is open. The service token for markets
+  comes from the cache or from Keycloak before each attempt, under `KEYCLOAK_TIMEOUT_MS` and a circuit of Keycloak's
+  own, so a slow or failing Keycloak never counts toward markets' timeout or circuit.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
@@ -107,7 +110,7 @@ older events, `TenantCreated` above all.
 
 ## Identity provider
 
-The database decides who belongs where; Keycloak follows it (ADR-054). No request calls Keycloak: creating a tenant,
+The database decides who belongs where; Keycloak follows it (ADR-054). No request writes to Keycloak: creating a tenant,
 accepting an invite and changing a role write, in the transaction of the change, an item to the queue table
 `identity_sync` (`tenant/<id>` or `member/<userId>`, one row per key). A worker inside the service claims the due
 items and makes Keycloak match the rows as they are by then:
@@ -131,7 +134,7 @@ by default), up to 3 attempts with backoff for network errors, timeouts, 429 and
 opens after 5 such failures in a row and lets a trial call through after 10 s.
 
 Every call is idempotent, so running an item twice, or late, does no harm. A Keycloak outage therefore never fails a
-request: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
+change: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
 every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself).
 `GET /v1/me` answers `identityPending: true` while the user's item is queued; until then a new token may lack the
 membership.
@@ -165,11 +168,11 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | The realm of the organizations (`chance`) |
 | `KEYCLOAK_CLIENT_ID` | required with `KEYCLOAK_URL` | no | The confidential client whose service account manages the organizations (`tenants`) |
 | `KEYCLOAK_CLIENT_SECRET` | required with `KEYCLOAK_URL` | yes | Its client secret |
-| `KEYCLOAK_TIMEOUT_MS` | `3000` | no | How long one attempt of a call to Keycloak may take: an admin API call of the identity sync, a service token request (100 to 60000) |
+| `KEYCLOAK_TIMEOUT_MS` | `3000` | no | How long one attempt of a call to Keycloak may take: an admin API call of the identity sync, or the request for the service token that a share join needs for markets (100 to 60000) |
 | `MARKETS_BASE_URL` | required | no | markets, asked about share links (in the cluster `http://markets:8080`); without it (local only) every share join answers 503 |
 | `MARKETS_ADMISSION_CLIENT_ID` | required with `KEYCLOAK_URL` and `MARKETS_BASE_URL` | no | The client of the calls to markets (`tenants-markets`); never the admin client above, whose token the Admin API accepts |
 | `MARKETS_ADMISSION_CLIENT_SECRET` | required with `KEYCLOAK_URL` and `MARKETS_BASE_URL` | yes | Its client secret (identity's `TENANTS_MARKETS_CLIENT_SECRET`) |
-| `MARKETS_TIMEOUT_MS` | `3000` | no | How long one attempt at markets may take (100 to 60000); a share join makes up to three |
+| `MARKETS_TIMEOUT_MS` | `3000` | no | How long one question to markets may take, from sending it to its answer; the service token comes before it, under `KEYCLOAK_TIMEOUT_MS` (100 to 60000). A share join asks up to three times |
 | `AUTH_JWKS_URL` | required | no | JWKS of the identity provider, for the token signatures |
 | `AUTH_ISSUER` | required | no | Expected `iss` of the tokens |
 | `AUTH_AUDIENCE` | required | no | Expected `aud` of the tokens |

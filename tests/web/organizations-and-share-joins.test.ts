@@ -122,10 +122,21 @@ describe("POST /v1/share-joins", () => {
     expect(unknown).toMatchObject({ status: 404, body: { code: "share_link_not_found" } });
     expectContract(unknown);
 
-    h.markets.failWith = "markets answered 502";
+    h.markets.failWith = { kind: "unavailable", reason: "markets answered 502" };
     try {
       const unavailable = await join(shareToken(1), { sub: "late" });
       expect(unavailable).toMatchObject({ status: 503, headers: { "retry-after": "5" }, body: { code: "market_service_unavailable" } });
+      expectContract(unavailable);
+    } finally {
+      h.markets.failWith = null;
+    }
+  });
+
+  it("answers 503 identity_provider_unavailable with Retry-After when no service token for markets can be had", async () => {
+    h.markets.failWith = { kind: "no_service_token", reason: "Keycloak gave no answer in time" };
+    try {
+      const unavailable = await join(shareToken(1), { sub: "late" });
+      expect(unavailable).toMatchObject({ status: 503, headers: { "retry-after": "5" }, body: { code: "identity_provider_unavailable" } });
       expectContract(unavailable);
     } finally {
       h.markets.failWith = null;

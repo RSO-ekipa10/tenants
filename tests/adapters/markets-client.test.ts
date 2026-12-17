@@ -41,6 +41,21 @@ function tokens() {
   return source;
 }
 
+/** A token source whose first `failures` requests reject with `failure()`, and the ones after them succeed. */
+function tokensFailing(failures: number, failure: () => Error) {
+  const source = {
+    requested: 0,
+    token: (): Promise<ServiceToken> => {
+      source.requested += 1;
+      return source.requested <= failures ? Promise.reject(failure()) : Promise.resolve({ value: `service-${source.requested}`, cached: false });
+    },
+    forget: () => undefined,
+  };
+  return source;
+}
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 const problem = (status: number) => Response.json({ type: "about:blank", title: "x", status }, { status });
 
 function client(remote: ReturnType<typeof markets>, extra: Partial<ConstructorParameters<typeof MarketsClient>[0]> = {}) {
@@ -141,15 +156,65 @@ describe("MarketsClient", () => {
     expect(remote.seen).toHaveLength(2);
   });
 
-  it("answers unavailable when no service token can be had, and never names the share token", async () => {
+  it("answers no_service_token when Keycloak refuses the token, asks neither again, and never names the share token", async () => {
     const remote = markets();
-    const failing = { token: () => Promise.reject(new UnexpectedStatus("Keycloak", 401)), forget: () => undefined };
+    const failing = tokensFailing(Number.POSITIVE_INFINITY, () => new UnexpectedStatus("Keycloak", 401));
 
     const outcome = await client(remote, { tokens: failing }).admit(REQUEST);
 
-    expect(outcome).toEqual({ kind: "unavailable", reason: "Keycloak answered 401" });
+    expect(outcome).toEqual({ kind: "no_service_token", reason: "Keycloak answered 401" });
+    expect(failing.requested).toBe(1);
     expect(remote.seen).toHaveLength(0);
     expect(JSON.stringify(outcome)).not.toContain(REQUEST.token);
+  });
+
+  it("asks for the token again when Keycloak may answer soon, then asks markets", async () => {
+    const remote = markets();
+    const flaky = tokensFailing(2, () => new UnexpectedStatus("Keycloak", 503));
+
+    await expect(client(remote, { tokens: flaky }).admit(REQUEST)).resolves.toMatchObject({ kind: "answered" });
+
+    expect(flaky.requested).toBe(3);
+    expect(remote.seen).toHaveLength(1);
+  });
+
+  it("waits for a token slower than markets' timeout: only the question to markets is timed by it", async () => {
+    const remote = markets();
+    const slow = { token: () => delay(80).then(() => ({ value: "slow-token", cached: false })), forget: () => undefined };
+
+    await expect(client(remote, { tokens: slow, timeoutMs: 20, attempts: 1 }).admit(REQUEST)).resolves.toMatchObject({ kind: "answered" });
+
+    expect(remote.seen[0]?.headers.get("authorization")).toBe("Bearer slow-token");
+  });
+
+  it("leaves markets' circuit closed when the token fails: Keycloak's failures count toward a circuit of its own", async () => {
+    const remote = markets(problem(503));
+    const shared = client(remote, { tokens: tokensFailing(1, () => new TypeError("fetch failed")), attempts: 1, breakerAfter: 2, breakerOpenMs: 60_000 });
+
+    await expect(shared.admit(REQUEST)).resolves.toEqual({ kind: "no_service_token", reason: "TypeError" });
+    await expect(shared.admit(REQUEST)).resolves.toEqual({ kind: "unavailable", reason: "markets answered 503" });
+    // Two failures in a row would have opened a circuit shared by both.
+    await expect(shared.admit(REQUEST)).resolves.toMatchObject({ kind: "answered" });
+    expect(remote.seen).toHaveLength(2);
+  });
+
+  it("opens Keycloak's circuit after token failures in a row and then answers without asking it", async () => {
+    const remote = markets();
+    const down = tokensFailing(Number.POSITIVE_INFINITY, () => new TypeError("fetch failed"));
+    const shared = client(remote, { tokens: down, attempts: 1, breakerAfter: 2, breakerOpenMs: 60_000 });
+    await shared.admit(REQUEST);
+    await shared.admit(REQUEST);
+
+    await expect(shared.admit(REQUEST)).resolves.toEqual({ kind: "no_service_token", reason: "the circuit to Keycloak is open" });
+    expect(down.requested).toBe(2);
+    expect(remote.seen).toHaveLength(0);
+  });
+
+  it("names a token request that timed out as Keycloak giving no answer in time", async () => {
+    const timedOut = tokensFailing(Number.POSITIVE_INFINITY, () => new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    const outcome = await client(markets(), { tokens: timedOut, attempts: 2 }).admit(REQUEST);
+    expect(outcome).toEqual({ kind: "no_service_token", reason: "Keycloak gave no answer in time" });
+    expect(timedOut.requested).toBe(2);
   });
 
   it("names only the kind of an unexpected failure, not its text, and does not repeat it", async () => {

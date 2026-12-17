@@ -39,23 +39,34 @@ export function mayPassSoon(error: unknown): boolean {
 // A stale token says nothing about the other side's health, so it is retried without counting toward the circuit.
 const countsAgainstCircuit = (error: unknown): boolean => mayPassSoon(error) && !(error instanceof StaleToken);
 
+/** Another attempt, after a growing pause with jitter, for a failure that `shouldRetry` accepts. */
+export function retryPolicy(settings: ResilienceSettings = {}, shouldRetry: (error: unknown) => boolean = mayPassSoon) {
+  return retry(handleWhen(shouldRetry), {
+    maxAttempts: Math.max(0, (settings.attempts ?? 3) - 1),
+    backoff: new ExponentialBackoff({ initialDelay: settings.retryInitialMs ?? 250, maxDelay: settings.retryMaxMs ?? 2000 }),
+  });
+}
+
+/** The circuit of one remote side: failures in a row open it, and while it is open a call fails at once. */
+export function circuitPolicy(settings: ResilienceSettings = {}) {
+  return circuitBreaker(handleWhen(countsAgainstCircuit), {
+    halfOpenAfter: settings.breakerOpenMs ?? 10_000,
+    breaker: new ConsecutiveBreaker(settings.breakerAfter ?? 5),
+  });
+}
+
+/** One attempt's time limit; it aborts the attempt's signal, so the request itself stops. */
+export function attemptTimeout(settings: ResilienceSettings = {}) {
+  return timeout(settings.timeoutMs ?? 3000, TimeoutStrategy.Aggressive);
+}
+
 /**
  * Retry, then circuit breaker, then timeout: the retry is outermost, so every attempt passes the breaker and has a
  * timeout of its own. One policy per remote side, shared by all its calls, so an outage costs one fast failure per
  * call instead of a timeout each.
  */
 export function resiliencePolicy(settings: ResilienceSettings = {}) {
-  return wrap(
-    retry(handleWhen(mayPassSoon), {
-      maxAttempts: Math.max(0, (settings.attempts ?? 3) - 1),
-      backoff: new ExponentialBackoff({ initialDelay: settings.retryInitialMs ?? 250, maxDelay: settings.retryMaxMs ?? 2000 }),
-    }),
-    circuitBreaker(handleWhen(countsAgainstCircuit), {
-      halfOpenAfter: settings.breakerOpenMs ?? 10_000,
-      breaker: new ConsecutiveBreaker(settings.breakerAfter ?? 5),
-    }),
-    timeout(settings.timeoutMs ?? 3000, TimeoutStrategy.Aggressive),
-  );
+  return wrap(retryPolicy(settings), circuitPolicy(settings), attemptTimeout(settings));
 }
 
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;

@@ -216,7 +216,9 @@ export type ShareAdmissionOutcome =
   /** No valid link has this token. */
   | { kind: "not_found" }
   /** Markets could not be asked, or answered something else than agreed: nothing is known and nothing changed. */
-  | { kind: "unavailable"; reason: string };
+  | { kind: "unavailable"; reason: string }
+  /** The identity provider gave no service token for markets, so markets was not asked; nothing changed. */
+  | { kind: "no_service_token"; reason: string };
 
 /** Markets' admission check of share links. It never throws: a failure is an outcome too. */
 export interface ShareAdmission {

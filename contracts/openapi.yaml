@@ -20,9 +20,9 @@ info:
       method that a path does not have is answered `404` `not_found`, like an unknown path.
     - A token that is wrong is answered `401`. When the identity provider's signing keys cannot be fetched, no token can
       be checked: the answer is `503` with `Retry-After`, and the client keeps its token and tries again.
-    - The identity provider (Keycloak) is never on a request's path: a change is stored with an identity-sync item in
-      one transaction, and a worker makes the provider follow the database afterwards (ADR-054). An outage of the
-      provider fails no request; it only delays the new tokens.
+    - No request writes to the identity provider (Keycloak): a change is stored with an identity-sync item in one
+      transaction, and a worker makes the provider follow the database afterwards (ADR-054). An outage of the provider
+      delays the new tokens and fails no change, except a share join that needs a new service token for markets.
     - The gateway routes the prefixes `/v1/tenants`, `/v1/me`, `/v1/invites` and `/v1/share-joins`; it does not route
       the health paths.
     - A share join asks markets what the link lets the caller do (`contracts/markets-admission.openapi.yaml`, an
@@ -444,7 +444,9 @@ paths:
         - a link for chosen profiles, and the caller's address is not listed or not verified: `403`
           `share_link_not_permitted`;
         - a token that is unknown, expired or revoked: `404` `share_link_not_found`, the same for all of them;
-        - markets cannot be asked: `503` `market_service_unavailable` with `Retry-After`; nothing changed.
+        - markets cannot be asked: `503` `market_service_unavailable` with `Retry-After`; nothing changed;
+        - the identity provider gives no service token for markets: `503` `identity_provider_unavailable` with
+          `Retry-After`; markets was not asked and nothing changed.
 
         The answer names the organization (`alias`, for the sign-in scope) and the market, so the web app can sign in to
         that organization and open the market. A token holds the new organization only once `identityPending` of
@@ -610,7 +612,8 @@ components:
       description: |
         The identity provider's signing keys cannot be fetched, so the token cannot be checked; the token may be fine
         (code `identity_provider_unavailable`). `POST /v1/share-joins` also answers 503 when markets cannot be asked
-        (code `market_service_unavailable`), and `POST /v1/tenants` while the operator has paused creating tenants
+        (code `market_service_unavailable`) or the identity provider gives no service token for it (code
+        `identity_provider_unavailable`), and `POST /v1/tenants` while the operator has paused creating tenants
         (code `tenant_creation_paused`, Retry-After 300). Either way nothing changed, and the request may be repeated.
       headers:
         Retry-After:
