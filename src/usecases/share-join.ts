@@ -51,10 +51,15 @@ export class ShareJoin {
   async execute(input: ShareJoinInput): Promise<ShareJoinResult> {
     const { store, logger } = this.deps;
     const answer = await this.admission.admit({ token: input.token, userEmail: input.email, emailVerified: input.emailVerified });
+    // The reasons are built from statuses and error names, never from the token.
     if (answer.kind === "unavailable") {
-      // The reason is built from statuses and error names, never from the token.
       logger.warn({ reason: answer.reason }, "markets could not be asked about a share link");
       throw new DependencyUnavailable("market_service_unavailable", "The market service cannot be asked right now; try again shortly");
+    }
+    if (answer.kind === "no_service_token") {
+      // Answered like signing keys that cannot be fetched: Keycloak is out of reach, markets may be fine.
+      logger.warn({ reason: answer.reason }, "No service token for markets could be had from the identity provider");
+      throw new DependencyUnavailable("identity_provider_unavailable", "The identity provider cannot issue the token to ask the market service right now; try again shortly");
     }
     if (answer.kind === "not_found") throw linkNotFound();
 

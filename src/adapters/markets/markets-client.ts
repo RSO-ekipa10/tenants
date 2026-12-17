@@ -1,7 +1,7 @@
-import { BrokenCircuitError, TaskCancelledError } from "cockatiel";
+import { BrokenCircuitError, TaskCancelledError, wrap } from "cockatiel";
 import type { ShareAdmission, ShareAdmissionOutcome, ShareAdmissionRequest, ShareLinkType } from "../../usecases/ports.js";
 import type { ServiceToken } from "../http/client-credentials-token.js";
-import { StaleToken, UnexpectedStatus, isObject, parseJson, resiliencePolicy } from "../http/resilience.js";
+import { StaleToken, UnexpectedStatus, attemptTimeout, circuitPolicy, isObject, mayPassSoon, parseJson, retryPolicy } from "../http/resilience.js";
 import type { ResilienceSettings } from "../http/resilience.js";
 
 /** Where the calls get their service token; ClientCredentialsToken in production. */
@@ -34,39 +34,71 @@ export function parseAdmission(body: unknown): Answered | null {
   return { kind: "answered", decision, linkType, tenantId: tenantId.toLowerCase(), marketId: marketId.toLowerCase() };
 }
 
+/** The service token could not be had, so markets was not asked. */
+class NoServiceToken extends Error {
+  constructor(cause: unknown) {
+    super("No service token for markets", { cause });
+    this.name = "NoServiceToken";
+  }
+}
+
+/** A failure in a few words, from its kind and status only: a message may hold what was sent. */
+function reasonOf(error: unknown, service: string): string {
+  if (error instanceof BrokenCircuitError) return `the circuit to ${service} is open`;
+  if (error instanceof TaskCancelledError || (error instanceof Error && error.name === "TimeoutError")) return `${service} gave no answer in time`;
+  if (error instanceof UnexpectedStatus) return error.message;
+  return error instanceof Error ? error.name : "unknown failure";
+}
+
 /**
  * markets' admission check of share links (contracts/markets-admission.openapi.yaml), with this service's token for
  * markets. The share-link token is a secret: it goes into the request body only, and no reason or error of this class
  * holds it (they are built from error names and statuses).
  *
- * The call only asks, so repeating it is always safe: timeout per attempt, retries on what may pass soon, one circuit
- * for all calls (REL-04). It never throws. 404 and markets' answer are outcomes; everything else (markets out of reach,
- * 400, 403, a fresh token refused, an answer nobody agreed on) is "unavailable": nothing is known and nothing changed.
+ * The call only asks, so repeating it is always safe: retries on what may pass soon, and in each attempt first the
+ * service token, then markets. Each has a circuit of its own, so a slow or failing Keycloak never opens markets'
+ * circuit, and only the question to markets runs under markets' timeout; the token request keeps Keycloak's.
+ * It never throws. 404 and markets' answer are outcomes; no token is "no_service_token"; everything else (markets out
+ * of reach, 400, 403, a fresh token refused, an answer nobody agreed on) is "unavailable": nothing is known and nothing
+ * changed.
  */
 export class MarketsClient implements ShareAdmission {
   private readonly url: string;
   private readonly http: typeof fetch;
-  private readonly policy;
+  private readonly retry;
+  private readonly keycloak;
+  private readonly markets;
 
   constructor(private readonly settings: MarketsClientSettings) {
     this.url = `${settings.baseUrl.replace(/\/+$/, "")}/v1/internal/share-links/admission`;
     this.http = settings.fetch ?? fetch;
-    this.policy = resiliencePolicy(settings);
+    this.retry = retryPolicy(settings, (error) => mayPassSoon(error instanceof NoServiceToken ? error.cause : error));
+    this.keycloak = circuitPolicy(settings);
+    this.markets = wrap(circuitPolicy(settings), attemptTimeout(settings));
   }
 
   async admit(request: ShareAdmissionRequest): Promise<ShareAdmissionOutcome> {
     try {
-      return await this.policy.execute(({ signal }) => this.ask(request, signal));
+      return await this.retry.execute(async () => {
+        const token = await this.serviceToken();
+        return this.markets.execute(({ signal }) => this.ask(request, token, signal));
+      });
     } catch (error) {
-      if (error instanceof BrokenCircuitError) return { kind: "unavailable", reason: "the circuit to markets is open" };
-      if (error instanceof TaskCancelledError) return { kind: "unavailable", reason: "markets gave no answer in time" };
-      if (error instanceof UnexpectedStatus) return { kind: "unavailable", reason: error.message };
-      return { kind: "unavailable", reason: error instanceof Error ? error.name : "unknown failure" };
+      if (error instanceof NoServiceToken) return { kind: "no_service_token", reason: reasonOf(error.cause, "Keycloak") };
+      return { kind: "unavailable", reason: reasonOf(error, "markets") };
     }
   }
 
-  private async ask(request: ShareAdmissionRequest, signal: AbortSignal): Promise<ShareAdmissionOutcome> {
-    const token = await this.settings.tokens.token();
+  // The token request times itself (KEYCLOAK_TIMEOUT_MS) and is shared by the calls that need a token at that moment.
+  private async serviceToken(): Promise<ServiceToken> {
+    try {
+      return await this.keycloak.execute(() => this.settings.tokens.token());
+    } catch (error) {
+      throw new NoServiceToken(error);
+    }
+  }
+
+  private async ask(request: ShareAdmissionRequest, token: ServiceToken, signal: AbortSignal): Promise<ShareAdmissionOutcome> {
     const response = await this.http(this.url, {
       method: "POST",
       headers: { authorization: `Bearer ${token.value}`, "content-type": "application/json", accept: "application/json" },

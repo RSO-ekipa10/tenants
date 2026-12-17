@@ -80,13 +80,23 @@ describe("ShareJoin", () => {
 
   it("answers 503 when markets cannot be asked, changes nothing, and logs the reason but never the token", async () => {
     const { join, markets, logger, store } = await acmeWithLink();
-    markets.failWith = "the circuit to markets is open";
+    markets.failWith = { kind: "unavailable", reason: "the circuit to markets is open" };
 
     await expect(join("ana")).rejects.toMatchObject({ kind: "unavailable", code: "market_service_unavailable" });
 
     expect(membershipsOf(store.snapshot(), "ana")).toEqual([]);
     expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", fields: { reason: "the circuit to markets is open" } }));
     expect(JSON.stringify(logger.lines)).not.toContain(shareToken(1));
+  });
+
+  it("puts the blame on the identity provider when it gives no token for markets, and changes nothing", async () => {
+    const { join, markets, logger, store } = await acmeWithLink();
+    markets.failWith = { kind: "no_service_token", reason: "Keycloak answered 503" };
+
+    await expect(join("ana")).rejects.toMatchObject({ kind: "unavailable", code: "identity_provider_unavailable" });
+
+    expect(membershipsOf(store.snapshot(), "ana")).toEqual([]);
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", fields: { reason: "Keycloak answered 503" } }));
   });
 
   it("makes one membership of two joins of the same user at the same moment", async () => {

@@ -1,6 +1,7 @@
 import { DomainError } from "../domain/errors.js";
 
-// Errors of the use cases, free of HTTP; only src/web turns them into status codes (GP-6.28).
+// Errors of the use cases, free of HTTP so the use cases do not depend on how they are called; only src/web turns them
+// into status codes.
 export type UseCaseErrorKind = "validation" | "forbidden" | "not_found" | "conflict" | "gone" | "unavailable" | "too_many";
 
 export interface FieldError {

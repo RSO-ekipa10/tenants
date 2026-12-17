@@ -16,14 +16,14 @@ export interface FakeLink {
 export class FakeMarkets implements ShareAdmission {
   readonly links = new Map<string, FakeLink>();
   readonly requests: ShareAdmissionRequest[] = [];
-  /** Set: every call answers "unavailable" with this reason. */
-  failWith: string | null = null;
+  /** Set: every call answers this failure. */
+  failWith: Extract<ShareAdmissionOutcome, { kind: "unavailable" | "no_service_token" }> | null = null;
 
   admit(request: ShareAdmissionRequest): Promise<ShareAdmissionOutcome> {
     this.requests.push(request);
     const wrongRequest = admissionErrors("AdmissionRequest", request);
     if (wrongRequest.length > 0) throw new Error(`Not an admission request: ${wrongRequest.join("; ")}`);
-    if (this.failWith !== null) return Promise.resolve({ kind: "unavailable", reason: this.failWith });
+    if (this.failWith !== null) return Promise.resolve(this.failWith);
     const link = this.links.get(request.token);
     if (link === undefined) return Promise.resolve({ kind: "not_found" });
     const answer = { decision: this.decide(link, request), linkType: link.linkType, tenantId: link.tenantId, marketId: link.marketId };

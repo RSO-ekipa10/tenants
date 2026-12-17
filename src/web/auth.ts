@@ -168,8 +168,8 @@ export function requirePlatformAdmin(request: FastifyRequest): void {
 }
 
 /**
- * The endpoints of one tenant. A path id other than the token's tenant is a 404, so another tenant's existence stays
- * hidden (plan section 9); the role is checked after that. Returns the tenant id, always the token's.
+ * The endpoints of one tenant. A path id other than the token's tenant is a 404, so nobody can probe ids for the
+ * tenants that exist; the role is checked after that. Returns the tenant id, always the token's.
  */
 export function requireTenantAdmin(request: FastifyRequest<{ Params: { id: string } }>): string {
   const { tenantId, roles } = requireAuth(request);
