@@ -1,6 +1,8 @@
 // Typed configuration from environment variables, checked once at start. A bad or missing setting stops the start
 // with one message naming every problem; values are never printed (they may hold passwords).
 
+import { DEFAULT_STREAM_MAX_AGE_DAYS } from "./adapters/retention.js";
+
 const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
 
 export interface AuthConfig {
@@ -52,6 +54,8 @@ export interface Config {
   tenantCreation: { perUserMax: number; perHourMax: number; open: boolean };
   /** The relay's pause between two looks at an empty outbox. */
   outboxPollMs: number;
+  /** The TENANTS stream's max age, and how long the outbox keeps a published row. */
+  streamMaxAgeDays: number;
   /** The identity-sync worker's pause between two looks at a queue with nothing due. */
   identitySyncPollMs: number;
   /** How long the service keeps serving after SIGTERM, with readiness at 503, before it closes. */
@@ -181,6 +185,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       open: creation !== "closed",
     },
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
+    streamMaxAgeDays: integer("STREAM_MAX_AGE_DAYS", DEFAULT_STREAM_MAX_AGE_DAYS, 1, 365),
     identitySyncPollMs: integer("IDENTITY_SYNC_POLL_MS", 500, 50, 60_000),
     // Locally nothing routes to the service, so nothing has to drain.
     shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),

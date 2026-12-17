@@ -32,6 +32,7 @@ export class NatsEventPublisher implements EventPublisher {
   constructor(
     private readonly url: string,
     private readonly logger: Logger,
+    /** The stream's max age; a stream that exists takes a new value at the next connection. */
     private readonly maxAgeMs: number = PUBLISHED_RETENTION_MS,
   ) {}
 

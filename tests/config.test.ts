@@ -39,6 +39,7 @@ describe("loadConfig", () => {
       databasePoolMax: 5,
       natsUrl: production.NATS_URL,
       outboxPollMs: 300,
+      streamMaxAgeDays: 30,
       identitySyncPollMs: 500,
       shutdownDelayMs: 5000,
       tenantCreation: { perUserMax: 3, perHourMax: 20, open: true },
@@ -65,6 +66,7 @@ describe("loadConfig", () => {
       AUTH_ROLES_CLAIM: "resource_access.chance.roles",
       AUTH_TENANT_CLAIM: "org",
       OUTBOX_POLL_MS: "1000",
+      STREAM_MAX_AGE_DAYS: "45",
       IDENTITY_SYNC_POLL_MS: "250",
       SHUTDOWN_DELAY_MS: "0",
       TENANTS_PER_USER_MAX: "1",
@@ -78,6 +80,7 @@ describe("loadConfig", () => {
       logLevel: "debug",
       databasePoolMax: 12,
       outboxPollMs: 1000,
+      streamMaxAgeDays: 45,
       identitySyncPollMs: 250,
       shutdownDelayMs: 0,
       tenantCreation: { perUserMax: 1, perHourMax: 500, open: false },
@@ -86,10 +89,13 @@ describe("loadConfig", () => {
   });
 
   it("rejects bad values without printing them", () => {
-    const problems = problemsOf({ ...production, PORT: "99999", LOG_LEVEL: "loud" });
-    expect(problems).toEqual(
-      expect.arrayContaining([expect.stringContaining("PORT must be an integer"), expect.stringContaining("LOG_LEVEL must be one of")]),
-    );
+    const problems = problemsOf({ ...production, PORT: "99999", LOG_LEVEL: "loud", STREAM_MAX_AGE_DAYS: "0" });
+    expect(problems).toEqual([
+      "LOG_LEVEL must be one of: fatal, error, warn, info, debug, trace, silent",
+      "PORT must be an integer from 1 to 65535",
+      "STREAM_MAX_AGE_DAYS must be an integer from 1 to 365",
+    ]);
+    expect(problems.join("\n")).not.toMatch(/99999|loud/);
   });
 
   it("treats an empty value as missing and rejects a bad APP_ENV", () => {
@@ -158,10 +164,6 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...production, [name]: value })).toEqual([expect.stringContaining(name)]);
   });
 
-  it.each(["49", "60001", "1.5"])("refuses OUTBOX_POLL_MS=%s", (ms) => {
-    expect(problemsOf({ ...production, OUTBOX_POLL_MS: ms })).toEqual([expect.stringContaining("OUTBOX_POLL_MS")]);
-  });
-
   it("names a database URL that is no PostgreSQL URL without printing it", () => {
     const problems = problemsOf({ ...production, DATABASE_URL: "mysql://user:hunter2@db/tenants" });
     expect(problems).toEqual([expect.stringContaining("DATABASE_URL must be a URL starting with postgres:// or postgresql://")]);
@@ -173,8 +175,16 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...production, DATABASE_POOL_MAX: max })).toEqual([expect.stringContaining("DATABASE_POOL_MAX")]);
   });
 
-  it.each(["49", "60001", "soon"])("refuses OUTBOX_POLL_MS=%s", (ms) => {
+  it.each(["49", "60001", "1.5", "soon"])("refuses OUTBOX_POLL_MS=%s", (ms) => {
     expect(problemsOf({ ...production, OUTBOX_POLL_MS: ms })).toEqual([expect.stringContaining("OUTBOX_POLL_MS")]);
+  });
+
+  it("keeps the stream 1 to 365 days", () => {
+    expect(loadConfig({ ...production, STREAM_MAX_AGE_DAYS: "1" }).streamMaxAgeDays).toBe(1);
+    expect(loadConfig({ ...production, STREAM_MAX_AGE_DAYS: "365" }).streamMaxAgeDays).toBe(365);
+    for (const days of ["366", "7.5", "a month"]) {
+      expect(problemsOf({ ...production, STREAM_MAX_AGE_DAYS: days })).toEqual(["STREAM_MAX_AGE_DAYS must be an integer from 1 to 365"]);
+    }
   });
 
   it.each(["49", "60001", "now"])("refuses IDENTITY_SYNC_POLL_MS=%s", (ms) => {

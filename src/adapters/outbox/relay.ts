@@ -12,7 +12,7 @@ export interface RelayOptions {
   batchSize?: number;
   /** The longest pause after failures; 30 s when not given. */
   maxBackoffMs?: number;
-  /** How long a published row stays: as long as the stream keeps the event, so a replay can still find its row. */
+  /** How long a published row stays: the stream's max age, 30 days when not given. */
   retentionMs?: number;
   /** The least time between two purges; an hour when not given. */
   purgeEveryMs?: number;
@@ -27,9 +27,10 @@ export interface RunResult {
  * The relay of the transactional outbox (REL-01, ADR-031). Each poll claims a batch of unpublished rows in one
  * transaction, publishes them oldest first and marks each one published. With several replicas only one relay gets
  * rows at a time: the claim of the others comes back empty until its transaction ends, so the order holds across
- * instances too. Published rows are deleted once they are older than the retention, at most once per purgeEveryMs. The first failed publish ends the batch, so a
- * later event never overtakes an earlier one: the row counts the attempt and the loop backs off. Delivery is at least
- * once, and the event id is the message id that the broker and the consumers drop repeats by.
+ * instances too. The first failed publish ends the batch, so a later event never overtakes an earlier one: the row
+ * counts the attempt and the loop backs off. Delivery is at least once, and the event id is the message id that the
+ * broker and the consumers drop repeats by. Published rows are deleted once they are older than the retention, at most
+ * once per purgeEveryMs.
  */
 export class OutboxRelay {
   private readonly batchSize: number;

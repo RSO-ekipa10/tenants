@@ -91,9 +91,13 @@ The use case writes it to the `outbox` table in the transaction of the change it
 publishes the table's rows in order and marks them (transactional outbox). A change therefore never lands without its
 event, and no event goes out for a change that was rolled back. With several replicas (a rolling update runs two) only
 one relay publishes at a time: its claim holds a PostgreSQL advisory lock until its transaction ends, and the claims of
-the others come back empty meanwhile, so a tenant's events keep their order. Published rows are deleted once they are
-older than the stream's max age (30 days), at most once an hour. The service starts without the broker; until NATS
-answers, the events wait in the table.
+the others come back empty meanwhile, so a tenant's events keep their order. The service starts without the broker;
+until NATS answers, the events wait in the table.
+
+`STREAM_MAX_AGE_DAYS` (30 days by default) is how long the stream keeps a message and also how long the table keeps a
+published row; older rows are deleted, at most once an hour. An existing stream takes a changed value the next time
+the service connects. Every service of the platform sets the same value, so one that is deployed later still finds the
+older events, `TenantCreated` above all.
 
 ## Identity provider
 
@@ -148,6 +152,7 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
 | `TENANT_CREATION` | `open` | no | `closed` pauses creating tenants |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
+| `STREAM_MAX_AGE_DAYS` | `30` | no | Max age of the `TENANTS` stream and how long the outbox keeps a published row (1 to 365 days); the same in every service |
 | `IDENTITY_SYNC_POLL_MS` | `500` | no | How long the identity-sync worker waits before it looks at a queue with nothing due again (50 to 60000) |
 | `KEYCLOAK_URL` | required | no | Keycloak, without a path (in the cluster `http://identity:8080`); without it (local only) the identity provider is a fake in memory |
 | `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | The realm of the organizations (`chance`) |

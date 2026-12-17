@@ -28,6 +28,9 @@ env:
   DATABASE_POOL_MAX: "5"
   NATS_URL: nats://nats:4222
   OUTBOX_POLL_MS: "300"
+  # Max age of the TENANTS stream, and how long the outbox keeps a published row. The same in every service, so one
+  # that starts later still reads the older events.
+  STREAM_MAX_AGE_DAYS: "30"
   IDENTITY_SYNC_POLL_MS: "500"
   # The admin API of identity's Service inside the cluster, as the realm's tenants service account.
   KEYCLOAK_URL: http://identity:8080
