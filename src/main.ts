@@ -106,7 +106,8 @@ async function main(): Promise<void> {
   if (configured === null) logger.warn({}, "markets or Keycloak is not set: every share join answers 503 (APP_ENV=local)");
   const admission = configured ?? unconfiguredShareAdmission;
 
-  const metrics = createMetrics({ tenantOf: tenantOfRequest });
+  // The pool's gauges come with a database; the memory store has no pool to report.
+  const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });
 
   const app = buildApp({
     logger,

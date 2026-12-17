@@ -9,6 +9,8 @@
 //     an id as a label value would grow the number of series without bound.
 //   - tenant is the tenant of the token that the service itself verified, or "none". It is never read from a header
 //     or the body, which any caller can write.
+//   - A service with a database also reports its connection pool, read at every scrape: db_pool_connections (gauge,
+//     state "total" or "idle") and db_pool_waiting_clients (gauge).
 //   - GET /metrics has a listener of its own on METRICS_PORT (9464 by default). The API port never serves it, so the
 //     gateway has nothing to route there. The listener closes with the service.
 //   - The chart names the container port "metrics", writes the Pod annotations prometheus.io/scrape, /port and /path,
@@ -18,7 +20,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { Counter, Histogram, Registry, collectDefaultMetrics } from "prom-client";
+import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from "prom-client";
 
 export const METRICS_PATH = "/metrics";
 /** The route label of a request that no route matched. */
@@ -32,6 +34,8 @@ export interface MetricsOptions {
    * names no tenant. It may read only what the service's own token check left on the request.
    */
   tenantOf: (request: FastifyRequest) => string | null | undefined;
+  /** The service's database pool (a pg.Pool has these counts); a service without a database leaves it out. */
+  pool?: { readonly totalCount: number; readonly idleCount: number; readonly waitingCount: number };
 }
 
 export interface Metrics {
@@ -58,7 +62,10 @@ const LABEL_NAMES = ["method", "route", "status_code", "tenant"] as const;
 // A scrape still being answered when the listener closes gets this long; after it the connection is cut.
 const CLOSE_GRACE_MS = 1000;
 
-/** A registry with the process metrics and the two request metrics, and the hook that feeds them. */
+/**
+ * A registry with the process metrics, the two request metrics and, given a pool, its two gauges; and the hook that
+ * records the requests.
+ */
 export function createMetrics(options: MetricsOptions): Metrics {
   const registry = new Registry();
   collectDefaultMetrics({ register: registry });
@@ -74,6 +81,29 @@ export function createMetrics(options: MetricsOptions): Metrics {
     labelNames: LABEL_NAMES,
     registers: [registry],
   });
+
+  // Read when Prometheus asks, not on a timer: the counts are the pool's own and always current.
+  const { pool } = options;
+  if (pool !== undefined) {
+    new Gauge({
+      name: "db_pool_connections",
+      help: "Connections of the database pool: all it holds (total) and those not in use (idle).",
+      labelNames: ["state"],
+      registers: [registry],
+      collect() {
+        this.set({ state: "total" }, pool.totalCount);
+        this.set({ state: "idle" }, pool.idleCount);
+      },
+    });
+    new Gauge({
+      name: "db_pool_waiting_clients",
+      help: "Callers waiting for a connection of the database pool; above 0 the pool is the bottleneck.",
+      registers: [registry],
+      collect() {
+        this.set(pool.waitingCount);
+      },
+    });
+  }
 
   // A tenantOf that throws must not cost the request its count.
   const tenantLabel = (request: FastifyRequest): string => {

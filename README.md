@@ -188,6 +188,8 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
 |---|---|---|
 | `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
 | `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
+| `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` (not in use) |
+| `db_pool_waiting_clients` | gauge | none |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
 - **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
@@ -199,6 +201,9 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
   one that names no organization. It is never read from a header or the body.
 - **Errors** are the `status_code` values from 400 up. The duration runs from the arrival of the request to the end
   of its answer, the token check included.
+- **The database pool** is read at every scrape, so the three series show it as it is at that moment. Waiting clients
+  above 0 mean that requests queue for a connection: the pool is the bottleneck, too small or its connections held
+  too long. Without a database (`APP_ENV=local` and no `DATABASE_URL`) the series are absent.
 - **In the chart** the port is the value `metrics.port`: rendered as `METRICS_PORT`, as the container port `metrics`
   and into the Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port` and `prometheus.io/path: /metrics`,
   where Prometheus finds its target. The Service does not expose it, and rendering fails when it equals

@@ -6,7 +6,7 @@ import { METRICS_PATH, NO_TENANT, UNMATCHED_ROUTE, createMetrics, startMetricsSe
 import type { Metrics, MetricsOptions, MetricsServer } from "../../src/adapters/metrics/metrics.js";
 import { authenticate, tenantOfRequest } from "../../src/web/auth.js";
 import { registerProblemHandlers } from "../../src/web/problems.js";
-import { requestsCounted, scraped } from "../support/metrics.js";
+import { parseSamples, requestsCounted, scraped } from "../support/metrics.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "../support/tokens.js";
 import type { TokenOptions } from "../support/tokens.js";
 
@@ -232,6 +232,41 @@ describe("the registry", () => {
 
     expect(await requestsCounted(first.metrics.registry)).toBe(1);
     expect(await requestsCounted(second.metrics.registry)).toBe(0);
+  });
+});
+
+describe("the gauges of the database pool", () => {
+  const pooled = (pool: NonNullable<MetricsOptions["pool"]>) => createMetrics({ tenantOf: tenantOfRequest, pool }).registry;
+  const poolSamples = async (registry: Metrics["registry"]) => parseSamples(await registry.metrics()).filter((sample) => sample.name.startsWith("db_pool_"));
+
+  it("show the pool's counts as they are at the scrape, not as they were at the start", async () => {
+    const pool = { totalCount: 0, idleCount: 0, waitingCount: 0 };
+    const registry = pooled(pool);
+    expect((await poolSamples(registry)).map((sample) => sample.value)).toEqual([0, 0, 0]);
+
+    Object.assign(pool, { totalCount: 5, idleCount: 2, waitingCount: 3 });
+
+    expect(await poolSamples(registry)).toEqual([
+      { name: "db_pool_connections", labels: { state: "total" }, value: 5 },
+      { name: "db_pool_connections", labels: { state: "idle" }, value: 2 },
+      { name: "db_pool_waiting_clients", labels: {}, value: 3 },
+    ]);
+
+    Object.assign(pool, { totalCount: 5, idleCount: 5, waitingCount: 0 });
+
+    expect((await poolSamples(registry)).map((sample) => sample.value)).toEqual([5, 5, 0]);
+  });
+
+  it("are two gauges beside the request metrics", async () => {
+    const text = await pooled({ totalCount: 1, idleCount: 1, waitingCount: 0 }).metrics();
+
+    expect(text).toContain("# TYPE db_pool_connections gauge");
+    expect(text).toContain("# TYPE db_pool_waiting_clients gauge");
+    expect(text).toContain("# TYPE http_requests_total counter");
+  });
+
+  it("are left out by a service without a pool", async () => {
+    expect(await application().metrics.registry.metrics()).not.toContain("db_pool");
   });
 });
 
