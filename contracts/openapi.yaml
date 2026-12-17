@@ -142,8 +142,9 @@ paths:
         Platform admin only (checked by the service: the gateway routes this path with the tenant's other paths). The
         tenant is frozen: tenants refuses its invites, joins and role changes, markets and trading refuse its changes
         and orders (403 `tenant_suspended`), reads and withdrawals keep working. Its organization in the identity
-        provider is disabled afterwards. The status, the event TenantSuspended (with the next `statusVersion`) and the
-        identity-sync item are stored in one transaction. A suspended tenant stays as it is and no event goes out.
+        provider stays enabled, so the members' tokens keep naming it, and is marked suspended afterwards. The status,
+        the event TenantSuspended (with the next `statusVersion`) and the identity-sync item are stored in one
+        transaction. A suspended tenant stays as it is and no event goes out.
       parameters:
         - $ref: '#/components/parameters/TenantId'
       requestBody:
@@ -180,7 +181,7 @@ paths:
       summary: Reactivate a suspended tenant
       description: |
         Platform admin only. The tenant works again, TenantReactivated goes out with the next `statusVersion`, and the
-        organization in the identity provider is enabled afterwards. An active tenant stays as it is.
+        organization in the identity provider is marked active afterwards. An active tenant stays as it is.
       parameters:
         - $ref: '#/components/parameters/TenantId'
       responses:

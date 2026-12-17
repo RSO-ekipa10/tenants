@@ -52,10 +52,10 @@ Status codes worth knowing:
 
 The platform admin suspends a tenant that misbehaves instead of deleting it: a suspension can be undone and keeps the
 ledger and the audit trail. A suspended tenant can be read but not changed: tenants answers `403 tenant_suspended` to
-creating an invite, accepting one, a share join and a role change, and its organization in the identity provider is
-disabled by the worker. markets and trading learn it from `TenantSuspended` and refuse their own changes; withdrawals
-stay possible so members can take their credits out. Each status change counts up `statusVersion`, so a consumer that
-receives an older event after a newer one ignores it.
+creating an invite, accepting one, a share join and a role change. markets and trading learn it from `TenantSuspended`
+and refuse their own changes; withdrawals stay possible so members can take their credits out. Its organization in the
+identity provider stays enabled, so the members' tokens keep naming it. Each status change counts up `statusVersion`,
+so a consumer that receives an older event after a newer one ignores it.
 
 ### Limits on creating tenants
 
@@ -102,16 +102,16 @@ accepting an invite and changing a role write, in the transaction of the change,
 `identity_sync` (`tenant/<id>` or `member/<userId>`, one row per key). A worker inside the service claims the due
 items and makes Keycloak match the rows as they are by then:
 
-- `tenant/<id>`: the tenant's organization exists, with the groups `tenant-admin` and `trader` and the tenant's status
-  in the attribute `status`, and is enabled while the tenant is active, disabled while it is suspended.
-- `member/<userId>`: for each membership, the user is in that organization (enabled or not, as the tenant's status
-  says) and in exactly the group of the role.
+- `tenant/<id>`: the tenant's organization exists, enabled, with the groups `tenant-admin` and `trader` and the
+  tenant's status in the attribute `status`.
+- `member/<userId>`: for each membership, the user is in that organization and in exactly the group of the role.
 
-A disabled organization drops out of the `organization` claim of new tokens: Keycloak 26.8.2 puts only enabled
-organizations of which the user is a member into it (`OrganizationMembershipMapper`, `isEligibleForClaim`). Tokens issued
-before last at most 5 minutes; the services do not wait for that, since they refuse a suspended tenant's changes from
-`TenantSuspended` on. Updating an existing organization reads its whole representation first, because the admin API's
-`PUT` replaces it.
+The organization stays enabled while its tenant is suspended (ADR-066). Keycloak 26.8.2 puts only enabled
+organizations into the `organization` claim (`OrganizationMembershipMapper`, `isEligibleForClaim`), and every tenant
+API needs the tenant in the token, so a disabled organization would lock its members out of reads and withdrawals too.
+The services refuse a suspended tenant's changes from `TenantSuspended` on; the attribute `status` marks it on the
+sign-in page. An organization that an earlier version disabled is enabled again on its next sync. Updating an existing
+organization reads its whole representation first, because the admin API's `PUT` replaces it.
 
 The organization's name and alias are the tenant id (the alias is what the token's `organization` claim carries); the
 tenant's name is its description. The attributes `displayName` (the tenant's name) and `status` (`active` or

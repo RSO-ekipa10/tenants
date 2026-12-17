@@ -31,12 +31,6 @@ const segment = encodeURIComponent;
 
 type Attributes = Record<string, string[]>;
 
-/** What the tenant's row decides about its organization. */
-interface OrganizationState {
-  enabled: boolean;
-  attributes: Attributes;
-}
-
 interface FoundOrganization {
   id: string;
   enabled: boolean;
@@ -56,7 +50,9 @@ const hasAttributes = (actual: Record<string, unknown>, wanted: Attributes): boo
  * The identity provider over Keycloak's admin REST API (Keycloak 26.8 with Organizations, ADR-033). A tenant is an
  * organization whose name and alias are the tenant id: the alias is what a token's "organization" claim carries, and
  * the exact search finds an organization by name. The tenant's own name, which need not be unique, is the description
- * and the attribute "displayName"; the attribute "status" is the tenant's ("active" or "suspended").
+ * and the attribute "displayName"; the attribute "status" is the tenant's ("active" or "suspended"). The organization
+ * stays enabled while the tenant is suspended (ADR-066): a disabled one drops out of the tokens' "organization" claim,
+ * which would lock its members out of reads and withdrawals too.
  * A role is a membership in one of the organization's two top-level groups, "tenant-admin" and "trader" (token
  * contract v2, ADR-059); the groups never get role mappings, since Keycloak would copy those into every token.
  *
@@ -82,15 +78,17 @@ export class KeycloakIdentityProvider implements IdentityProvider {
 
   ensureOrganization(tenantId: string, name: string, status: TenantStatus): Promise<void> {
     return this.named("ensureOrganization", async () => {
-      const wanted: OrganizationState = { enabled: status === "active", attributes: pickerAttributes(name, status) };
+      const attributes = pickerAttributes(name, status);
       let found = await this.findOrganization(tenantId);
       if (found === null) {
         // 409: another instance created it a moment ago. The answer has no body to rely on, so it is read back.
-        await this.send("POST", "/organizations", { body: { name: tenantId, alias: tenantId, description: name, ...wanted }, accept: [409] });
+        const body = { name: tenantId, alias: tenantId, description: name, enabled: true, attributes };
+        await this.send("POST", "/organizations", { body, accept: [409] });
         found = await this.foundOrganization(tenantId);
       }
-      // Also an organization from before the attributes: it gets them on its next sync.
-      if (found.enabled !== wanted.enabled || !hasAttributes(found.attributes, wanted.attributes)) await this.update(found.id, wanted);
+      // On their next sync, organizations from before the attributes get them, and one that an earlier version disabled
+      // for a suspension is enabled again.
+      if (!found.enabled || !hasAttributes(found.attributes, attributes)) await this.update(found.id, attributes);
       // Also for an organization that was there: one of its groups may have been deleted by hand.
       await this.roleGroups(found.id);
     });
@@ -173,15 +171,15 @@ export class KeycloakIdentityProvider implements IdentityProvider {
   }
 
   /**
-   * Sets the enabled flag and the attributes in one PUT. PUT replaces the whole representation (domains, attributes),
-   * so it starts from the one Keycloak has, and attributes set by someone else stay.
+   * Sets the attributes and enables the organization in one PUT. PUT replaces the whole representation (domains,
+   * attributes), so it starts from the one Keycloak has, and attributes set by someone else stay.
    */
-  private async update(organizationId: string, { enabled, attributes }: OrganizationState): Promise<void> {
+  private async update(organizationId: string, attributes: Attributes): Promise<void> {
     const path = `/organizations/${segment(organizationId)}`;
     const { json } = await this.send("GET", path);
     if (!isObject(json)) throw new Error(`Keycloak answered no organization for ${organizationId}`);
     const existing = isObject(json["attributes"]) ? json["attributes"] : {};
-    await this.send("PUT", path, { body: { ...json, enabled, attributes: { ...existing, ...attributes } } });
+    await this.send("PUT", path, { body: { ...json, enabled: true, attributes: { ...existing, ...attributes } } });
   }
 
   /** Runs an operation and turns what failed into the port's two errors; anything else (a bug, an odd answer) stays. */

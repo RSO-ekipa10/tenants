@@ -282,14 +282,14 @@ describe("KeycloakIdentityProvider", () => {
     expect(Object.fromEntries(keycloak.queries[0] ?? [])).toMatchObject({ search: T1, exact: "true", briefRepresentation: "false" });
   });
 
-  it("creates the organization of a suspended tenant disabled, marked suspended", async () => {
+  it("creates the organization of a suspended tenant enabled, marked suspended", async () => {
     await provider().ensureOrganization(T1, "Acme Inc.", "suspended");
 
-    expect(keycloak.organizations).toEqual([expect.objectContaining({ alias: T1, enabled: false, attributes: { displayName: ["Acme Inc."], status: ["suspended"] } })]);
+    expect(keycloak.organizations).toEqual([expect.objectContaining({ alias: T1, enabled: true, attributes: { displayName: ["Acme Inc."], status: ["suspended"] } })]);
     expect(keycloak.calls.filter((call) => call.startsWith("PUT /organizations/") && call.split("/").length === 3)).toEqual([]);
   });
 
-  it("disables and marks an existing organization, and back, in one PUT each from its whole representation, and leaves it alone when it matches", async () => {
+  it("marks an existing organization suspended and active again in one PUT from its whole representation, keeps it enabled, and leaves it alone when it matches", async () => {
     const identity = provider();
     await identity.ensureOrganization(T1, "Acme Inc.", "active");
     const id = keycloak.organizations[0]?.id ?? "";
@@ -299,7 +299,7 @@ describe("KeycloakIdentityProvider", () => {
     expect(puts()).toEqual([]);
 
     await identity.ensureOrganization(T1, "Acme Inc.", "suspended");
-    expect(keycloak.organizations[0]).toMatchObject({ enabled: false, alias: T1, attributes: { displayName: ["Acme Inc."], status: ["suspended"] } });
+    expect(keycloak.organizations[0]).toMatchObject({ enabled: true, alias: T1, attributes: { displayName: ["Acme Inc."], status: ["suspended"] } });
     expect(keycloak.calls).toContain(`GET /organizations/${id}`);
     expect(puts()).toHaveLength(1);
 
@@ -307,6 +307,18 @@ describe("KeycloakIdentityProvider", () => {
     await identity.ensureOrganization(T1, "Acme Inc.", "active");
     expect(keycloak.organizations[0]).toMatchObject({ enabled: true, attributes: { status: ["active"] } });
     expect(puts()).toHaveLength(2);
+  });
+
+  it("enables an organization that a suspension disabled before, in the one PUT that also writes its attributes", async () => {
+    const organization = keycloak.addOrganization(T1, { displayName: ["Acme"], status: ["suspended"] });
+    organization.enabled = false;
+    const identity = provider();
+
+    await identity.ensureOrganization(T1, "Acme", "suspended");
+    await identity.ensureOrganization(T1, "Acme", "suspended");
+
+    expect(organization).toMatchObject({ enabled: true, attributes: { displayName: ["Acme"], status: ["suspended"] } });
+    expect(keycloak.calls.filter((call) => call === `PUT /organizations/${organization.id}`)).toHaveLength(1);
   });
 
   it("gives an organization from before the attributes both of them, keeps the attributes of others, and then leaves it alone", async () => {

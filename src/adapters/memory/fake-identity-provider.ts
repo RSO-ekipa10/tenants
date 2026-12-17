@@ -10,10 +10,8 @@ export const ROLE_GROUPS: readonly Role[] = ["tenant-admin", "trader"];
 export class FakeIdentityProvider implements IdentityProvider {
   /** Organization name by tenant id. */
   readonly organizations = new Map<string, string>();
-  /** The status each organization carries, by tenant id. */
+  /** The status each organization carries, by tenant id; an organization is never disabled. */
   readonly statuses = new Map<string, TenantStatus>();
-  /** The tenant ids of the disabled organizations: those of the suspended tenants. */
-  readonly disabled = new Set<string>();
   /** The role groups of each organization, by tenant id. */
   readonly groups = new Map<string, Set<Role>>();
   /** "<tenantId>:<userId>" for every member. */
@@ -32,8 +30,6 @@ export class FakeIdentityProvider implements IdentityProvider {
       this.organizations.set(tenantId, name);
       this.groups.set(tenantId, new Set(ROLE_GROUPS));
       this.statuses.set(tenantId, status);
-      if (status === "active") this.disabled.delete(tenantId);
-      else this.disabled.add(tenantId);
     });
   }
 

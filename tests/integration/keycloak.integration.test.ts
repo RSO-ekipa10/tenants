@@ -103,7 +103,7 @@ describe.runIf(runs)("KeycloakIdentityProvider against Keycloak", () => {
     expect(realmRoles).not.toContain("trader");
   });
 
-  it("disables and marks the organization of a suspended tenant and enables it again, keeping its groups and fields", async () => {
+  it("keeps the organization of a suspended tenant enabled, marks it suspended and active again, keeping its groups and fields", async () => {
     const tenantId = randomUUID();
     tenants.push(tenantId);
 
@@ -111,12 +111,25 @@ describe.runIf(runs)("KeycloakIdentityProvider against Keycloak", () => {
     const [before] = await organizationsNamed(tenantId);
     await identity.ensureOrganization(tenantId, "Initech", "suspended");
     const [suspended] = await organizationsNamed(tenantId);
-    expect(suspended).toMatchObject({ id: before?.["id"], enabled: false, description: "Initech", attributes: { displayName: ["Initech"], status: ["suspended"] } });
+    expect(suspended).toMatchObject({ id: before?.["id"], enabled: true, description: "Initech", attributes: { displayName: ["Initech"], status: ["suspended"] } });
     const groups = (await asAdmin("GET", `/organizations/${String(suspended?.["id"])}/groups`)).json as Row[];
     expect(groups.map((group) => group["name"]).sort()).toEqual(["tenant-admin", "trader"]);
 
     await identity.ensureOrganization(tenantId, "Initech", "active");
     expect((await organizationsNamed(tenantId))[0]).toMatchObject({ enabled: true, alias: tenantId, attributes: { status: ["active"] } });
+  });
+
+  it("enables an organization that was disabled for a suspension before", async () => {
+    const tenantId = randomUUID();
+    tenants.push(tenantId);
+    await identity.ensureOrganization(tenantId, "Hooli", "suspended");
+    const [organization] = await organizationsNamed(tenantId);
+    const path = `/organizations/${String(organization?.["id"])}`;
+    const whole = (await asAdmin("GET", path)).json as Row;
+    expect((await asAdmin("PUT", path, { ...whole, enabled: false })).status).toBe(204);
+
+    await identity.ensureOrganization(tenantId, "Hooli", "suspended");
+    expect((await organizationsNamed(tenantId))[0]).toMatchObject({ enabled: true, attributes: { displayName: ["Hooli"], status: ["suspended"] } });
   });
 
   it("gives an organization made without the attributes both of them and keeps what else it has", async () => {

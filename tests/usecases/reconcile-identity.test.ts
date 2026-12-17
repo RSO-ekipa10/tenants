@@ -21,22 +21,23 @@ describe("ReconcileIdentity", () => {
     expect(identity.calls).toEqual([]);
   });
 
-  it("disables and marks the organization of a suspended tenant, keeps it so for its members' items, and enables it again", async () => {
+  it("marks the organization of a suspended tenant suspended, keeps the mark for its members' items, and active again", async () => {
     const { identity, identitySync, useCases, tenant, reconcile } = await acme();
-    const organization = () => ({ status: identity.statuses.get(tenant.id), disabled: identity.disabled.has(tenant.id) });
     await identitySync.runOnce();
-    expect(organization()).toEqual({ status: "active", disabled: false });
+    expect(identity.statuses.get(tenant.id)).toBe("active");
 
     await useCases.suspendTenant.execute({ tenantId: tenant.id, reason: "Spam", caller: caller("platform-1") });
     await identitySync.runOnce();
-    expect(organization()).toEqual({ status: "suspended", disabled: true });
-    // A member item of that tenant, e.g. from a role change queued before the suspension, must not enable it again.
+    expect(identity.statuses.get(tenant.id)).toBe("suspended");
+    // A member item of that tenant, e.g. from a role change queued before the suspension, must not mark it active.
     await reconcile.execute({ kind: "member", target: "user-1" });
-    expect(organization()).toEqual({ status: "suspended", disabled: true });
+    expect(identity.statuses.get(tenant.id)).toBe("suspended");
+    // Still a member with the role: the token keeps naming the organization, so reads and withdrawals keep working.
+    expect(identity.roleOf(tenant.id, "user-1")).toBe("trader");
 
     await useCases.reactivateTenant.execute({ tenantId: tenant.id, caller: caller("platform-1") });
     await identitySync.runOnce();
-    expect(organization()).toEqual({ status: "active", disabled: false });
+    expect(identity.statuses.get(tenant.id)).toBe("active");
   });
 
   it("is the only use case that names the provider, so no request can come to depend on it", async () => {

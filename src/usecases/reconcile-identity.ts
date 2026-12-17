@@ -14,8 +14,8 @@ const PAGE_SIZE = 50;
  * item after a newer change, comes out right. Two runs for one key at the same time would not (the one that read the
  * older rows could write last); the queue's lease keeps them apart.
  *
- * - tenant: when the tenant exists, so does its organization, with the tenant's name and status and the groups
- *   "tenant-admin" and "trader".
+ * - tenant: when the tenant exists, so does its organization, enabled, with the tenant's name and status and the
+ *   groups "tenant-admin" and "trader".
  * - member: for each membership of the user, the user is a member of that tenant's organization and in exactly the
  *   group of the membership's role (token contract v2: tenant roles are organization groups, not realm roles). A user
  *   without memberships needs nothing.
@@ -39,7 +39,7 @@ export class ReconcileIdentity {
       const page = await store.repositories.memberships.listByUser(item.target, PAGE_SIZE, after);
       // Each organization on its own: the calls for one never touch the groups of another.
       for (const { membership, tenant } of page) {
-        // The tenant's status too: a member item must not enable a suspended tenant's organization again.
+        // The tenant's status too: a member item must not mark a suspended tenant's organization active again.
         await identity.ensureOrganization(tenant.id, tenant.name, tenant.status);
         await identity.addMember(tenant.id, membership.userId);
         await identity.setRole(tenant.id, membership.userId, membership.role);
