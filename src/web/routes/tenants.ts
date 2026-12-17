@@ -115,7 +115,7 @@ export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, a
     "/v1/tenants/:id/members",
     { schema: schemas.listMembers, onRequest: authenticate, preValidation: tenantAdminHook },
     async (request) => {
-      const page = await useCases.listMembers.execute({ ...request.query, tenantId: requireTenantAdmin(request) });
+      const page = await useCases.listMembers.execute({ ...request.query, tenantId: requireTenantAdmin(request), callerId: requireAuth(request).userId });
       return { items: page.items.map(memberBody), nextCursor: page.nextCursor };
     },
   );

@@ -4,7 +4,7 @@ import type { Membership } from "../domain/membership.js";
 import type { Role } from "../domain/role.js";
 import { guardDomain } from "./errors.js";
 import type { Caller, UseCaseDeps } from "./ports.js";
-import { eventContext, memberNotFound, outboxMessage } from "./support.js";
+import { assertTenantAdmin, eventContext, memberNotFound, outboxMessage } from "./support.js";
 import { assertActive } from "./tenant-status.js";
 
 export interface ChangeMemberRoleInput {
@@ -18,9 +18,10 @@ export interface ChangeMemberRoleInput {
  * Sets a member's role, writes MemberRoleChanged and queues the user for the identity provider, in one transaction.
  *
  * The tenant row is locked before anything is read, which makes it a mutex for the role changes of that tenant.
- * Everything after the lock sees the current rows: whether the role is unchanged, how many admins there are, and the
- * oldRole of the event. Two changes that come together therefore apply one on top of the other, so a demotion sent
- * twice is a no-op the second time, and two admins who demote each other at once cannot both succeed.
+ * Everything after the lock sees the current rows: whether the caller still is a tenant admin, whether the role is
+ * unchanged, how many admins there are, and the oldRole of the event. Two changes that come together therefore apply
+ * one on top of the other, so a demotion sent twice is a no-op the second time, two admins who demote each other at
+ * once cannot both succeed, and a demoted admin cannot undo the demotion with the role an older token still carries.
  */
 export class ChangeMemberRole {
   constructor(private readonly deps: UseCaseDeps) {}
@@ -32,6 +33,7 @@ export class ChangeMemberRole {
       // An unknown tenant looks like an unknown member: the path names a member.
       const tenant = await tenants.findById(tenantId, { lock: true });
       if (tenant === null) throw memberNotFound();
+      await assertTenantAdmin(memberships, tenantId, caller.userId);
       assertActive(tenant);
       const member = await memberships.find(tenantId, userId);
       if (member === null) throw memberNotFound();

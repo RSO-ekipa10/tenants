@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { StoreState } from "../../src/adapters/memory/memory-store.js";
-import { hashInviteCode } from "../../src/domain/invite.js";
+import { hashInviteCode, newInvite } from "../../src/domain/invite.js";
 import type { Role } from "../../src/domain/role.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
 import { caller, createCore, insertBareTenant, queueOf, storeFailingAtCommit, storeWaitingBeforeTransactions } from "../support/harness.js";
 
+/** An invite row written directly, as "admin-1" would get it: the bare tenant has no admin who could issue it. */
+async function issueInvite(core: ReturnType<typeof createCore>, tenantId: string, role: Role, maxUses: number, hours: number) {
+  const code = core.ids.newInviteCode();
+  const invite = newInvite({ code, tenantId, role, maxUses, expiresInHours: hours, createdBy: "admin-1", now: core.clock.now() });
+  await core.store.transaction((repositories) => repositories.invites.insert(invite));
+  return { code };
+}
+
 async function withInvite({ maxUses = 1, role = "trader", hours = 24 }: { maxUses?: number; role?: Role; hours?: number } = {}) {
   const core = createCore();
   const tenant = await insertBareTenant(core);
-  const invite = await core.useCases.createInvite.execute({ tenantId: tenant.id, role, maxUses, expiresInHours: hours, caller: caller("admin-1") });
+  const invite = await issueInvite(core, tenant.id, role, maxUses, hours);
   return { ...core, tenant, invite };
 }
 
@@ -94,7 +102,7 @@ describe("AcceptInvite", () => {
 
   it("keeps an existing role when another invite of the tenant names a different one", async () => {
     const core = await withInvite({ maxUses: 5 });
-    const admin = await core.useCases.createInvite.execute({ tenantId: core.tenant.id, role: "tenant-admin", maxUses: 5, expiresInHours: 24, caller: caller() });
+    const admin = await issueInvite(core, core.tenant.id, "tenant-admin", 5, 24);
     await core.useCases.acceptInvite.execute({ code: core.invite.code, caller: caller("user-1") });
     const before = core.store.snapshot();
 
@@ -139,7 +147,7 @@ describe("AcceptInvite", () => {
 
   it("answers the membership a parallel join of the same user made after the first check", async () => {
     const core = await withInvite({ maxUses: 5 });
-    const other = await core.useCases.createInvite.execute({ tenantId: core.tenant.id, role: "tenant-admin", maxUses: 5, expiresInHours: 24, caller: caller() });
+    const other = await issueInvite(core, core.tenant.id, "tenant-admin", 5, 24);
     const { memberships } = core.store.repositories;
     const find = memberships.find.bind(memberships);
     let raced = false;

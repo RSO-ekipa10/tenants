@@ -94,8 +94,27 @@ describe("ChangeMemberRole", () => {
     const settled = await Promise.allSettled([change("admin-1", "trader", caller("user-1")), change("user-1", "trader", caller("admin-1"))]);
 
     expect(settled.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
-    expect(settled.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "last_admin" } });
+    // The second one runs after the first under the lock, by an admin who is one no more.
+    expect(settled.find((result) => result.status === "rejected")).toMatchObject({ reason: { kind: "forbidden", code: "forbidden" } });
     expect(adminsIn(store.snapshot())).toBe(1);
+  });
+
+  it("refuses an admin demoted since the token was issued, also the promotion back, and writes nothing", async () => {
+    const { store, change, useCases, tenant } = await acme();
+    await change("user-1", "tenant-admin");
+    await change("user-1", "trader");
+    const before = store.snapshot();
+    const refused = { kind: "forbidden", code: "forbidden" };
+
+    await expect(change("user-1", "tenant-admin", caller("user-1"))).rejects.toMatchObject(refused);
+    await expect(change("admin-1", "trader", caller("user-1"))).rejects.toMatchObject(refused);
+    await expect(useCases.createInvite.execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("user-1") })).rejects.toMatchObject(refused);
+    await expect(useCases.listMembers.execute({ tenantId: tenant.id, callerId: "user-1" })).rejects.toMatchObject(refused);
+    // Someone who never was a member of the tenant, whatever the token says.
+    await expect(change("user-1", "tenant-admin", caller("outsider"))).rejects.toMatchObject(refused);
+    expect(store.snapshot()).toEqual(before);
+
+    await expect(useCases.listMembers.execute({ tenantId: tenant.id, callerId: "admin-1" })).resolves.toMatchObject({ items: [{ userId: "admin-1" }, { userId: "user-1" }] });
   });
 
   it("starts every event from the role the one before ended with", async () => {

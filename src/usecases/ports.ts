@@ -182,10 +182,11 @@ export interface Store extends IdentitySyncQueue {
  */
 export interface IdentityProvider {
   /**
-   * The organization of the tenant exists, holds its two groups, "tenant-admin" and "trader", and is enabled or not:
-   * a suspended tenant's organization is disabled, so new tokens stop naming it.
+   * The organization of the tenant exists, is enabled, holds its two groups, "tenant-admin" and "trader", and carries
+   * the tenant's name and status. A suspended tenant's organization stays enabled (ADR-066): tokens keep naming it, so
+   * its members can still read and withdraw, and the services refuse its changes themselves from TenantSuspended on.
    */
-  ensureOrganization(tenantId: string, name: string, enabled: boolean): Promise<void>;
+  ensureOrganization(tenantId: string, name: string, status: TenantStatus): Promise<void>;
   addMember(tenantId: string, userId: string): Promise<void>;
   /**
    * The user is in exactly one of the organization's two role groups, the one of `role` (token contract v2: the tenant

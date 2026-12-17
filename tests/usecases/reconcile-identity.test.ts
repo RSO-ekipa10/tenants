@@ -21,21 +21,23 @@ describe("ReconcileIdentity", () => {
     expect(identity.calls).toEqual([]);
   });
 
-  it("disables the organization of a suspended tenant, keeps it disabled for its members' items, and enables it again", async () => {
+  it("marks the organization of a suspended tenant suspended, keeps the mark for its members' items, and active again", async () => {
     const { identity, identitySync, useCases, tenant, reconcile } = await acme();
     await identitySync.runOnce();
-    expect(identity.disabled.has(tenant.id)).toBe(false);
+    expect(identity.statuses.get(tenant.id)).toBe("active");
 
     await useCases.suspendTenant.execute({ tenantId: tenant.id, reason: "Spam", caller: caller("platform-1") });
     await identitySync.runOnce();
-    expect(identity.disabled.has(tenant.id)).toBe(true);
-    // A member item of that tenant, e.g. from a role change queued before the suspension, must not enable it again.
+    expect(identity.statuses.get(tenant.id)).toBe("suspended");
+    // A member item of that tenant, e.g. from a role change queued before the suspension, must not mark it active.
     await reconcile.execute({ kind: "member", target: "user-1" });
-    expect(identity.disabled.has(tenant.id)).toBe(true);
+    expect(identity.statuses.get(tenant.id)).toBe("suspended");
+    // Still a member with the role: the token keeps naming the organization, so reads and withdrawals keep working.
+    expect(identity.roleOf(tenant.id, "user-1")).toBe("trader");
 
     await useCases.reactivateTenant.execute({ tenantId: tenant.id, caller: caller("platform-1") });
     await identitySync.runOnce();
-    expect(identity.disabled.has(tenant.id)).toBe(false);
+    expect(identity.statuses.get(tenant.id)).toBe("active");
   });
 
   it("is the only use case that names the provider, so no request can come to depend on it", async () => {
@@ -46,12 +48,13 @@ describe("ReconcileIdentity", () => {
     for (const file of requestUseCases) expect(await readFile(new URL(file, folder), "utf8"), file).not.toMatch(/\bIdentityProvider\b|\bidentity\s*:/);
   });
 
-  it("gives a tenant its organization with both role groups", async () => {
+  it("gives a tenant its organization with its name, its status and both role groups", async () => {
     const { identity, reconcile, tenant } = await acme();
 
     await reconcile.execute({ kind: "tenant", target: tenant.id });
 
     expect(identity.organizations.get(tenant.id)).toBe("Acme");
+    expect(identity.statuses.get(tenant.id)).toBe("active");
     expect([...(identity.groups.get(tenant.id) ?? [])].sort()).toEqual(["tenant-admin", "trader"]);
     expect(identity.calls).toEqual([`ensureOrganization:${tenant.id}`]);
   });

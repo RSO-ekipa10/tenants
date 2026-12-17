@@ -220,6 +220,35 @@ describe("creating and listing tenants", () => {
     expect(h.logLines.join("")).toContain("disk on fire");
   });
 
+  it("answers a body over the limit with 413 and one that is no JSON with 415, each with a code of its own", async () => {
+    const oversized = { name: "x".repeat(17 * 1024), slug: "too-large" };
+    const tooLarge = await call("POST", "/v1/tenants", { token: CREATOR, body: oversized });
+    expect(tooLarge).toMatchObject({ status: 413, body: { code: "payload_too_large", type: "urn:chance:problem:payload-too-large" } });
+    expect(tooLarge.headers["content-type"]).toContain("application/problem+json");
+    expectContract("/v1/tenants", "post", tooLarge);
+    // The token comes first: nobody without one gets a body read.
+    expect((await call("POST", "/v1/tenants", { token: null, body: oversized })).status).toBe(401);
+
+    const form = await call("POST", "/v1/tenants", { token: CREATOR, body: "name=Form&slug=form", headers: { "content-type": "application/x-www-form-urlencoded" } });
+    expect(form).toMatchObject({ status: 415, body: { code: "unsupported_media_type", type: "urn:chance:problem:unsupported-media-type" } });
+    expectContract("/v1/tenants", "post", form);
+    expect(h.store.snapshot().tenants.some((tenant) => ["too-large", "form"].includes(tenant.slug))).toBe(false);
+
+    // A POST that declares no body still has one parsed.
+    const reactivate = await call("POST", "/v1/tenants/00000000-0000-7000-8000-0000000000fe/reactivate", { token: PLATFORM, body: { pad: "x".repeat(17 * 1024) } });
+    expect(reactivate).toMatchObject({ status: 413, body: { code: "payload_too_large" } });
+    expectContract("/v1/tenants/{id}/reactivate", "post", reactivate);
+    const accept = await call("POST", `/v1/invites/${"x".repeat(16)}/accept`, { token: CREATOR, body: "a=b", headers: { "content-type": "application/x-www-form-urlencoded" } });
+    expect(accept).toMatchObject({ status: 415, body: { code: "unsupported_media_type" } });
+    expectContract("/v1/invites/{code}/accept", "post", accept);
+  });
+
+  it("answers a method that a path does not have like an unknown path", async () => {
+    const response = await h.app.inject({ method: "DELETE", url: "/v1/tenants", headers: await h.bearer(PLATFORM) });
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ code: "not_found" });
+  });
+
   it("pages through tenants with the cursor of the answer", async () => {
     await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Second", slug: "second" } });
     const first = await call("GET", "/v1/tenants?limit=1", { token: PLATFORM });
@@ -238,6 +267,7 @@ describe("suspending tenants", () => {
     const owner: TokenOptions = { sub: "boss", roles: ["tenant-admin"], organization: [id] };
 
     expect(await call("POST", `/v1/tenants/${id}/suspend`, { token: owner, body: { reason: "Mine" } })).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    const invite = await call("POST", `/v1/tenants/${id}/invites`, { token: owner });
 
     const suspended = await call("POST", `/v1/tenants/${id}/suspend`, { token: PLATFORM, body: { reason: "Spam" } });
     expect(suspended).toMatchObject({ status: 200, body: { id, status: "suspended", statusVersion: 1, suspendedReason: "Spam" } });
@@ -247,6 +277,10 @@ describe("suspending tenants", () => {
     expect(refused).toMatchObject({ status: 403, body: { code: "tenant_suspended" } });
     expectContract("/v1/tenants/{id}/invites", "post", refused);
     expect((await call("GET", `/v1/tenants/${id}/members`, { token: owner })).status).toBe(200);
+    const join = await call("POST", `/v1/invites/${invite.body?.["code"]}/accept`, { token: { sub: "newcomer" } });
+    expect(join).toMatchObject({ status: 403, body: { code: "tenant_suspended", detail: expect.stringMatching(/takes no new members/) } });
+    expect(join.body?.["detail"]).not.toMatch(/can be read/);
+    expectContract("/v1/invites/{code}/accept", "post", join);
 
     const reactivated = await call("POST", `/v1/tenants/${id}/reactivate`, { token: PLATFORM });
     expect(reactivated).toMatchObject({ status: 200, body: { status: "active", statusVersion: 2, suspendedAt: null, suspendedReason: null } });
@@ -459,6 +493,47 @@ describe("a tenant's own endpoints", () => {
     expect((await call("GET", `/v1/tenants/${tenantId}/members`, { token: trader })).status).toBe(403);
     expect((await call("PUT", `/v1/tenants/${tenantId}/members/member-a/role`, { token: trader, body: { role: "tenant-admin" } })).status).toBe(403);
   });
+
+  it("answers 403 to an admin demoted after the token was issued, while the admin who did it carries on", async () => {
+    const invite = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin(), body: { role: "tenant-admin" } });
+    await call("POST", `/v1/invites/${invite.body?.["code"]}/accept`, { token: { sub: "demoted" } });
+    const members = `/v1/tenants/${tenantId}/members`;
+    // Still says tenant-admin: issued before the demotion and not renewed yet.
+    const stale: TokenOptions = { sub: "demoted", roles: ["tenant-admin"], organization: [tenantId] };
+    expect((await call("GET", members, { token: stale })).status).toBe(200);
+    expect((await call("PUT", `${members}/demoted/role`, { token: admin(), body: { role: "trader" } })).body).toMatchObject({ role: "trader" });
+
+    const backUp = await call("PUT", `${members}/demoted/role`, { token: stale, body: { role: "tenant-admin" } });
+    expect(backUp).toMatchObject({ status: 403, body: { code: "forbidden", type: "urn:chance:problem:forbidden", detail: "The tenant-admin role is required" } });
+    expectContract("/v1/tenants/{id}/members/{userId}/role", "put", backUp);
+    const otherDown = await call("PUT", `${members}/founder/role`, { token: stale, body: { role: "trader" } });
+    expect(otherDown).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    const newInvite = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: stale, body: { role: "tenant-admin" } });
+    expect(newInvite).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    expectContract("/v1/tenants/{id}/invites", "post", newInvite);
+    const listed = await call("GET", members, { token: stale });
+    expect(listed).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    expectContract("/v1/tenants/{id}/members", "get", listed);
+
+    expect(h.store.snapshot().memberships.filter((row) => row.tenantId === tenantId && ["demoted", "founder"].includes(row.userId))).toEqual([
+      expect.objectContaining({ userId: "founder", role: "tenant-admin" }),
+      expect.objectContaining({ userId: "demoted", role: "trader" }),
+    ]);
+    expect((await call("GET", members, { token: admin() })).status).toBe(200);
+    expect((await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin() })).status).toBe(201);
+  });
+
+  it("answers 403 to a token that names the tenant-admin role for someone who is no member", async () => {
+    const outsider: TokenOptions = { sub: "never-joined", roles: ["tenant-admin"], organization: [tenantId] };
+
+    for (const answer of [
+      await call("GET", `/v1/tenants/${tenantId}/members`, { token: outsider }),
+      await call("POST", `/v1/tenants/${tenantId}/invites`, { token: outsider }),
+      await call("PUT", `/v1/tenants/${tenantId}/members/founder/role`, { token: outsider, body: { role: "trader" } }),
+    ]) {
+      expect(answer).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    }
+  });
 });
 
 describe("crafted cursors", () => {
@@ -477,7 +552,7 @@ describe("crafted cursors", () => {
   it("answers 400 on the member list for a key that no user id can be", async () => {
     const created = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Cursors", slug: "cursors" } });
     const tenantId = created.body?.["tenant"].id as string;
-    const admin: TokenOptions = { sub: "cursor-admin", roles: ["tenant-admin"], organization: [tenantId] };
+    const admin: TokenOptions = { sub: "creator-1", roles: ["tenant-admin"], organization: [tenantId] };
 
     for (const key of ["", "nul\u0000", "x".repeat(256)]) {
       const answer = await call("GET", `/v1/tenants/${tenantId}/members?cursor=${forged({ a: at, k: key })}`, { token: admin });

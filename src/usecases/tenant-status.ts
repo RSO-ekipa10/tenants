@@ -25,11 +25,18 @@ export function assertActive(tenant: Pick<Tenant, "status">): void {
   if (tenant.status === "suspended") throw tenantSuspended();
 }
 
+/** Refuses a join while the tenant is suspended: the same code, worded for someone who is no member yet. */
+export function assertJoinable(tenant: Pick<Tenant, "status">): void {
+  if (tenant.status === "suspended") {
+    throw new Forbidden("tenant_suspended", "The organization is suspended by the platform operator and takes no new members until it is reactivated");
+  }
+}
+
 type Change = (tenant: Tenant, now: Date) => Tenant | null;
 
 /**
  * Locks the tenant row, applies the change and, when it changed anything, writes the row, its event and the sync item
- * that makes the identity provider enable or disable the organization. Nothing changes and no event goes out when the
+ * that brings the status to the identity provider's organization. Nothing changes and no event goes out when the
  * tenant is in that state already, so a repeated request is harmless.
  */
 async function changeStatus(deps: UseCaseDeps, tenantId: string, caller: Caller, change: Change): Promise<Tenant> {

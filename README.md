@@ -41,6 +41,10 @@ Status codes worth knowing:
   again rather than signing in again. A key id the key set lacks stays `401`.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
+- `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
+  `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion.
+- `413 payload_too_large` for a body over 16 KiB, `415 unsupported_media_type` for a body in a media type the service
+  does not read (it reads JSON).
 - `403 email_not_verified`, `409 tenant_limit_reached` (with `limit`), `429 tenant_creation_busy` and
   `503 tenant_creation_paused` (both with `Retry-After`), `409 slug_taken`: the limits on creating tenants, below.
 
@@ -48,10 +52,10 @@ Status codes worth knowing:
 
 The platform admin suspends a tenant that misbehaves instead of deleting it: a suspension can be undone and keeps the
 ledger and the audit trail. A suspended tenant can be read but not changed: tenants answers `403 tenant_suspended` to
-creating an invite, accepting one, a share join and a role change, and its organization in the identity provider is
-disabled by the worker. markets and trading learn it from `TenantSuspended` and refuse their own changes; withdrawals
-stay possible so members can take their credits out. Each status change counts up `statusVersion`, so a consumer that
-receives an older event after a newer one ignores it.
+creating an invite, accepting one, a share join and a role change. markets and trading learn it from `TenantSuspended`
+and refuse their own changes; withdrawals stay possible so members can take their credits out. Its organization in the
+identity provider stays enabled, so the members' tokens keep naming it. Each status change counts up `statusVersion`,
+so a consumer that receives an older event after a newer one ignores it.
 
 ### Limits on creating tenants
 
@@ -98,21 +102,23 @@ accepting an invite and changing a role write, in the transaction of the change,
 `identity_sync` (`tenant/<id>` or `member/<userId>`, one row per key). A worker inside the service claims the due
 items and makes Keycloak match the rows as they are by then:
 
-- `tenant/<id>`: the tenant's organization exists, with the groups `tenant-admin` and `trader`, and is enabled while
-  the tenant is active, disabled while it is suspended.
-- `member/<userId>`: for each membership, the user is in that organization (enabled or not, as the tenant's status
-  says) and in exactly the group of the role.
+- `tenant/<id>`: the tenant's organization exists, enabled, with the groups `tenant-admin` and `trader` and the
+  tenant's status in the attribute `status`.
+- `member/<userId>`: for each membership, the user is in that organization and in exactly the group of the role.
 
-A disabled organization drops out of the `organization` claim of new tokens: Keycloak 26.8.2 puts only enabled
-organizations of which the user is a member into it (`OrganizationMembershipMapper`, `isEligibleForClaim`). Tokens issued
-before last at most 5 minutes; the services do not wait for that, since they refuse a suspended tenant's changes from
-`TenantSuspended` on. Enabling an existing organization reads its whole representation first, because the admin API's
-`PUT` replaces it.
+The organization stays enabled while its tenant is suspended (ADR-066). Keycloak 26.8.2 puts only enabled
+organizations into the `organization` claim (`OrganizationMembershipMapper`, `isEligibleForClaim`), and every tenant
+API needs the tenant in the token, so a disabled organization would lock its members out of reads and withdrawals too.
+The services refuse a suspended tenant's changes from `TenantSuspended` on; the attribute `status` marks it on the
+sign-in page. An organization that an earlier version disabled is enabled again on its next sync. Updating an existing
+organization reads its whole representation first, because the admin API's `PUT` replaces it.
 
 The organization's name and alias are the tenant id (the alias is what the token's `organization` claim carries); the
-tenant's name is its description. The worker talks to Keycloak's admin API as the realm's `tenants` service account,
-with a timeout per call (3 s), up to 3 attempts with backoff for network errors, timeouts, 429 and 5xx, and one
-circuit breaker that opens after 5 such failures in a row and lets a trial call through after 10 s.
+tenant's name is its description. The attributes `displayName` (the tenant's name) and `status` (`active` or
+`suspended`) are for the sign-in page's organization picker, which does not see the description. The worker talks to
+Keycloak's admin API as the realm's `tenants` service account, with a timeout per call (3 s), up to 3 attempts with
+backoff for network errors, timeouts, 429 and 5xx, and one circuit breaker that opens after 5 such failures in a row
+and lets a trial call through after 10 s.
 
 Every call is idempotent, so running an item twice, or late, does no harm. A Keycloak outage therefore never fails a
 request: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and

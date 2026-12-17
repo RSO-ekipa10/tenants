@@ -82,8 +82,10 @@ describe("a suspended tenant", () => {
     const refused = { kind: "forbidden", code: "tenant_suspended" };
 
     await expect(useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") })).rejects.toMatchObject(refused);
-    await expect(useCases.acceptInvite.execute({ code: invite.code, caller: caller("newcomer") })).rejects.toMatchObject(refused);
-    await expect(useCases.shareJoin.execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("visitor") })).rejects.toMatchObject(refused);
+    // Someone who would join is no member: told the organization takes nobody new, not what members may still do.
+    const joinRefused = { ...refused, message: expect.stringMatching(/takes no new members until it is reactivated$/) };
+    await expect(useCases.acceptInvite.execute({ code: invite.code, caller: caller("newcomer") })).rejects.toMatchObject(joinRefused);
+    await expect(useCases.shareJoin.execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("visitor") })).rejects.toMatchObject(joinRefused);
     await expect(useCases.changeMemberRole.execute({ tenantId: tenant.id, userId: "trader-1", role: "tenant-admin", caller: caller("founder") })).rejects.toMatchObject(refused);
     expect(store.snapshot()).toEqual(before);
   });
@@ -93,7 +95,7 @@ describe("a suspended tenant", () => {
     await suspend();
 
     await expect(useCases.acceptInvite.execute({ code: invite.code, caller: caller("trader-1") })).resolves.toEqual({ tenantId: tenant.id, role: "trader" });
-    await expect(useCases.listMembers.execute({ tenantId: tenant.id })).resolves.toMatchObject({ items: [{ userId: "founder" }, { userId: "trader-1" }] });
+    await expect(useCases.listMembers.execute({ tenantId: tenant.id, callerId: "founder" })).resolves.toMatchObject({ items: [{ userId: "founder" }, { userId: "trader-1" }] });
   });
 
   it("works again once reactivated", async () => {
@@ -124,8 +126,8 @@ describe("what the platform admin and the members see", () => {
     const { useCases, suspend, tenant } = await acme();
     await suspend();
 
-    await expect(useCases.listMembers.execute({ tenantId: tenant.id, role: "tenant-admin" })).resolves.toMatchObject({ items: [{ userId: "founder" }] });
-    await expect(useCases.listMembers.execute({ tenantId: tenant.id, role: "trader" })).resolves.toMatchObject({ items: [{ userId: "trader-1" }] });
+    await expect(useCases.listMembers.execute({ tenantId: tenant.id, callerId: "founder", role: "tenant-admin" })).resolves.toMatchObject({ items: [{ userId: "founder" }] });
+    await expect(useCases.listMembers.execute({ tenantId: tenant.id, callerId: "founder", role: "trader" })).resolves.toMatchObject({ items: [{ userId: "trader-1" }] });
     await expect(useCases.getMe.execute({ userId: "trader-1", tokenTenantId: tenant.id, tokenRoles: ["trader"] })).resolves.toMatchObject({
       tenantStatus: "suspended",
     });

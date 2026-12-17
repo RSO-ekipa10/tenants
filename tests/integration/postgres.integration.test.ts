@@ -207,15 +207,21 @@ describe("transactions", () => {
     expect(await count("SELECT 1 FROM shared.tenants")).toBe(0);
   });
 
-  it("commit the tenant, its invite, its outbox row and its identity-sync item together", async () => {
-    const { tenant } = await new CreateTenant(depsOver(store), TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
+  it("commit the tenant, its founder's membership, their outbox rows and identity-sync items together", async () => {
+    const { tenant } = await new CreateTenant(depsOver(store), TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
 
     await expect(store.repositories.tenants.findById(tenant.id)).resolves.toEqual(tenant);
     await expect(store.repositories.tenants.findBySlug("acme")).resolves.toEqual(tenant);
-    expect(await count(`SELECT 1 FROM shared.invite_codes WHERE tenant_id = '${tenant.id}'`)).toBe(1);
-    const outbox = await pool.query<{ subject: string; payload: { data: { slug: string } } }>("SELECT subject, payload FROM shared.outbox");
-    expect(outbox.rows).toEqual([{ subject: `chance.tenants.TenantCreated.${tenant.id}`, payload: expect.objectContaining({ data: expect.objectContaining({ slug: "acme" }) }) }]);
-    expect((await pool.query("SELECT key, attempts, lease_until FROM shared.identity_sync")).rows).toEqual([{ key: `tenant/${tenant.id}`, attempts: 0, lease_until: null }]);
+    expect((await pool.query("SELECT tenant_id, user_id, role FROM shared.memberships")).rows).toEqual([{ tenant_id: tenant.id, user_id: "founder", role: "tenant-admin" }]);
+    const outbox = await pool.query<{ subject: string; aggregate_id: string }>("SELECT subject, aggregate_id FROM shared.outbox ORDER BY subject");
+    expect(outbox.rows).toEqual([
+      { subject: `chance.tenants.MemberJoined.${tenant.id}`, aggregate_id: "founder" },
+      { subject: `chance.tenants.TenantCreated.${tenant.id}`, aggregate_id: tenant.id },
+    ]);
+    expect((await pool.query("SELECT key, attempts, lease_until FROM shared.identity_sync ORDER BY key")).rows).toEqual([
+      { key: "member/founder", attempts: 0, lease_until: null },
+      { key: `tenant/${tenant.id}`, attempts: 0, lease_until: null },
+    ]);
   });
 
   it("answer the store's ping", async () => {
@@ -357,7 +363,7 @@ describe("use cases over PostgreSQL", () => {
 
   it("make one membership of a share join and an invite of the same user for the same tenant at the same moment", async () => {
     const deps = depsOver(store);
-    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
+    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
     const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
     const markets = new FakeMarkets();
     markets.links.set(shareToken(1), { linkType: "everyone", tenantId: tenant.id, marketId: "018f3c1e-7a00-7000-8000-0000000000bb" });
@@ -371,7 +377,7 @@ describe("use cases over PostgreSQL", () => {
     const rows = (await pool.query<{ role: string }>("SELECT role FROM shared.memberships WHERE user_id = 'user-1'")).rows;
     expect(rows).toHaveLength(1);
     expect([shared.role, invited.role]).toEqual([rows[0]?.role, rows[0]?.role]);
-    expect(await count("SELECT 1 FROM shared.outbox WHERE type = 'si.chance.tenants.MemberJoined.v1'")).toBe(1);
+    expect(await count("SELECT 1 FROM shared.outbox WHERE type = 'si.chance.tenants.MemberJoined.v1' AND aggregate_id = 'user-1'")).toBe(1);
   });
 
   it("show the joined membership with its tenant to GetMe", async () => {
@@ -396,8 +402,43 @@ describe("use cases over PostgreSQL", () => {
     ]);
 
     expect(settled.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
-    expect(settled.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "last_admin" } });
+    // The second one waited for the lock and then found its caller demoted.
+    expect(settled.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "forbidden" } });
     expect(await count("SELECT 1 FROM shared.memberships WHERE role = 'tenant-admin'")).toBe(1);
+  });
+
+  it("make an invite wait for a demotion that holds the tenant row, and refuse it once the demotion is committed", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await acmeWithAdmins(deps, "admin-a", "admin-b");
+    let commit = (): void => undefined;
+    const untilCommit = new Promise<void>((resolve) => (commit = resolve));
+    let demoted = (): void => undefined;
+    const untilDemoted = new Promise<void>((resolve) => (demoted = resolve));
+
+    const demotion = store.transaction(async (r) => {
+      await r.tenants.findById(tenant.id, { lock: true });
+      await r.memberships.updateRole(tenant.id, "admin-b", "trader", NOW);
+      demoted();
+      await untilCommit;
+    });
+    await untilDemoted;
+    let answered = false;
+    const invite = new CreateInvite(deps)
+      .execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("admin-b") })
+      .then(
+        () => "issued",
+        (error: unknown) => error,
+      )
+      .finally(() => (answered = true));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(answered).toBe(false);
+
+    commit();
+    await demotion;
+    await expect(invite).resolves.toMatchObject({ kind: "forbidden", code: "forbidden" });
+    expect(await count("SELECT 1 FROM shared.invite_codes WHERE created_by = 'admin-b'")).toBe(0);
+    await expect(new ListMembers(store).execute({ tenantId: tenant.id, callerId: "admin-b" })).rejects.toMatchObject({ kind: "forbidden", code: "forbidden" });
+    await expect(new ListMembers(store).execute({ tenantId: tenant.id, callerId: "admin-a" })).resolves.toMatchObject({ items: [{ userId: "admin-a" }, { userId: "admin-b", role: "trader" }] });
   });
 
   it("apply the same demotion sent twice at once one time, with one event", async () => {
@@ -418,8 +459,8 @@ describe("use cases over PostgreSQL", () => {
   it("answer 404 for an unknown member or tenant and leave the tenant row unlocked", async () => {
     const { tenant, change } = await acmeWithAdmins(depsOver(store), "founder");
 
-    await expect(change.execute({ tenantId: tenant.id, userId: "nobody", role: "trader", caller: caller() })).rejects.toMatchObject({ code: "member_not_found" });
-    await expect(change.execute({ tenantId: T2, userId: "founder", role: "trader", caller: caller() })).rejects.toMatchObject({ code: "member_not_found" });
+    await expect(change.execute({ tenantId: tenant.id, userId: "nobody", role: "trader", caller: caller("founder") })).rejects.toMatchObject({ code: "member_not_found" });
+    await expect(change.execute({ tenantId: T2, userId: "founder", role: "trader", caller: caller("founder") })).rejects.toMatchObject({ code: "member_not_found" });
     await expect(store.transaction((r) => r.memberships.updateRole(tenant.id, "nobody", "trader", NOW))).rejects.toMatchObject({ code: "member_not_found" });
 
     // NOWAIT fails at once on a lock that a failed change left behind.
@@ -432,8 +473,8 @@ describe("use cases over PostgreSQL", () => {
     await change.execute({ tenantId: tenant.id, userId: "amy", role: "trader", caller: caller("founder") });
 
     const list = new ListMembers(store);
-    const first = await list.execute({ tenantId: tenant.id, limit: 3 });
-    const rest = await list.execute({ tenantId: tenant.id, limit: 3, cursor: first.nextCursor ?? undefined });
+    const first = await list.execute({ tenantId: tenant.id, callerId: "founder", limit: 3 });
+    const rest = await list.execute({ tenantId: tenant.id, callerId: "founder", limit: 3, cursor: first.nextCursor ?? undefined });
 
     expect([...first.items, ...rest.items].map((member) => `${member.userId}:${member.role}`)).toEqual([
       "founder:tenant-admin",
@@ -454,7 +495,7 @@ describe("use cases over PostgreSQL", () => {
     // Each of these would have reached PostgreSQL as a uuid or text parameter it refuses.
     await expect(new ListTenants(store).execute({ cursor: forged("not-a-uuid") })).rejects.toMatchObject({ kind: "validation", fields: [{ field: "cursor" }] });
     for (const key of ["nul\u0000", "x".repeat(256)]) {
-      await expect(new ListMembers(store).execute({ tenantId: tenant.id, cursor: forged(key) })).rejects.toMatchObject({ kind: "validation" });
+      await expect(new ListMembers(store).execute({ tenantId: tenant.id, callerId: "platform-1", cursor: forged(key) })).rejects.toMatchObject({ kind: "validation" });
     }
   });
 
@@ -614,7 +655,7 @@ describe("identity-sync queue", () => {
 
   it("gets an item with the change that queued it, or not at all", async () => {
     const deps = depsOver(store);
-    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("platform-1") });
+    const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
     await expect(
       store.transaction(async (r) => {
         await r.identitySync.enqueue("member", "user-1", NOW);
@@ -622,8 +663,11 @@ describe("identity-sync queue", () => {
       }),
     ).rejects.toThrow("the work failed");
 
-    const { rows } = await pool.query("SELECT key, kind, target FROM shared.identity_sync");
-    expect(rows).toEqual([{ key: `tenant/${tenant.id}`, kind: "tenant", target: tenant.id }]);
+    const { rows } = await pool.query("SELECT key, kind, target FROM shared.identity_sync ORDER BY key");
+    expect(rows).toEqual([
+      { key: "member/founder", kind: "member", target: "founder" },
+      { key: `tenant/${tenant.id}`, kind: "tenant", target: tenant.id },
+    ]);
   });
 
   it("gives a queued key a new version, due again, with its attempts reset", async () => {
