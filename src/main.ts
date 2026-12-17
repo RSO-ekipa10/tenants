@@ -10,6 +10,7 @@ import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { DAY_MS } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
@@ -76,10 +77,12 @@ async function main(): Promise<void> {
   const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, logger };
   let draining = false;
 
+  // One value for both: a published row is kept exactly as long as the stream keeps its message.
+  const retentionMs = config.streamMaxAgeDays * DAY_MS;
   let publisher: EventPublisher;
   let nats: NatsEventPublisher | null = null;
   if (config.natsUrl !== null) {
-    nats = new NatsEventPublisher(config.natsUrl, logger);
+    nats = new NatsEventPublisher(config.natsUrl, logger, retentionMs);
     // Not awaited: the service starts without the broker, and the relay keeps trying.
     nats.ready().catch((error: unknown) => logger.warn({ err: error }, "NATS does not answer yet; the events wait in the outbox"));
     publisher = nats;
@@ -90,8 +93,7 @@ async function main(): Promise<void> {
 
   let identity: IdentityProvider;
   if (config.keycloak) {
-    const { url, realm, clientId, clientSecret } = config.keycloak;
-    identity = new KeycloakIdentityProvider({ url, realm, clientId, clientSecret });
+    identity = new KeycloakIdentityProvider({ ...config.keycloak, timeoutMs: config.keycloakTimeoutMs });
   } else {
     logger.warn({}, "KEYCLOAK_URL is not set: the identity provider is a fake in memory (APP_ENV=local)");
     identity = new FakeIdentityProvider();
@@ -130,7 +132,7 @@ async function main(): Promise<void> {
     health: { ping: () => store.ping(), isDraining: () => draining },
   });
   // Background loops: the relay publishes the outbox, the worker makes the identity provider follow the database.
-  const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs });
+  const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs, retentionMs });
   const identitySync = new IdentitySyncWorker({
     queue: store,
     reconcile: new ReconcileIdentity({ store, identity }),

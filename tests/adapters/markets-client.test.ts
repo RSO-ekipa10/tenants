@@ -1,10 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServiceToken } from "../../src/adapters/http/client-credentials-token.js";
 import { UnexpectedStatus } from "../../src/adapters/http/resilience.js";
 import { MarketsClient, parseAdmission } from "../../src/adapters/markets/markets-client.js";
 import type { ShareAdmissionRequest } from "../../src/usecases/ports.js";
 import { admissionErrors } from "../support/contracts.js";
-import { fakeFetch } from "../support/fake-fetch.js";
+import { fakeFetch, unanswered } from "../support/fake-fetch.js";
 import { shareToken } from "../support/fake-markets.js";
 
 const TENANT = "00000000-0000-7000-8000-0000000000aa";
@@ -22,7 +22,7 @@ function markets(...answers: Answer[]) {
   const fetch = fakeFetch(({ url, headers, body, signal }) => {
     seen.push({ url, headers, body: JSON.parse(body) as unknown });
     const answer = answers.shift() ?? Response.json(JOIN);
-    if (answer === "hang") return new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+    if (answer === "hang") return unanswered(signal);
     return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
   });
   return { seen, fetch };
@@ -49,6 +49,8 @@ function client(remote: ReturnType<typeof markets>, extra: Partial<ConstructorPa
 }
 
 describe("MarketsClient", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("posts the question with the service token, the share token in the body only, as the contract has it", async () => {
     const remote = markets();
 
@@ -113,6 +115,20 @@ describe("MarketsClient", () => {
     const outcome = await client(remote, { attempts: 2, timeoutMs: 20 }).admit(REQUEST);
     expect(outcome).toEqual({ kind: "unavailable", reason: "markets gave no answer in time" });
     expect(remote.seen).toHaveLength(2);
+  });
+
+  it("gives an attempt 3 s when no timeout is set", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const remote = markets("hang");
+    let settled = false;
+    const outcome = new MarketsClient({ baseUrl: "http://markets:8080", tokens: tokens(), fetch: remote.fetch, attempts: 1 }).admit(REQUEST).finally(() => {
+      settled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(outcome).resolves.toEqual({ kind: "unavailable", reason: "markets gave no answer in time" });
   });
 
   it("opens the circuit after failures in a row and then answers without asking markets", async () => {

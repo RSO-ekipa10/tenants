@@ -39,6 +39,9 @@ Status codes worth knowing:
 - `503 identity_provider_unavailable` with `Retry-After: 5`: the identity provider's signing keys cannot be fetched
   (down, too slow, or answering something that is no key set), so no token can be checked. The token may be fine: try
   again rather than signing in again. A key id the key set lacks stays `401`.
+- `503 market_service_unavailable` with `Retry-After: 5` on a share join: markets gave no usable answer. Each of up to
+  3 attempts has `MARKETS_TIMEOUT_MS` (3 s by default) and the pauses between them add up, so the answer takes about
+  10 s while markets stays silent, and comes at once when the circuit to it is open.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
@@ -91,9 +94,13 @@ The use case writes it to the `outbox` table in the transaction of the change it
 publishes the table's rows in order and marks them (transactional outbox). A change therefore never lands without its
 event, and no event goes out for a change that was rolled back. With several replicas (a rolling update runs two) only
 one relay publishes at a time: its claim holds a PostgreSQL advisory lock until its transaction ends, and the claims of
-the others come back empty meanwhile, so a tenant's events keep their order. Published rows are deleted once they are
-older than the stream's max age (30 days), at most once an hour. The service starts without the broker; until NATS
-answers, the events wait in the table.
+the others come back empty meanwhile, so a tenant's events keep their order. The service starts without the broker;
+until NATS answers, the events wait in the table.
+
+`STREAM_MAX_AGE_DAYS` (30 days by default) is how long the stream keeps a message and also how long the table keeps a
+published row; older rows are deleted, at most once an hour. An existing stream takes a changed value the next time
+the service connects. Every service of the platform sets the same value, so one that is deployed later still finds the
+older events, `TenantCreated` above all.
 
 ## Identity provider
 
@@ -116,9 +123,9 @@ organization reads its whole representation first, because the admin API's `PUT`
 The organization's name and alias are the tenant id (the alias is what the token's `organization` claim carries); the
 tenant's name is its description. The attributes `displayName` (the tenant's name) and `status` (`active` or
 `suspended`) are for the sign-in page's organization picker, which does not see the description. The worker talks to
-Keycloak's admin API as the realm's `tenants` service account, with a timeout per call (3 s), up to 3 attempts with
-backoff for network errors, timeouts, 429 and 5xx, and one circuit breaker that opens after 5 such failures in a row
-and lets a trial call through after 10 s.
+Keycloak's admin API as the realm's `tenants` service account, with a timeout per attempt (`KEYCLOAK_TIMEOUT_MS`, 3 s
+by default), up to 3 attempts with backoff for network errors, timeouts, 429 and 5xx, and one circuit breaker that
+opens after 5 such failures in a row and lets a trial call through after 10 s.
 
 Every call is idempotent, so running an item twice, or late, does no harm. A Keycloak outage therefore never fails a
 request: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
@@ -148,14 +155,17 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
 | `TENANT_CREATION` | `open` | no | `closed` pauses creating tenants |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
+| `STREAM_MAX_AGE_DAYS` | `30` | no | Max age of the `TENANTS` stream and how long the outbox keeps a published row (1 to 365 days); the same in every service |
 | `IDENTITY_SYNC_POLL_MS` | `500` | no | How long the identity-sync worker waits before it looks at a queue with nothing due again (50 to 60000) |
 | `KEYCLOAK_URL` | required | no | Keycloak, without a path (in the cluster `http://identity:8080`); without it (local only) the identity provider is a fake in memory |
 | `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | The realm of the organizations (`chance`) |
 | `KEYCLOAK_CLIENT_ID` | required with `KEYCLOAK_URL` | no | The confidential client whose service account manages the organizations (`tenants`) |
 | `KEYCLOAK_CLIENT_SECRET` | required with `KEYCLOAK_URL` | yes | Its client secret |
+| `KEYCLOAK_TIMEOUT_MS` | `3000` | no | How long one attempt of a call to Keycloak may take: an admin API call of the identity sync, a service token request (100 to 60000) |
 | `MARKETS_BASE_URL` | required | no | markets, asked about share links (in the cluster `http://markets:8080`); without it (local only) every share join answers 503 |
 | `MARKETS_ADMISSION_CLIENT_ID` | required with `KEYCLOAK_URL` and `MARKETS_BASE_URL` | no | The client of the calls to markets (`tenants-markets`); never the admin client above, whose token the Admin API accepts |
 | `MARKETS_ADMISSION_CLIENT_SECRET` | required with `KEYCLOAK_URL` and `MARKETS_BASE_URL` | yes | Its client secret (identity's `TENANTS_MARKETS_CLIENT_SECRET`) |
+| `MARKETS_TIMEOUT_MS` | `3000` | no | How long one attempt at markets may take (100 to 60000); a share join makes up to three |
 | `AUTH_JWKS_URL` | required | no | JWKS of the identity provider, for the token signatures |
 | `AUTH_ISSUER` | required | no | Expected `iss` of the tokens |
 | `AUTH_AUDIENCE` | required | no | Expected `aud` of the tokens |

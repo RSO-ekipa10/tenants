@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ClientCredentialsToken } from "../../src/adapters/http/client-credentials-token.js";
-import { UnexpectedStatus } from "../../src/adapters/http/resilience.js";
-import { fakeFetch } from "../support/fake-fetch.js";
+import { UnexpectedStatus, mayPassSoon } from "../../src/adapters/http/resilience.js";
+import { fakeFetch, unanswered } from "../support/fake-fetch.js";
 
 interface TokenEndpoint {
   requests: { url: string; form: URLSearchParams }[];
@@ -23,7 +23,7 @@ function tokenEndpoint(): TokenEndpoint {
   return endpoint;
 }
 
-function tokenWith(endpoint: TokenEndpoint, clock = { ms: 0 }) {
+function tokenWith(endpoint: Pick<TokenEndpoint, "fetch">, clock = { ms: 0 }, timeoutMs?: number) {
   return new ClientCredentialsToken({
     keycloakUrl: "http://identity:8080/",
     realm: "chance",
@@ -31,6 +31,7 @@ function tokenWith(endpoint: TokenEndpoint, clock = { ms: 0 }) {
     clientSecret: "local-secret",
     fetch: endpoint.fetch,
     nowMs: () => clock.ms,
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
 }
 
@@ -91,6 +92,21 @@ describe("ClientCredentialsToken", () => {
 
     endpoint.answer = (n) => Response.json({ access_token: `token-${n}`, expires_in: 300 });
     await expect(token.token()).resolves.toMatchObject({ value: "token-2" });
+  });
+
+  it("gives up on a request that is not answered within its timeout, and asks again next time", async () => {
+    let requests = 0;
+    const fetch = fakeFetch(({ signal }) => {
+      requests += 1;
+      return requests === 1 ? unanswered(signal) : Promise.resolve(Response.json({ access_token: "token-2", expires_in: 300 }));
+    });
+    const token = tokenWith({ fetch }, { ms: 0 }, 20);
+
+    const failure = await token.token().catch((error: unknown) => error);
+    expect(failure).toMatchObject({ name: "TimeoutError" });
+    expect(mayPassSoon(failure)).toBe(true);
+
+    await expect(token.token()).resolves.toEqual({ value: "token-2", cached: false });
   });
 
   it("refuses an answer without an access token", async () => {
