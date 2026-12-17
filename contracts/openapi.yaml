@@ -14,7 +14,10 @@ info:
       that is how a user creates, finds and joins the organizations to sign in to.
     - The role in an organization is a group of that organization in the identity provider (`tenant-admin` or
       `trader`); tenant roles are never realm roles.
-    - Errors are RFC 9457 `application/problem+json`.
+    - Errors are RFC 9457 `application/problem+json` with a machine-readable `code`. A request the HTTP layer refuses
+      keeps its status and gets a code of its own: `413` `payload_too_large` (a body over 16 KiB), `415`
+      `unsupported_media_type` (the service reads JSON only), `414` `uri_too_long`, any other `4xx` `bad_request`. A
+      method that a path does not have is answered `404` `not_found`, like an unknown path.
     - A token that is wrong is answered `401`. When the identity provider's signing keys cannot be fetched, no token can
       be checked: the answer is `503` with `Retry-After`, and the client keeps its token and tries again.
     - The identity provider (Keycloak) is never on a request's path: a change is stored with an identity-sync item in
@@ -81,6 +84,10 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '429':
           description: Many tenants were created across the platform in the last hour (code `tenant_creation_busy`)
           headers:
@@ -160,6 +167,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/tenants/{id}/reactivate:
@@ -187,6 +198,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/me:
@@ -268,6 +283,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/tenants/{id}/members:
@@ -347,6 +366,10 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/invites/{code}/accept:
@@ -394,6 +417,10 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /v1/share-joins:
@@ -453,6 +480,10 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /health/startup:
@@ -600,6 +631,18 @@ components:
             $ref: '#/components/schemas/Problem'
     NotFound:
       description: Not found; also the answer for what belongs to another tenant
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PayloadTooLarge:
+      description: The body is over 16 KiB (code `payload_too_large`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnsupportedMediaType:
+      description: The body has a media type the service does not read (code `unsupported_media_type`)
       content:
         application/problem+json:
           schema:

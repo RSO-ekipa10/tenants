@@ -43,6 +43,8 @@ Status codes worth knowing:
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
   `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion.
+- `413 payload_too_large` for a body over 16 KiB, `415 unsupported_media_type` for a body in a media type the service
+  does not read (it reads JSON).
 - `403 email_not_verified`, `409 tenant_limit_reached` (with `limit`), `429 tenant_creation_busy` and
   `503 tenant_creation_paused` (both with `Retry-After`), `409 slug_taken`: the limits on creating tenants, below.
 

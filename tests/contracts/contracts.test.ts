@@ -66,6 +66,14 @@ describe("contracts/openapi.yaml", () => {
     expect(Object.keys(openapi["components"].responses.ServiceUnavailable.headers)).toEqual(["Retry-After"]);
   });
 
+  it("documents 413 and 415 on every operation whose method carries a body, and on no other", () => {
+    for (const [method, path, operation] of operations()) {
+      const reads = method === "POST" || method === "PUT";
+      expect(operation.responses["413"], `${method} ${path}`).toEqual(reads ? { $ref: "#/components/responses/PayloadTooLarge" } : undefined);
+      expect(operation.responses["415"], `${method} ${path}`).toEqual(reads ? { $ref: "#/components/responses/UnsupportedMediaType" } : undefined);
+    }
+  });
+
   it("answers every error status with application/problem+json", () => {
     const shared = openapi["components"].responses as Record<string, { content: Record<string, unknown> }>;
     for (const [method, path, operation] of operations()) {

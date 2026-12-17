@@ -220,6 +220,35 @@ describe("creating and listing tenants", () => {
     expect(h.logLines.join("")).toContain("disk on fire");
   });
 
+  it("answers a body over the limit with 413 and one that is no JSON with 415, each with a code of its own", async () => {
+    const oversized = { name: "x".repeat(17 * 1024), slug: "too-large" };
+    const tooLarge = await call("POST", "/v1/tenants", { token: CREATOR, body: oversized });
+    expect(tooLarge).toMatchObject({ status: 413, body: { code: "payload_too_large", type: "urn:chance:problem:payload-too-large" } });
+    expect(tooLarge.headers["content-type"]).toContain("application/problem+json");
+    expectContract("/v1/tenants", "post", tooLarge);
+    // The token comes first: nobody without one gets a body read.
+    expect((await call("POST", "/v1/tenants", { token: null, body: oversized })).status).toBe(401);
+
+    const form = await call("POST", "/v1/tenants", { token: CREATOR, body: "name=Form&slug=form", headers: { "content-type": "application/x-www-form-urlencoded" } });
+    expect(form).toMatchObject({ status: 415, body: { code: "unsupported_media_type", type: "urn:chance:problem:unsupported-media-type" } });
+    expectContract("/v1/tenants", "post", form);
+    expect(h.store.snapshot().tenants.some((tenant) => ["too-large", "form"].includes(tenant.slug))).toBe(false);
+
+    // A POST that declares no body still has one parsed.
+    const reactivate = await call("POST", "/v1/tenants/00000000-0000-7000-8000-0000000000fe/reactivate", { token: PLATFORM, body: { pad: "x".repeat(17 * 1024) } });
+    expect(reactivate).toMatchObject({ status: 413, body: { code: "payload_too_large" } });
+    expectContract("/v1/tenants/{id}/reactivate", "post", reactivate);
+    const accept = await call("POST", `/v1/invites/${"x".repeat(16)}/accept`, { token: CREATOR, body: "a=b", headers: { "content-type": "application/x-www-form-urlencoded" } });
+    expect(accept).toMatchObject({ status: 415, body: { code: "unsupported_media_type" } });
+    expectContract("/v1/invites/{code}/accept", "post", accept);
+  });
+
+  it("answers a method that a path does not have like an unknown path", async () => {
+    const response = await h.app.inject({ method: "DELETE", url: "/v1/tenants", headers: await h.bearer(PLATFORM) });
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ code: "not_found" });
+  });
+
   it("pages through tenants with the cursor of the answer", async () => {
     await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "Second", slug: "second" } });
     const first = await call("GET", "/v1/tenants?limit=1", { token: PLATFORM });

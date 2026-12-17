@@ -33,6 +33,10 @@ export interface Problem {
 
 const STATUS_OF: Record<UseCaseErrorKind, number> = { validation: 400, forbidden: 403, not_found: 404, conflict: 409, gone: 410, unavailable: 503, too_many: 429 };
 
+// Statuses with a code of their own; any other 4xx that arrives without one is a bad_request. Fastify answers 413 and
+// 415 while it reads the body, never 405 (a method a path lacks is its 404): that one is for whatever else throws it.
+const FRAMEWORK_CODES: Readonly<Partial<Record<number, string>>> = { 405: "method_not_allowed", 413: "payload_too_large", 415: "unsupported_media_type" };
+
 // A service the request needs did not answer; its circuit stays open 10 s, so a repeat that soon may well pass.
 const DEPENDENCY_RETRY_AFTER_SECONDS = "5";
 
@@ -97,7 +101,7 @@ export function registerProblemHandlers(app: FastifyInstance): void {
     }
     const status = typeof error.statusCode === "number" ? error.statusCode : 500;
     if (status >= 400 && status < 500) {
-      return send(reply, problem(request, status, "bad_request", error.message));
+      return send(reply, problem(request, status, FRAMEWORK_CODES[status] ?? "bad_request", error.message));
     }
     // The cause goes to the log only; the caller never sees internals.
     request.log.error({ err: error }, "Unhandled error");
