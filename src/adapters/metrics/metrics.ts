@@ -11,6 +11,8 @@
 //     or the body, which any caller can write.
 //   - GET /metrics has a listener of its own on METRICS_PORT (9464 by default). The API port never serves it, so the
 //     gateway has nothing to route there. The listener closes with the service.
+//   - The chart names the container port "metrics", writes the Pod annotations prometheus.io/scrape, /port and /path,
+//     and has a NetworkPolicy rule that lets the monitoring namespace reach that port.
 
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";

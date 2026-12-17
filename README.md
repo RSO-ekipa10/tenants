@@ -199,6 +199,11 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
   one that names no organization. It is never read from a header or the body.
 - **Errors** are the `status_code` values from 400 up. The duration runs from the arrival of the request to the end
   of its answer, the token check included.
+- **In the chart** the port is the value `metrics.port`: rendered as `METRICS_PORT`, as the container port `metrics`
+  and into the Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port` and `prometheus.io/path: /metrics`,
+  where Prometheus finds its target. The Service does not expose it, and rendering fails when it equals
+  `service.port`. With `networkPolicy.enabled`, only the namespace `networkPolicy.metrics.namespace` (`monitoring`)
+  reaches the port.
 
 ## Shutdown
 
