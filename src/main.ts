@@ -6,6 +6,7 @@ import { buildShareAdmission, unconfiguredShareAdmission } from "./adapters/mark
 import { FakeIdentityProvider } from "./adapters/memory/fake-identity-provider.js";
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
@@ -28,6 +29,7 @@ import { ShareJoin } from "./usecases/share-join.js";
 import type { EventPublisher, IdentityProvider, Store, UseCaseDeps } from "./usecases/ports.js";
 import { ReconcileIdentity } from "./usecases/reconcile-identity.js";
 import { buildApp } from "./web/app.js";
+import { tenantOfRequest } from "./web/auth.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
 
@@ -104,8 +106,11 @@ async function main(): Promise<void> {
   if (configured === null) logger.warn({}, "markets or Keycloak is not set: every share join answers 503 (APP_ENV=local)");
   const admission = configured ?? unconfiguredShareAdmission;
 
+  const metrics = createMetrics({ tenantOf: tenantOfRequest });
+
   const app = buildApp({
     logger,
+    metrics,
     useCases: {
       createTenant: new CreateTenant(deps, config.tenantCreation),
       listTenants: new ListTenants(store),
@@ -141,6 +146,10 @@ async function main(): Promise<void> {
     pollMs: config.identitySyncPollMs,
   });
 
+  // A listener of its own: the API port, which the gateway routes to, never serves /metrics.
+  const metricsServer = await startMetricsServer(metrics.registry, { port: config.metricsPort });
+  logger.info({ port: metricsServer.port }, "Serving GET /metrics");
+
   const shutdown = createShutdown(
     {
       drain: () => {
@@ -149,6 +158,7 @@ async function main(): Promise<void> {
       // The server first: the requests it finishes may still write outbox rows and sync items.
       steps: [
         { name: "server", run: () => app.close() },
+        { name: "metrics listener", run: () => metricsServer.close() },
         { name: "outbox relay", run: () => relay.stop() },
         { name: "identity sync", run: () => identitySync.stop() },
         { name: "NATS", run: async () => nats?.close() },
