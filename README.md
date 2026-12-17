@@ -306,8 +306,9 @@ and an automatic rollback, is still switched off (`deploy: false`). When it runs
 Pod annotation `checksum/app-env`, so a changed Secret `tenants-env` restarts the Pods as a changed ConfigMap does.
 
 `AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>/realms/chance`
-from the organization variable `PUBLIC_HOST` (plan INF-01). A deploy without it stops at start with "AUTH_ISSUER is
-required", so the Pod restarts and the release rolls back, instead of answering every token with 401.
+from the organization variable `PUBLIC_HOST`, the one public host name all services share. A deploy without it stops
+at start with "AUTH_ISSUER is required", so the Pod restarts and the release rolls back, instead of answering every
+token with 401.
 
 ## Notes for the next services
 

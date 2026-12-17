@@ -3,7 +3,8 @@ import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from
 import { UseCaseError } from "../usecases/errors.js";
 import type { FieldError, UseCaseErrorKind } from "../usecases/errors.js";
 
-// RFC 9457 problem details (GP-6.14) for every error answer. Use-case errors become HTTP here and nowhere else (GP-6.28).
+// RFC 9457 problem details for every error answer, so a client reads each error the same way, by its code. Use-case
+// errors become HTTP here and nowhere else.
 export const PROBLEM_CONTENT_TYPE = "application/problem+json";
 
 /** An error that already is an HTTP answer: authentication, authorization, a missing route. */

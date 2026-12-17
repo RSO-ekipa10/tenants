@@ -1,6 +1,9 @@
 import { ConsecutiveBreaker, ExponentialBackoff, TaskCancelledError, TimeoutStrategy, circuitBreaker, handleWhen, retry, timeout, wrap } from "cockatiel";
 
-/** How an outgoing call behaves when the other side is slow or failing (REL-04); every value has a default. */
+/**
+ * How an outgoing call behaves when the other side is slow or failing: a bounded wait, a few more attempts, then fast
+ * failures while it stays down, so one sick dependency cannot tie up every request. Every value has a default.
+ */
 export interface ResilienceSettings {
   /** One HTTP attempt. Default 3000. */
   timeoutMs?: number;

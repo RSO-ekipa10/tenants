@@ -57,7 +57,7 @@ const hasAttributes = (actual: Record<string, unknown>, wanted: Attributes): boo
  * contract v2, ADR-059); the groups never get role mappings, since Keycloak would copy those into every token.
  *
  * Every HTTP call has a timeout, retries with backoff and jitter (only for what may pass soon) and goes through one
- * circuit breaker shared by all calls, so an outage costs a fast failure instead of a timeout per item (REL-04).
+ * circuit breaker shared by all calls, so an outage costs a fast failure instead of a timeout per item.
  * What is left after the retries comes out as IdentityProviderUnavailable (no answer, a timeout, an open circuit,
  * 429, 5xx) or IdentityProviderRejected with the status (any other refusal); the identity-sync worker retries the
  * first soon and the second slowly. Every operation can be repeated.
