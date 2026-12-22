@@ -68,8 +68,8 @@ function reasonOf(error: unknown, service: string): string {
  * holds it (they are built from error names and statuses).
  *
  * The call only asks, so repeating it is always safe: retries on what may pass soon, and in each attempt first the
- * service token, then markets. Each has a circuit of its own, so a slow or failing Keycloak never opens markets'
- * circuit, and only the question to markets runs under markets' timeout; the token request keeps Keycloak's.
+ * service token, then markets. Only the question to markets runs under markets' circuit and timeout; the token request
+ * has Keycloak's, so a slow or failing Keycloak never opens markets' circuit.
  * It never throws. 404 and markets' answer are outcomes; no token is "no_service_token"; everything else (markets out
  * of reach, too many questions under way, 400, 403, a fresh token refused, an answer nobody agreed on) is "unavailable":
  * nothing is known and nothing changed.
@@ -79,7 +79,6 @@ export class MarketsClient implements ShareAdmission {
   private readonly http: typeof fetch;
   private readonly limit;
   private readonly retry;
-  private readonly keycloak;
   private readonly markets;
 
   constructor(private readonly settings: MarketsClientSettings) {
@@ -87,7 +86,6 @@ export class MarketsClient implements ShareAdmission {
     this.http = settings.fetch ?? fetch;
     this.limit = concurrencyLimit(settings);
     this.retry = retryPolicy(settings, (error) => mayPassSoon(error instanceof NoServiceToken ? error.cause : error));
-    this.keycloak = circuitPolicy(settings);
     this.markets = wrap(circuitPolicy(settings), attemptTimeout(settings));
   }
 
@@ -105,10 +103,10 @@ export class MarketsClient implements ShareAdmission {
     }
   }
 
-  // The token request times itself (KEYCLOAK_TIMEOUT_MS) and is shared by the calls that need a token at that moment.
+  // The token request has a timeout and a circuit of its own (wiring.ts) and is shared by the calls that need a token at that moment.
   private async serviceToken(): Promise<ServiceToken> {
     try {
-      return await this.keycloak.execute(() => this.settings.tokens.token());
+      return await this.settings.tokens.token();
     } catch (error) {
       throw new NoServiceToken(error);
     }

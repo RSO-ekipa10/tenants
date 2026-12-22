@@ -113,6 +113,24 @@ describe("a broker that takes the connection and stays silent", () => {
     }
   });
 
+  it("does not hold up the shutdown: what is still buffered gets 2 s, then the connection is closed", async () => {
+    vi.useFakeTimers();
+    try {
+      const nc = { isClosed: () => false, drain: () => new Promise<void>(() => undefined), close: vi.fn(() => Promise.resolve()) };
+      const publisher = new NatsEventPublisher("nats://127.0.0.1:1", new RecordingLogger());
+      Object.assign(publisher, { connection: { nc } });
+
+      const closing = publisher.close();
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(nc.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await closing;
+      expect(nc.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("fails a publish after the wait, and later ones join the attempt under way", async () => {
     const sockets: Socket[] = [];
     const silent = createServer((socket) => sockets.push(socket.on("error", () => undefined)));

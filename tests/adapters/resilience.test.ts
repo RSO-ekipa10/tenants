@@ -113,7 +113,7 @@ describe("the policy of outgoing calls", () => {
 
     it("needs two trial attempts that pass to close, and opens again when one fails", async () => {
       const failing = Array.from({ length: 5 }, () => down());
-      const remote = side(...failing, "ok", down(), "ok", "ok");
+      const remote = side(...failing, "ok", down(), "ok", "ok", down());
       const policy = resiliencePolicy(once);
       for (let n = 0; n < 5; n += 1) await failure(policy.execute(remote.call));
 
@@ -127,7 +127,8 @@ describe("the policy of outgoing calls", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       await policy.execute(remote.call);
       await policy.execute(remote.call);
-      // Closed: a single failure is forgiven again.
+      // Closed, not half-open: a single failure is forgiven again.
+      await expect(failure(policy.execute(remote.call))).resolves.toMatchObject({ status: 503 });
       await expect(policy.execute(remote.call)).resolves.toBe("ok");
     });
   });

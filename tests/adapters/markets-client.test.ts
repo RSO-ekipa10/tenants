@@ -1,3 +1,4 @@
+import { BrokenCircuitError } from "cockatiel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServiceToken } from "../../src/adapters/http/client-credentials-token.js";
 import { UnexpectedStatus } from "../../src/adapters/http/resilience.js";
@@ -217,15 +218,12 @@ describe("MarketsClient", () => {
     expect(remote.seen).toHaveLength(2);
   });
 
-  it("opens Keycloak's circuit after token failures in a row and then answers without asking it", async () => {
+  it("names an open circuit in front of Keycloak, and does not try that again", async () => {
     const remote = markets();
-    const down = tokensFailing(Number.POSITIVE_INFINITY, () => new TypeError("fetch failed"));
-    const shared = client(remote, { tokens: down, attempts: 1, breakerAfter: 2, breakerOpenMs: 60_000 });
-    await shared.admit(REQUEST);
-    await shared.admit(REQUEST);
+    const open = tokensFailing(Number.POSITIVE_INFINITY, () => new BrokenCircuitError());
 
-    await expect(shared.admit(REQUEST)).resolves.toEqual({ kind: "no_service_token", reason: "the circuit to Keycloak is open" });
-    expect(down.requested).toBe(2);
+    await expect(client(remote, { tokens: open }).admit(REQUEST)).resolves.toEqual({ kind: "no_service_token", reason: "the circuit to Keycloak is open" });
+    expect(open.requested).toBe(1);
     expect(remote.seen).toHaveLength(0);
   });
 

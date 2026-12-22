@@ -1,6 +1,8 @@
+import { BrokenCircuitError } from "cockatiel";
 import { describe, expect, it } from "vitest";
 import { ClientCredentialsToken } from "../../src/adapters/http/client-credentials-token.js";
-import { UnexpectedStatus, mayPassSoon } from "../../src/adapters/http/resilience.js";
+import { UnexpectedStatus, circuitPolicy, mayPassSoon } from "../../src/adapters/http/resilience.js";
+import type { CallPolicy } from "../../src/adapters/http/resilience.js";
 import { fakeFetch, unanswered } from "../support/fake-fetch.js";
 
 interface TokenEndpoint {
@@ -23,7 +25,7 @@ function tokenEndpoint(): TokenEndpoint {
   return endpoint;
 }
 
-function tokenWith(endpoint: Pick<TokenEndpoint, "fetch">, clock = { ms: 0 }, timeoutMs?: number) {
+function tokenWith(endpoint: Pick<TokenEndpoint, "fetch">, clock = { ms: 0 }, timeoutMs?: number, circuit?: CallPolicy) {
   return new ClientCredentialsToken({
     keycloakUrl: "http://identity:8080/",
     realm: "chance",
@@ -32,6 +34,7 @@ function tokenWith(endpoint: Pick<TokenEndpoint, "fetch">, clock = { ms: 0 }, ti
     fetch: endpoint.fetch,
     nowMs: () => clock.ms,
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(circuit === undefined ? {} : { circuit }),
   });
 }
 
@@ -55,6 +58,19 @@ describe("ClientCredentialsToken", () => {
     await expect(token.token()).resolves.toEqual({ value: "token-1", cached: true });
     clock.ms = 270_000;
     await expect(token.token()).resolves.toEqual({ value: "token-2", cached: false });
+  });
+
+  it("opens its circuit when Keycloak fails, however many tokens came from the cache before", async () => {
+    const endpoint = tokenEndpoint();
+    const clock = { ms: 0 };
+    const token = tokenWith(endpoint, clock, undefined, circuitPolicy({ breakerAfter: 2, breakerOpenMs: 60_000 }));
+    for (let n = 0; n < 50; n += 1) await token.token();
+    endpoint.answer = () => new Response(null, { status: 503 });
+    clock.ms = 270_000;
+
+    for (let n = 0; n < 2; n += 1) await expect(token.token()).rejects.toMatchObject({ status: 503 });
+    await expect(token.token()).rejects.toBeInstanceOf(BrokenCircuitError);
+    expect(endpoint.requests).toHaveLength(3);
   });
 
   it("makes one request for callers that need a token at the same moment", async () => {

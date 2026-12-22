@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { KeycloakIdentityProvider } from "../../src/adapters/keycloak/keycloak-identity-provider.js";
 import type { KeycloakSettings } from "../../src/adapters/keycloak/keycloak-identity-provider.js";
 import { loadConfig } from "../../src/config.js";
@@ -38,6 +38,8 @@ class FakeKeycloak {
   tokenStatus = 200;
   /** Admin calls answer these statuses, one each, before anything else happens. */
   failures: number[] = [];
+  /** The Retry-After of those failures, and of a tokenStatus other than 200. */
+  retryAfter: string | null = null;
   /** Admin calls get no answer at all. */
   hang = false;
   /** Tokens issued before this count are refused with 401. */
@@ -63,7 +65,7 @@ class FakeKeycloak {
   }
 
   reset(): void {
-    Object.assign(this, { tokensIssued: 0, tokenLifetimeS: 300, tokenStatus: 200, hang: false, validFrom: 0, joinStatus: null, loseNextJoin: false, blindReads: new Map() });
+    Object.assign(this, { tokensIssued: 0, tokenLifetimeS: 300, tokenStatus: 200, retryAfter: null, hang: false, validFrom: 0, joinStatus: null, loseNextJoin: false, blindReads: new Map() });
     this.organizations.length = 0;
     this.calls.length = 0;
     this.queries.length = 0;
@@ -94,7 +96,8 @@ class FakeKeycloak {
     const body = Buffer.concat(chunks).toString("utf8");
     const url = new URL(request.url ?? "/", "http://fake");
     const send = (status: number, json?: unknown): void => {
-      response.writeHead(status, json === undefined ? {} : { "content-type": "application/json" });
+      const wait = this.retryAfter !== null && status >= 400 ? { "retry-after": this.retryAfter } : {};
+      response.writeHead(status, json === undefined ? wait : { ...wait, "content-type": "application/json" });
       response.end(json === undefined ? undefined : JSON.stringify(json));
     };
 
@@ -216,7 +219,7 @@ const provider = (settings: Partial<KeycloakSettings> = {}) =>
     realm: "chance",
     clientId: "tenants",
     clientSecret: "s3cret",
-    timeoutMs: 100,
+    timeoutMs: 5000,
     retryInitialMs: 1,
     retryMaxMs: 5,
     breakerOpenMs: 50,
@@ -506,7 +509,7 @@ describe("KeycloakIdentityProvider", () => {
   });
 
   it("opens the circuit after five failures in a row and then fails without asking Keycloak", async () => {
-    const identity = provider({ attempts: 1 });
+    const identity = provider({ attempts: 1, breakerOpenMs: 60_000 });
     keycloak.failures = [500, 500, 500, 500, 500];
     for (let n = 0; n < 5; n += 1) await expect(identity.ensureOrganization(T1, "Acme", "active")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
 
@@ -514,8 +517,21 @@ describe("KeycloakIdentityProvider", () => {
     expect(keycloak.calls).toHaveLength(5);
   });
 
+  it("does not come back before the Retry-After of the admin API or of the token endpoint", async () => {
+    // Longer than the budget, so a call that heeds it gives up at once instead of trying again.
+    keycloak.retryAfter = "60";
+    keycloak.failures = [503];
+    await expect(provider().ensureOrganization(T1, "Acme", "active")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
+    expect(keycloak.calls).toHaveLength(1);
+
+    keycloak.tokenStatus = 503;
+    const asked = vi.fn(fetch);
+    await expect(provider({ fetch: asked }).ensureOrganization(T1, "Acme", "active")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
+    expect(asked).toHaveBeenCalledOnce();
+  });
+
   it("reports one call more than may be under way as unavailable, without asking Keycloak", async () => {
-    const identity = provider({ attempts: 1, maxConcurrent: 1 });
+    const identity = provider({ attempts: 1, maxConcurrent: 1, timeoutMs: 300 });
     keycloak.hang = true;
     const running = identity.ensureOrganization(T1, "Acme", "active").catch(() => undefined);
 
@@ -564,7 +580,8 @@ describe("KeycloakIdentityProvider", () => {
     await expect(identity.ensureOrganization(T1, "Acme", "active")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
     const waited = Date.now() - started;
     expect(waited).toBeGreaterThanOrEqual(190);
-    expect(waited).toBeLessThan(1500);
+    // The default is 3 s for one attempt alone.
+    expect(waited).toBeLessThan(3000);
     expect(keycloak.calls).toHaveLength(2);
   });
 

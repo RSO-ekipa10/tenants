@@ -106,6 +106,25 @@ describe("buildShareAdmission", () => {
     expect(asked).toEqual(["token", "markets"]);
   });
 
+  it("puts a circuit in front of the token endpoint: a Keycloak that is down is soon not asked any more", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let tokenRequests = 0;
+    const fetch = fakeFetch(() => {
+      tokenRequests += 1;
+      return Promise.reject(new TypeError("fetch failed"));
+    });
+    const admission = buildShareAdmission(CONFIG, { fetch });
+    const outcomes: unknown[] = [];
+    for (let join = 0; join < 4; join += 1) {
+      const outcome = admission?.admit(REQUEST).then((result) => outcomes.push(result));
+      await vi.advanceTimersByTimeAsync(10_000);
+      await outcome;
+    }
+
+    expect(tokenRequests).toBe(5);
+    expect(outcomes.at(-1)).toEqual({ kind: "no_service_token", reason: "the circuit to Keycloak is open" });
+  });
+
   it("is not built without Keycloak, markets or the client of its own (local runs only)", () => {
     expect(buildShareAdmission({ ...CONFIG, keycloak: null })).toBeNull();
     expect(buildShareAdmission({ ...CONFIG, marketsUrl: null })).toBeNull();

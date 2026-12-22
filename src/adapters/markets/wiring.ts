@@ -1,6 +1,7 @@
 import type { Config } from "../../config.js";
 import type { ShareAdmission } from "../../usecases/ports.js";
 import { ClientCredentialsToken } from "../http/client-credentials-token.js";
+import { circuitPolicy } from "../http/resilience.js";
 import { MarketsClient } from "./markets-client.js";
 
 type AdmissionConfig = Pick<Config, "keycloak" | "keycloakTimeoutMs" | "marketsUrl" | "marketsClient" | "marketsTimeoutMs" | "outgoing">;
@@ -18,6 +19,7 @@ export function buildShareAdmission(config: AdmissionConfig, options: { fetch?: 
     ...config.marketsClient,
     // Keycloak answers this request, so it gets Keycloak's timeout, not markets'.
     timeoutMs: config.keycloakTimeoutMs,
+    circuit: circuitPolicy(config.outgoing),
     ...http,
   });
   return new MarketsClient({ ...config.outgoing, baseUrl: config.marketsUrl, tokens, timeoutMs: config.marketsTimeoutMs, ...http });

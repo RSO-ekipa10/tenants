@@ -14,6 +14,7 @@ const DUPLICATE_WINDOW_MS = 2 * 60_000;
 // first connection alone may take 20 s; this wait and the client's 5 s for the acknowledgement stay below the limit.
 export const CONNECTION_WAIT_MS = 3000;
 export const ACKNOWLEDGEMENT_WAIT_MS = 5000;
+const CLOSE_WAIT_MS = 2000;
 
 interface Connection {
   nc: NatsConnection;
@@ -56,11 +57,11 @@ export class NatsEventPublisher implements EventPublisher {
     return this.connecting;
   }
 
-  /** Sends what is still buffered, then closes. */
+  /** Sends what is still buffered, then closes; the client would wait for ever for a broker that hangs. */
   async close(): Promise<void> {
     const open = this.connection;
     this.connection = null;
-    if (open !== null && !open.nc.isClosed()) await open.nc.drain();
+    if (open !== null && !open.nc.isClosed()) await deadline(open.nc.drain(), CLOSE_WAIT_MS).catch(() => open.nc.close());
   }
 
   private async open(): Promise<Connection> {
