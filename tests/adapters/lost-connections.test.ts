@@ -74,6 +74,27 @@ describe("a connection that ends in the middle of the work", () => {
   });
 });
 
+describe("a server that goes silent in the middle of the work", () => {
+  it("closes the client without a rollback, which would only wait as long again", async () => {
+    const client = new Client();
+    const silence = new Error("Query read timeout");
+    const failure = await failureOf(new PostgresStore(poolOf(client)).transaction(() => Promise.reject(silence)));
+
+    expect(failure).toBe(silence);
+    expect(databaseUnavailable(failure)).toBe(true);
+    expect(client.statements).toEqual(["BEGIN"]);
+    expect(client.release.mock.calls).toEqual([[silence]]);
+  });
+
+  it("still rolls back after any other failure, and keeps the client", async () => {
+    const client = new Client();
+    await failureOf(new PostgresStore(poolOf(client)).transaction(() => Promise.reject(new Error("canceling statement due to statement timeout"))));
+
+    expect(client.statements).toEqual(["BEGIN", "ROLLBACK"]);
+    expect(client.release.mock.calls).toEqual([[undefined]]);
+  });
+});
+
 describe("a broker that takes the connection and stays silent", () => {
   it("fails a publish after the wait, and later ones join the attempt under way", async () => {
     const sockets: Socket[] = [];

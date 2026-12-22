@@ -47,8 +47,9 @@ Status codes worth knowing:
   `KEYCLOAK_TIMEOUT_MS` and a circuit of Keycloak's own, so a slow or failing Keycloak never counts toward markets'
   timeout or circuit (it can add its own 3 s to the wait). See "Outgoing calls".
 - `503 database_unavailable` with `Retry-After: 5`: no connection within 3 s (the database is down, starting or its pool
-  is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. A connection lost during a change leaves open whether it
-  was made, so read before you repeat it.
+  is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. PostgreSQL ends such a statement itself; when it says
+  nothing at all (it hangs, or the network is gone), the service gives up a second later and closes the connection. A
+  connection lost during a change leaves open whether it was made, so read before you repeat it.
 - `503 overloaded` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
   than `MAX_EVENT_LOOP_DELAY_MS`. The request is refused before its token is checked, so nothing happened. The probes are
   never refused: a service restarted for being busy only gets busier (`src/web/load-shedding.ts`).
@@ -162,8 +163,9 @@ the outside in:
    as "unavailable": a slow side takes these ten at most, never every request.
 2. **Retry:** up to `OUTGOING_ATTEMPTS` (3) for what may pass soon: a network error, a timeout, `429` and `5xx`. The
    pauses grow from `OUTGOING_RETRY_INITIAL_MS` to `OUTGOING_RETRY_MAX_MS` with jitter and are never shorter than the
-   answer's `Retry-After`. No attempt starts later than `OUTGOING_BUDGET_MS` after the call began. Any other refusal is
-   a result and is never repeated.
+   answer's `Retry-After`. No attempt starts later than `OUTGOING_BUDGET_MS` after the call began, so a side that stays
+   silent gets two attempts of 3 s and only fast failures get all three. Any other refusal is a result and is never
+   repeated.
 3. **Circuit breaker:** it opens when more than half of the last 20 attempts failed (from the fifth on), so also for a
    side that fails now and then, not only in a row. For `OUTGOING_CIRCUIT_OPEN_MS` (10 s) every call then fails at once;
    after that two trial calls have to pass.
