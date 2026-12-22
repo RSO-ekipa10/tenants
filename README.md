@@ -36,10 +36,12 @@ Status codes worth knowing:
   user id, a time that is not exactly a time it writes), a tenant name with a control character or half of a surrogate
   pair, a user id in the path that is empty, longer than 255 characters or holds a control character. A URL that does
   not decode is a `400` and a path parameter far over that length a `414`, both as problem details.
-- `503 identity_provider_unavailable` with `Retry-After: 5`: the identity provider's signing keys cannot be fetched
-  (down, too slow, or answering something that is no key set), so no token can be checked. The token may be fine: try
-  again rather than signing in again. A key id the key set lacks stays `401`. A share join answers the same when
-  Keycloak gives no service token for markets, so markets was not asked at all.
+- `503 identity_provider_unavailable` with `Retry-After: 5`: the token's signing key is not at hand and the identity
+  provider's keys cannot be fetched (down, too slow, or answering something that is no key set). The token may be fine:
+  try again rather than signing in again. Keys fetched within the last hour go on checking the tokens they fit, so an
+  outage shows only after that, on a replica that never had the keys, or for a token with a new key id. Once the keys
+  can be fetched, a key id they lack is a `401`. A share join answers the same when Keycloak gives no service token for
+  markets, so markets was not asked at all.
 - `503 market_service_unavailable` with `Retry-After: 5` on a share join: markets gave no usable answer. Each attempt has
   `MARKETS_TIMEOUT_MS` (3 s by default) and none starts later than `OUTGOING_BUDGET_MS` (6 s), so the answer takes about
   9 s at most while markets stays silent. It comes at once when the circuit to markets is open or too many share joins
@@ -114,7 +116,7 @@ one relay publishes at a time: its claim holds a PostgreSQL advisory lock until 
 the others come back empty meanwhile, so a tenant's events keep their order. The service starts without the broker;
 until NATS answers, the events wait in the table. A publish waits at most 3 s for the connection and 5 s for the
 acknowledgement, less than the time after which PostgreSQL ends a transaction without a statement (twice
-`DATABASE_STATEMENT_TIMEOUT_MS`). If it does end one, the batch is rolled back and goes out again under the same ids.
+`DATABASE_STATEMENT_TIMEOUT_MS`, at least 10 s). If it does end one, the batch is rolled back and goes out again under the same ids.
 
 `STREAM_MAX_AGE_DAYS` (30 days by default) is how long the stream keeps a message and also how long the table keeps a
 published row; older rows are deleted, at most once an hour, and invites that expired more than 30 days ago with them. An

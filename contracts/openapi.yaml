@@ -18,8 +18,8 @@ info:
       keeps its status and gets a code of its own: `413` `payload_too_large` (a body over 16 KiB), `415`
       `unsupported_media_type` (the service reads JSON only), `414` `uri_too_long`, any other `4xx` `bad_request`. A
       method that a path does not have is answered `404` `not_found`, like an unknown path.
-    - A token that is wrong is answered `401`. When the identity provider's signing keys cannot be fetched, no token can
-      be checked: the answer is `503` with `Retry-After`, and the client keeps its token and tries again.
+    - A token that is wrong is answered `401`. When the key that signed it is not at hand and the identity provider's
+      keys cannot be fetched, the answer is `503` with `Retry-After`: the client keeps its token and tries again.
     - No request writes to the identity provider (Keycloak): a change is stored with an identity-sync item in one
       transaction, and a worker makes the provider follow the database afterwards (ADR-054). An outage of the provider
       delays the new tokens and fails no change, except a share join that needs a new service token for markets.
@@ -616,7 +616,7 @@ components:
             $ref: '#/components/schemas/Problem'
     ServiceUnavailable:
       description: |
-        The identity provider's signing keys cannot be fetched, so the token cannot be checked; the token may be fine
+        The token's signing key is not at hand and the identity provider's keys cannot be fetched; the token may be fine
         (code `identity_provider_unavailable`). `POST /v1/share-joins` also answers 503 when markets cannot be asked
         (code `market_service_unavailable`) or the identity provider gives no service token for it (code
         `identity_provider_unavailable`), and `POST /v1/tenants` while the operator has paused creating tenants
