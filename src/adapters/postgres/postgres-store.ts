@@ -15,6 +15,38 @@ export const OUTBOX_RELAY_LOCK_KEY = 726_002;
 /** A pool or one client of a transaction: the repositories run their statements on either. */
 type Queryable = Pick<pg.Pool, "query">;
 
+/**
+ * Whose memberships and invites a statement may touch. The policies of migrations/006_row_level_security.sql hold it to
+ * that: with a forgotten WHERE it finds the rows of this tenant, user or code, and with no scope at all none.
+ */
+type Scope = { tenant: string } | { user: string } | { code: string } | "platform";
+
+/** Runs statements within a scope, on one connection and inside one transaction. */
+type Scoped = <T>(scope: Scope, work: (db: Queryable) => Promise<T>) => Promise<T>;
+
+/** All four settings at once, so nothing of an earlier scope stays; they end with the transaction. */
+async function enter(client: Queryable, scope: Scope): Promise<void> {
+  const of = (key: string): string => (typeof scope === "object" && key in scope ? String((scope as Record<string, string>)[key]) : "");
+  await client.query(
+    "SELECT set_config('app.tenant_id', $1, true), set_config('app.user_id', $2, true), set_config('app.invite_code', $3, true), set_config('app.platform', $4, true)",
+    [of("tenant"), of("user"), of("code"), scope === "platform" ? "on" : ""],
+  );
+}
+
+/** For a client whose transaction is open already. */
+const scopedOn =
+  (client: Queryable): Scoped =>
+  async (scope, work) => {
+    await enter(client, scope);
+    return work(client);
+  };
+
+/** A transaction of its own each time: outside one the settings would be gone before the statement they are for. */
+const scopedOver =
+  (pool: pg.Pool): Scoped =>
+  (scope, work) =>
+    withClient(pool, (client) => inTransaction(client, () => scopedOn(client)(scope, work)));
+
 const UNIQUE_VIOLATION = "23505";
 
 function isUniqueViolation(error: unknown, constraint?: string): boolean {
@@ -133,7 +165,7 @@ const first = <Row, T>(rows: Row[], map: (row: Row) => T): T | null => (rows[0] 
 const AFTER = (columns: string, keyType: "uuid" | "text", at: number) =>
   `($${at}::timestamptz IS NULL OR (${columns}) > ($${at}::timestamptz, $${at + 1}::${keyType}))`;
 
-export function repositoriesOver(db: Queryable): Repositories {
+function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
   return {
     tenants: {
       async insert(tenant) {
@@ -159,13 +191,15 @@ export function repositoriesOver(db: Queryable): Repositories {
       },
       async list(limit, after, status) {
         // The count per row of the page in the same statement; the memberships' primary key starts with tenant_id.
-        const { rows } = await db.query<TenantRow & { member_count: number }>(
-          `SELECT t.*, (SELECT count(*)::int FROM shared.memberships m WHERE m.tenant_id = t.id) AS member_count
-             FROM shared.tenants t
-            WHERE ($4::text IS NULL OR t.status = $4) AND ${AFTER("t.created_at, t.id", "uuid", 1)}
-            ORDER BY t.created_at, t.id
-            LIMIT $3`,
-          [after?.at ?? null, after?.key ?? null, limit, status],
+        const { rows } = await scoped("platform", (all) =>
+          all.query<TenantRow & { member_count: number }>(
+            `SELECT t.*, (SELECT count(*)::int FROM shared.memberships m WHERE m.tenant_id = t.id) AS member_count
+               FROM shared.tenants t
+              WHERE ($4::text IS NULL OR t.status = $4) AND ${AFTER("t.created_at, t.id", "uuid", 1)}
+              ORDER BY t.created_at, t.id
+              LIMIT $3`,
+            [after?.at ?? null, after?.key ?? null, limit, status],
+          ),
         );
         return rows.map((row) => ({ tenant: toTenant(row), memberCount: row.member_count }));
       },
@@ -196,48 +230,49 @@ export function repositoriesOver(db: Queryable): Repositories {
     },
     memberships: {
       async find(tenantId, userId) {
-        const { rows } = await db.query<MembershipRow>("SELECT * FROM shared.memberships WHERE tenant_id = $1 AND user_id = $2", [tenantId, userId]);
+        const { rows } = await scoped({ tenant: tenantId }, (own) =>
+          own.query<MembershipRow>("SELECT * FROM shared.memberships WHERE tenant_id = $1 AND user_id = $2", [tenantId, userId]),
+        );
         return first(rows, toMembership);
       },
       async listByUser(userId, limit, after) {
         // to_jsonb of the joined tenant keeps its columns apart from the membership's.
-        const { rows } = await db.query<MembershipRow & { tenant: Omit<TenantRow, "created_at"> & { created_at: string } }>(
-          `SELECT m.*, to_jsonb(t) AS tenant
-             FROM shared.memberships m JOIN shared.tenants t ON t.id = m.tenant_id
-            WHERE m.user_id = $1 AND ${AFTER("m.joined_at, m.tenant_id", "uuid", 2)}
-            ORDER BY m.joined_at, m.tenant_id
-            LIMIT $4`,
-          [userId, after?.at ?? null, after?.key ?? null, limit],
+        const { rows } = await scoped({ user: userId }, (own) =>
+          own.query<MembershipRow & { tenant: Omit<TenantRow, "created_at"> & { created_at: string } }>(
+            `SELECT m.*, to_jsonb(t) AS tenant
+               FROM shared.memberships m JOIN shared.tenants t ON t.id = m.tenant_id
+              WHERE m.user_id = $1 AND ${AFTER("m.joined_at, m.tenant_id", "uuid", 2)}
+              ORDER BY m.joined_at, m.tenant_id
+              LIMIT $4`,
+            [userId, after?.at ?? null, after?.key ?? null, limit],
+          ),
         );
         return rows.map((row) => ({ membership: toMembership(row), tenant: toTenant({ ...row.tenant, created_at: new Date(row.tenant.created_at) }) }));
       },
       async list(tenantId, limit, after, role) {
-        const { rows } = await db.query<MembershipRow>(
-          `SELECT * FROM shared.memberships
-            WHERE tenant_id = $1 AND ($5::text IS NULL OR role = $5) AND ${AFTER("joined_at, user_id", "text", 2)}
-            ORDER BY joined_at, user_id
-            LIMIT $4`,
-          [tenantId, after?.at ?? null, after?.key ?? null, limit, role],
+        const { rows } = await scoped({ tenant: tenantId }, (own) =>
+          own.query<MembershipRow>(
+            `SELECT * FROM shared.memberships
+              WHERE tenant_id = $1 AND ($5::text IS NULL OR role = $5) AND ${AFTER("joined_at, user_id", "text", 2)}
+              ORDER BY joined_at, user_id
+              LIMIT $4`,
+            [tenantId, after?.at ?? null, after?.key ?? null, limit, role],
+          ),
         );
         return rows.map(toMembership);
       },
       async countAdmins(tenantId) {
         // count(*) is a bigint, which pg hands over as a string.
-        const { rows } = await db.query<{ admins: string }>(
-          "SELECT count(*) AS admins FROM shared.memberships WHERE tenant_id = $1 AND role = 'tenant-admin'",
-          [tenantId],
+        const { rows } = await scoped({ tenant: tenantId }, (own) =>
+          own.query<{ admins: string }>("SELECT count(*) AS admins FROM shared.memberships WHERE tenant_id = $1 AND role = 'tenant-admin'", [tenantId]),
         );
         return Number(rows[0]?.admins ?? 0);
       },
-      async insert(membership) {
+      async insert({ tenantId, userId, role, joinedAt, updatedAt }) {
         try {
-          await db.query("INSERT INTO shared.memberships (tenant_id, user_id, role, joined_at, updated_at) VALUES ($1, $2, $3, $4, $5)", [
-            membership.tenantId,
-            membership.userId,
-            membership.role,
-            membership.joinedAt,
-            membership.updatedAt,
-          ]);
+          await scoped({ tenant: tenantId }, (own) =>
+            own.query("INSERT INTO shared.memberships (tenant_id, user_id, role, joined_at, updated_at) VALUES ($1, $2, $3, $4, $5)", [tenantId, userId, role, joinedAt, updatedAt]),
+          );
         } catch (error) {
           // The primary key (tenant_id, user_id): one membership per user and tenant.
           if (isUniqueViolation(error)) throw alreadyMember();
@@ -245,9 +280,8 @@ export function repositoriesOver(db: Queryable): Repositories {
         }
       },
       async updateRole(tenantId, userId, role, now) {
-        const { rows } = await db.query<MembershipRow>(
-          "UPDATE shared.memberships SET role = $3, updated_at = $4 WHERE tenant_id = $1 AND user_id = $2 RETURNING *",
-          [tenantId, userId, role, now],
+        const { rows } = await scoped({ tenant: tenantId }, (own) =>
+          own.query<MembershipRow>("UPDATE shared.memberships SET role = $3, updated_at = $4 WHERE tenant_id = $1 AND user_id = $2 RETURNING *", [tenantId, userId, role, now]),
         );
         const updated = first(rows, toMembership);
         if (updated === null) throw memberNotFound();
@@ -256,25 +290,27 @@ export function repositoriesOver(db: Queryable): Repositories {
     },
     invites: {
       async insert(invite) {
-        await db.query(
-          `INSERT INTO shared.invite_codes (code_hash, tenant_id, role, max_uses, uses, expires_at, created_by, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [invite.codeHash, invite.tenantId, invite.role, invite.maxUses, invite.uses, invite.expiresAt, invite.createdBy, invite.createdAt],
+        await scoped({ tenant: invite.tenantId }, (own) =>
+          own.query(
+            `INSERT INTO shared.invite_codes (code_hash, tenant_id, role, max_uses, uses, expires_at, created_by, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [invite.codeHash, invite.tenantId, invite.role, invite.maxUses, invite.uses, invite.expiresAt, invite.createdBy, invite.createdAt],
+          ),
         );
       },
       async findByHash(codeHash, options) {
         // FOR UPDATE: a second transaction locking the same invite waits for this one to end.
         const lock = options?.lock ? " FOR UPDATE" : "";
-        const { rows } = await db.query<InviteRow>(`SELECT * FROM shared.invite_codes WHERE code_hash = $1${lock}`, [codeHash]);
+        const { rows } = await scoped({ code: codeHash }, (own) => own.query<InviteRow>(`SELECT * FROM shared.invite_codes WHERE code_hash = $1${lock}`, [codeHash]));
         return first(rows, toInvite);
       },
       async incrementUses(codeHash) {
         // invite_codes_uses_range refuses a use beyond max_uses.
-        await db.query("UPDATE shared.invite_codes SET uses = uses + 1 WHERE code_hash = $1", [codeHash]);
+        await scoped({ code: codeHash }, (own) => own.query("UPDATE shared.invite_codes SET uses = uses + 1 WHERE code_hash = $1", [codeHash]));
       },
       async purgeExpired(olderThan) {
         // No index on expires_at: with this purge the table holds the codes of two months at most. No row refers to one.
-        const { rowCount } = await db.query("DELETE FROM shared.invite_codes WHERE expires_at < $1", [olderThan]);
+        const { rowCount } = await scoped("platform", (all) => all.query("DELETE FROM shared.invite_codes WHERE expires_at < $1", [olderThan]));
         return rowCount ?? 0;
       },
     },
@@ -340,11 +376,11 @@ export class PostgresStore implements Store {
   readonly repositories: Repositories;
 
   constructor(private readonly pool: pg.Pool) {
-    this.repositories = repositoriesOver(pool);
+    this.repositories = repositoriesOver(pool, scopedOver(pool));
   }
 
   transaction<T>(work: (repositories: Repositories) => Promise<T>): Promise<T> {
-    return withClient(this.pool, (client) => inTransaction(client, () => work(repositoriesOver(client))));
+    return withClient(this.pool, (client) => inTransaction(client, () => work(repositoriesOver(client, scopedOn(client)))));
   }
 
   async ping(): Promise<void> {

@@ -55,6 +55,9 @@ Status codes worth knowing:
 - `503 overloaded` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
   than `MAX_EVENT_LOOP_DELAY_MS`. The request is refused before its token is checked, so nothing happened. The probes are
   never refused: a service restarted for being busy only gets busier (`src/web/load-shedding.ts`).
+- `429 tenant_busy` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` requests of the token's organization are in
+  progress. Half of the places stay free for the others, so one busy organization cannot shut them out. Requests without
+  an organization in the token count only towards the limit above.
 - `410 invite_expired` or `410 invite_used_up` when accepting an invite: the code was right but is of no use any more, so
   ask for a new one. 30 days after its expiry an invite is deleted, and its code answers `404 invite_not_found` like one
   that never existed, also to a member who accepts again.
@@ -95,6 +98,21 @@ Created tenants and every one of these refusals are counted (`tenants_created_to
 The gateway adds a rate limit per client address on `POST /v1/tenants`. On its own it is coarse (a NAT or a faculty
 network shares one address, and every gateway replica counts by itself), which is why the service keeps its own
 limits.
+
+### Two locks between tenants
+
+Memberships and invites of all tenants share two tables, so a query that forgets its tenant would show everybody's. Two
+things have to fail before that happens:
+
+1. The queries name the tenant, which comes from the checked token, the invite or the share link.
+2. PostgreSQL checks it again with row-level security (`migrations/006_row_level_security.sql`). Each statement on the
+   two tables runs in a transaction that says whose rows it is about: one tenant's, one user's own, one invite code's,
+   or the platform's (counting members, deleting old codes). Without that it finds nothing and may write nothing.
+   Outside a larger transaction this costs a read three more short round trips.
+
+The policies hold the owner of the tables as well, but never a superuser or a role with `BYPASSRLS`, so the service's
+role must be neither; it logs a warning at start if it is one (with the `compose.yaml` here it is). A later migration
+that changes rows of these tables has to set `app.tenant_id` too, or it changes none.
 
 ## Events
 
@@ -192,6 +210,7 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `DATABASE_POOL_MAX` | `5` | no | Connections in the pool (1 to 50) |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `5000` | no | The longest one statement may take, waits for a row lock included (100 to 60000); migrations have no limit |
 | `MAX_REQUESTS_IN_FLIGHT` | `100` | no | Requests in progress at the same time; one more is refused (1 to 10000) |
+| `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` | half of `MAX_REQUESTS_IN_FLIGHT` | no | How many of those may belong to one organization; one more is answered 429 (1 to `MAX_REQUESTS_IN_FLIGHT`) |
 | `MAX_EVENT_LOOP_DELAY_MS` | `500` | no | The mean event-loop delay of the last second above which every request but a probe is refused (20 to 10000) |
 | `NATS_URL` | required | no | `nats://` or `tls://` address of the NATS server; without it (local only) the events are only logged |
 | `TENANTS_PER_USER_MAX` | `3` | no | Tenants one user may create, whatever their status (1 to 100) |

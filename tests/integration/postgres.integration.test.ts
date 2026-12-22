@@ -2,8 +2,6 @@ import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
-import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { IdentitySyncWorker } from "../../src/adapters/identity-sync/worker.js";
@@ -11,7 +9,7 @@ import { FakeIdentityProvider } from "../../src/adapters/memory/fake-identity-pr
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { createMetrics } from "../../src/adapters/metrics/metrics.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
-import { MIGRATIONS_DIR, runMigrations } from "../../src/adapters/postgres/migrate.js";
+import { MIGRATIONS_DIR, abovePolicies, runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { hashInviteCode, newInvite } from "../../src/domain/invite.js";
 import { newTenant } from "../../src/domain/tenant.js";
@@ -30,24 +28,25 @@ import { ShareJoin } from "../../src/usecases/share-join.js";
 import { FakeMarkets, shareToken } from "../support/fake-markets.js";
 import { RecordingLogger, SequentialIds, TEST_LIMITS, TestClock, caller } from "../support/harness.js";
 import { parseSamples } from "../support/metrics.js";
+import { startPostgres } from "../support/postgres.js";
 
 // Needs a Docker daemon: "npm run test:integration", not part of "npm test".
 
-let container: StartedPostgreSqlContainer;
+let database: Awaited<ReturnType<typeof startPostgres>>;
+/** The superuser's: it sees every row, whatever the policies say. */
 let pool: pg.Pool;
 let store: PostgresStore;
 const logger = new RecordingLogger();
 
 beforeAll(async () => {
-  container = await new PostgreSqlContainer("postgres:18").withDatabase("tenants").start();
-  pool = createPool(container.getConnectionUri(), 8);
-  await runMigrations(pool, logger);
-  store = new PostgresStore(pool);
+  database = await startPostgres();
+  pool = database.admin;
+  await runMigrations(database.service, logger);
+  store = new PostgresStore(database.service);
 });
 
 afterAll(async () => {
-  await pool?.end();
-  await container?.stop();
+  await database?.stop();
 });
 
 beforeEach(async () => {
@@ -89,7 +88,7 @@ describe("migrations", () => {
   it("record what they applied and apply nothing a second time", async () => {
     const { rows } = await pool.query<{ version: string; checksum: string }>("SELECT version, checksum FROM shared.schema_migrations ORDER BY version");
     expect(rows).toEqual(
-      ["001_init.sql", "002_identity_sync.sql", "003_several_memberships.sql", "004_tenant_creation_limits.sql", "005_tenant_suspension.sql"].map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })),
+      ["001_init.sql", "002_identity_sync.sql", "003_several_memberships.sql", "004_tenant_creation_limits.sql", "005_tenant_suspension.sql", "006_row_level_security.sql"].map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })),
     );
     await expect(runMigrations(pool, logger)).resolves.toEqual([]);
   });
@@ -114,7 +113,7 @@ describe("migrations", () => {
   it("let 003 open an existing database to several tenants per user, and keep one membership per pair", async () => {
     await pool.query("DROP DATABASE IF EXISTS upgrade_probe WITH (FORCE)");
     await pool.query("CREATE DATABASE upgrade_probe");
-    const url = new URL(container.getConnectionUri());
+    const url = new URL(database.superuserUrl);
     url.pathname = "/upgrade_probe";
     const probe = createPool(url.toString(), 2);
     const directory = await mkdtemp(join(tmpdir(), "tenants-upgrade-"));
@@ -196,6 +195,73 @@ describe("constraints are the last guard", () => {
     await expect(
       store.transaction((r) => r.memberships.insert({ tenantId: T1, userId: "user-1", role: "trader", joinedAt: NOW, updatedAt: NOW })),
     ).rejects.toMatchObject({ code: "already_member" });
+  });
+});
+
+describe("row-level security", () => {
+  /** What a query without any condition finds as the service, after these settings of its transaction. */
+  const seen = async (table: "memberships" | "invite_codes", settings: Record<string, string>, sql = `SELECT tenant_id FROM shared.${table}`) => {
+    const client = await database.service.connect();
+    try {
+      await client.query("BEGIN");
+      for (const [name, value] of Object.entries(settings)) await client.query("SELECT set_config($1, $2, true)", [name, value]);
+      return (await client.query<{ tenant_id: string }>(sql)).rows.map((row) => row.tenant_id).sort();
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  };
+
+  beforeEach(async () => {
+    for (const [id, slug] of [[T1, "tenant-one"], [T2, "tenant-two"]] as const) {
+      await insertTenant(id, slug);
+      await store.repositories.memberships.insert({ tenantId: id, userId: "both", role: "trader", joinedAt: NOW, updatedAt: NOW });
+      await store.repositories.memberships.insert({ tenantId: id, userId: `only-${slug}`, role: "trader", joinedAt: NOW, updatedAt: NOW });
+      await store.repositories.invites.insert(newInvite({ tenantId: id, code: slug, role: "trader", maxUses: 1, expiresInHours: 1, createdBy: "a", now: NOW }));
+    }
+  });
+
+  it("binds the service's role, though it owns the tables", async () => {
+    expect(await abovePolicies(database.service)).toBe(false);
+    expect(await abovePolicies(pool)).toBe(true);
+  });
+
+  it("shows nothing to a statement that names neither a tenant, a user nor a code", async () => {
+    const nothing: Record<string, string>[] = [{}, { "app.tenant_id": "", "app.user_id": "", "app.invite_code": "", "app.platform": "" }];
+    for (const settings of nothing) {
+      expect(await seen("memberships", settings)).toEqual([]);
+      expect(await seen("invite_codes", settings)).toEqual([]);
+    }
+  });
+
+  it("shows only what the settings name, although the query has no condition", async () => {
+    expect(await seen("memberships", { "app.tenant_id": T1 })).toEqual([T1, T1]);
+    expect(await seen("memberships", { "app.user_id": "both" })).toEqual([T1, T2]);
+    expect(await seen("memberships", { "app.platform": "on" })).toHaveLength(4);
+    expect(await seen("invite_codes", { "app.tenant_id": T2 })).toEqual([T2]);
+    expect(await seen("invite_codes", { "app.invite_code": hashInviteCode("tenant-one") })).toEqual([T1]);
+    expect(await seen("invite_codes", { "app.user_id": "both" })).toEqual([]);
+  });
+
+  it("changes no row of another tenant, and none at all for a user or the platform", async () => {
+    const promote = "UPDATE shared.memberships SET role = 'tenant-admin' RETURNING tenant_id";
+    expect(await seen("memberships", { "app.tenant_id": T1 }, promote)).toEqual([T1, T1]);
+    expect(await seen("memberships", { "app.user_id": "both" }, promote)).toEqual([]);
+    expect(await seen("memberships", { "app.platform": "on" }, promote)).toEqual([]);
+    const insert = `INSERT INTO shared.memberships (tenant_id, user_id, role, joined_at, updated_at) VALUES ('${T2}', 'intruder', 'tenant-admin', now(), now()) RETURNING tenant_id`;
+    await expect(seen("memberships", { "app.tenant_id": T1 }, insert)).rejects.toMatchObject({ code: "42501" });
+    await expect(seen("memberships", { "app.tenant_id": T1 }, `UPDATE shared.memberships SET tenant_id = '${T2}' WHERE user_id = 'only-tenant-one' RETURNING tenant_id`)).rejects.toMatchObject({ code: "42501" });
+    expect(await seen("invite_codes", { "app.invite_code": hashInviteCode("tenant-one") }, "DELETE FROM shared.invite_codes RETURNING tenant_id")).toEqual([]);
+  });
+
+  it("leaves nothing of a scope behind, neither in the transaction nor on the pooled connection", async () => {
+    await store.transaction(async (r) => {
+      expect(await r.memberships.find(T1, "both")).not.toBeNull();
+      expect((await r.memberships.listByUser("both", 10, null)).map(({ membership }) => membership.tenantId)).toEqual([T1, T2]);
+      expect(await r.memberships.countAdmins(T2)).toBe(0);
+    });
+    const left = await Promise.all(Array.from({ length: 8 }, () => database.service.query<{ rows: number }>("SELECT count(*)::int AS rows FROM shared.memberships")));
+    expect(left.map(({ rows }) => rows[0]?.rows)).toEqual(Array.from({ length: 8 }, () => 0));
   });
 });
 
@@ -765,7 +831,7 @@ describe("identity-sync queue", () => {
 
 describe("the pool's gauges", () => {
   it("follow a real pool of one connection: taken, waited for, idle again", async () => {
-    const single = createPool(container.getConnectionUri(), 1);
+    const single = createPool(database.superuserUrl, 1);
     const { registry } = createMetrics({ tenantOf: () => null, pool: single });
     const gauges = async () => {
       const samples = parseSamples(await registry.metrics());

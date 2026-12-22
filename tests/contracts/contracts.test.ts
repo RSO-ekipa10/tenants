@@ -66,6 +66,15 @@ describe("contracts/openapi.yaml", () => {
     expect(Object.keys(openapi["components"].responses.ServiceUnavailable.headers)).toEqual(["Retry-After"]);
   });
 
+  it("documents the 429 of a busy organization, with Retry-After, on every operation that needs a token", () => {
+    const { TooManyRequests } = openapi["components"].responses;
+    for (const [method, path, operation] of operations().filter(([, , { security }]) => security?.length !== 0)) {
+      const declared = operation.responses["429"];
+      const response = declared?.$ref === "#/components/responses/TooManyRequests" ? TooManyRequests : declared;
+      expect(response, `${method} ${path}`).toMatchObject({ description: expect.stringContaining("`tenant_busy`"), headers: { "Retry-After": expect.anything() } });
+    }
+  });
+
   it("documents 413 and 415 on every operation whose method carries a body, and on no other", () => {
     for (const [method, path, operation] of operations()) {
       const reads = method === "POST" || method === "PUT";

@@ -70,6 +70,7 @@ describe("loadConfig", () => {
       DATABASE_POOL_MAX: "12",
       DATABASE_STATEMENT_TIMEOUT_MS: "900",
       MAX_REQUESTS_IN_FLIGHT: "40",
+      MAX_REQUESTS_IN_FLIGHT_PER_TENANT: "10",
       MAX_EVENT_LOOP_DELAY_MS: "250",
       AUTH_ROLES_CLAIM: "resource_access.chance.roles",
       AUTH_TENANT_CLAIM: "org",
@@ -97,7 +98,7 @@ describe("loadConfig", () => {
       logLevel: "debug",
       databasePoolMax: 12,
       databaseStatementTimeoutMs: 900,
-      load: { maxInFlight: 40, maxEventLoopDelayMs: 250 },
+      load: { maxInFlight: 40, maxInFlightPerTenant: 10, maxEventLoopDelayMs: 250 },
       outboxPollMs: 1000,
       streamMaxAgeDays: 45,
       identitySyncPollMs: 250,
@@ -209,11 +210,18 @@ describe("loadConfig", () => {
   });
 
   it("limits a statement to 5 s and the service to 100 requests at a time when nothing is set", () => {
-    expect(loadConfig(production)).toMatchObject({ databaseStatementTimeoutMs: 5000, load: { maxInFlight: 100, maxEventLoopDelayMs: 500 } });
+    expect(loadConfig(production)).toMatchObject({ databaseStatementTimeoutMs: 5000, load: { maxInFlight: 100, maxInFlightPerTenant: 50, maxEventLoopDelayMs: 500 } });
   });
 
-  it.each(["DATABASE_STATEMENT_TIMEOUT_MS", "MAX_REQUESTS_IN_FLIGHT", "MAX_EVENT_LOOP_DELAY_MS"])("refuses %s=0, which would refuse everything", (name) => {
+  it.each(["DATABASE_STATEMENT_TIMEOUT_MS", "MAX_REQUESTS_IN_FLIGHT", "MAX_REQUESTS_IN_FLIGHT_PER_TENANT", "MAX_EVENT_LOOP_DELAY_MS"])("refuses %s=0, which would refuse everything", (name) => {
     expect(problemsOf({ ...production, [name]: "0" })).toEqual([expect.stringContaining(name)]);
+  });
+
+  it("gives a tenant half of the places, rounded up, and never more than there are", () => {
+    expect(loadConfig({ ...production, MAX_REQUESTS_IN_FLIGHT: "7" }).load.maxInFlightPerTenant).toBe(4);
+    expect(problemsOf({ ...production, MAX_REQUESTS_IN_FLIGHT: "7", MAX_REQUESTS_IN_FLIGHT_PER_TENANT: "8" })).toEqual([
+      "MAX_REQUESTS_IN_FLIGHT_PER_TENANT must be an integer from 1 to 7",
+    ]);
   });
 
   it.each(["0", "51", "many"])("refuses DATABASE_POOL_MAX=%s", (max) => {
