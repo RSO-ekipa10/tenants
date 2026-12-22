@@ -99,6 +99,21 @@ The gateway adds a rate limit per client address on `POST /v1/tenants`. On its o
 network shares one address, and every gateway replica counts by itself), which is why the service keeps its own
 limits.
 
+### Two locks between tenants
+
+Memberships and invites of all tenants share two tables, so a query that forgets its tenant would show everybody's. Two
+things have to fail before that happens:
+
+1. The queries name the tenant, which comes from the checked token, the invite or the share link.
+2. PostgreSQL checks it again with row-level security (`migrations/006_row_level_security.sql`). Each statement on the
+   two tables runs in a transaction that says whose rows it is about: one tenant's, one user's own, one invite code's,
+   or the platform's (counting members, deleting old codes). Without that it finds nothing and may write nothing.
+   Outside a larger transaction this costs a read three more short round trips.
+
+The policies hold the owner of the tables as well, but never a superuser or a role with `BYPASSRLS`, so the service's
+role must be neither; it logs a warning at start if it is one (with the `compose.yaml` here it is). A later migration
+that changes rows of these tables has to set `app.tenant_id` too, or it changes none.
+
 ## Events
 
 The contract is [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml) (AsyncAPI 3.0); what a consumer has to know is in

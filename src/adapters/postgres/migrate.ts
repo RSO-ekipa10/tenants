@@ -14,6 +14,12 @@ export const MIGRATIONS_DIR = new URL("../../../migrations/", import.meta.url);
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
+/** Whether PostgreSQL exempts the current role from every policy (migrations/006_row_level_security.sql). */
+export async function abovePolicies(db: Pick<pg.Pool, "query">): Promise<boolean> {
+  const { rows } = await db.query<{ above: boolean }>("SELECT rolsuper OR rolbypassrls AS above FROM pg_roles WHERE rolname = current_user");
+  return rows[0]?.above === true;
+}
+
 /**
  * Applies the files NNN_name.sql not applied yet, in order, each in a transaction of its own, and records each in
  * shared.schema_migrations with its checksum. A file changed after it was applied stops the start: an applied
@@ -44,6 +50,9 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, directory: UR
         });
         applied.push(file);
         logger.info({ migration: file }, "Applied a migration");
+      }
+      if (await abovePolicies(client)) {
+        logger.warn({}, "The database role is a superuser or has BYPASSRLS, so row-level security does not hold it: only the queries keep the tenants apart");
       }
     } finally {
       // Without a connection there is no lock either, and the error that ended the migrations is the one to report.

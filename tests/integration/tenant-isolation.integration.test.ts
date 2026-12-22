@@ -1,10 +1,8 @@
-import { PostgreSqlContainer } from "@testcontainers/postgresql";
-import type { StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "../../src/adapters/postgres/migrate.js";
-import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { PostgresStore } from "../../src/adapters/postgres/postgres-store.js";
 import { createLogger } from "../../src/logger.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
 import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
@@ -21,6 +19,7 @@ import { buildApp } from "../../src/web/app.js";
 import { openapi } from "../support/contracts.js";
 import { FakeMarkets, shareToken } from "../support/fake-markets.js";
 import { NEVER_BUSY, RecordingLogger, SequentialIds, TEST_LIMITS, TestClock } from "../support/harness.js";
+import { startPostgres } from "../support/postgres.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "../support/tokens.js";
 import type { TokenOptions } from "../support/tokens.js";
 
@@ -38,7 +37,8 @@ const guarded = Object.values(openapi["paths"] as Record<string, Record<string, 
 const UNKNOWN_ID = "018f3c1e-7a00-7000-8000-000000000404";
 const MARKET = "018f3c1e-7a00-7000-8000-0000000000c1";
 
-let container: StartedPostgreSqlContainer;
+let database: Awaited<ReturnType<typeof startPostgres>>;
+/** The superuser's: it sees every row, whatever the policies say. */
 let pool: pg.Pool;
 let app: FastifyInstance;
 let keys: Awaited<ReturnType<typeof createTestKeys>>;
@@ -48,11 +48,11 @@ let A: string;
 let B: string;
 
 beforeAll(async () => {
-  container = await new PostgreSqlContainer("postgres:18").withDatabase("tenants").start();
-  pool = createPool(container.getConnectionUri(), 4);
+  database = await startPostgres();
+  pool = database.admin;
   const logger = new RecordingLogger();
-  await runMigrations(pool, logger);
-  const store = new PostgresStore(pool);
+  await runMigrations(database.service, logger);
+  const store = new PostgresStore(database.service);
   const deps: UseCaseDeps = { store, clock: new TestClock(), ids: new SequentialIds(), logger };
   keys = await createTestKeys();
   app = buildApp({
@@ -85,8 +85,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app?.close();
-  await pool?.end();
-  await container?.stop();
+  await database?.stop();
 });
 
 type Method = "GET" | "POST" | "PUT";
