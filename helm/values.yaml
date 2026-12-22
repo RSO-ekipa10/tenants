@@ -10,8 +10,7 @@ image:
 
 replicaCount: 1
 
-# Extra Pod annotations. The pipeline adds checksum/app-env, so the Pods restart when the Secret tenants-env changes.
-# The prometheus.io/* ones are the chart's own (from metrics.port) and are refused here.
+# Extra Pod annotations. The prometheus.io/* ones are the chart's own (from metrics.port) and are refused here.
 podAnnotations: {}
 
 service:
