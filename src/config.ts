@@ -1,6 +1,7 @@
 // Typed configuration from environment variables, checked once at start. A bad or missing setting stops the start
 // with one message naming every problem; values are never printed (they may hold passwords).
 
+import type { ResilienceSettings } from "./adapters/http/resilience.js";
 import { DEFAULT_STREAM_MAX_AGE_DAYS } from "./adapters/retention.js";
 
 const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
@@ -60,6 +61,8 @@ export interface Config {
   marketsClient: MarketsClientConfig | null;
   /** The longest one question to markets may take, its service token not included; a share join asks up to three times. */
   marketsTimeoutMs: number;
+  /** How the calls to Keycloak and to markets are repeated and limited; each side counts for itself. */
+  outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent">>;
   /** How many tenants may be created (ADR-065): per user, per hour across the platform, and whether at all. */
   tenantCreation: { perUserMax: number; perHourMax: number; open: boolean };
   /** The relay's pause between two looks at an empty outbox. */
@@ -202,6 +205,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     marketsUrl,
     marketsClient,
     marketsTimeoutMs: integer("MARKETS_TIMEOUT_MS", 3000, 100, 60_000),
+    outgoing: {
+      attempts: integer("OUTGOING_ATTEMPTS", 3, 1, 10),
+      retryInitialMs: integer("OUTGOING_RETRY_INITIAL_MS", 250, 1, 10_000),
+      retryMaxMs: integer("OUTGOING_RETRY_MAX_MS", 2000, 1, 60_000),
+      budgetMs: integer("OUTGOING_BUDGET_MS", 6000, 0, 60_000),
+      breakerOpenMs: integer("OUTGOING_CIRCUIT_OPEN_MS", 10_000, 100, 600_000),
+      maxConcurrent: integer("OUTGOING_CONCURRENCY", 10, 1, 1000),
+    },
     tenantCreation: {
       perUserMax: integer("TENANTS_PER_USER_MAX", 3, 1, 100),
       perHourMax: integer("TENANT_CREATIONS_PER_HOUR_MAX", 20, 1, 10_000),

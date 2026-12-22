@@ -1,3 +1,4 @@
+import { BrokenCircuitError } from "cockatiel";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ServiceToken } from "../../src/adapters/http/client-credentials-token.js";
 import { UnexpectedStatus } from "../../src/adapters/http/resilience.js";
@@ -156,6 +157,25 @@ describe("MarketsClient", () => {
     expect(remote.seen).toHaveLength(2);
   });
 
+  it("answers unavailable at once to one question more than may be under way, without asking for a token", async () => {
+    const remote = markets("hang", "hang");
+    const source = tokens();
+    const shared = client(remote, { tokens: source, attempts: 1, maxConcurrent: 2 });
+    const running = [shared.admit(REQUEST), shared.admit(REQUEST)];
+
+    await expect(shared.admit(REQUEST)).resolves.toEqual({ kind: "unavailable", reason: "too many calls to markets are under way" });
+    expect(source.issued).toBe(2);
+    await expect(Promise.all(running)).resolves.toHaveLength(2);
+    await expect(shared.admit(REQUEST)).resolves.toMatchObject({ kind: "answered" });
+  });
+
+  it("asks again no sooner than markets' Retry-After", async () => {
+    const remote = markets(Response.json({}, { status: 503, headers: { "retry-after": "1" } }));
+    const started = Date.now();
+    await expect(client(remote).admit(REQUEST)).resolves.toMatchObject({ kind: "answered" });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(990);
+  });
+
   it("answers no_service_token when Keycloak refuses the token, asks neither again, and never names the share token", async () => {
     const remote = markets();
     const failing = tokensFailing(Number.POSITIVE_INFINITY, () => new UnexpectedStatus("Keycloak", 401));
@@ -198,15 +218,12 @@ describe("MarketsClient", () => {
     expect(remote.seen).toHaveLength(2);
   });
 
-  it("opens Keycloak's circuit after token failures in a row and then answers without asking it", async () => {
+  it("names an open circuit in front of Keycloak, and does not try that again", async () => {
     const remote = markets();
-    const down = tokensFailing(Number.POSITIVE_INFINITY, () => new TypeError("fetch failed"));
-    const shared = client(remote, { tokens: down, attempts: 1, breakerAfter: 2, breakerOpenMs: 60_000 });
-    await shared.admit(REQUEST);
-    await shared.admit(REQUEST);
+    const open = tokensFailing(Number.POSITIVE_INFINITY, () => new BrokenCircuitError());
 
-    await expect(shared.admit(REQUEST)).resolves.toEqual({ kind: "no_service_token", reason: "the circuit to Keycloak is open" });
-    expect(down.requested).toBe(2);
+    await expect(client(remote, { tokens: open }).admit(REQUEST)).resolves.toEqual({ kind: "no_service_token", reason: "the circuit to Keycloak is open" });
+    expect(open.requested).toBe(1);
     expect(remote.seen).toHaveLength(0);
   });
 

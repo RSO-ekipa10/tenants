@@ -36,18 +36,22 @@ Status codes worth knowing:
   user id, a time that is not exactly a time it writes), a tenant name with a control character or half of a surrogate
   pair, a user id in the path that is empty, longer than 255 characters or holds a control character. A URL that does
   not decode is a `400` and a path parameter far over that length a `414`, both as problem details.
-- `503 identity_provider_unavailable` with `Retry-After: 5`: the identity provider's signing keys cannot be fetched
-  (down, too slow, or answering something that is no key set), so no token can be checked. The token may be fine: try
-  again rather than signing in again. A key id the key set lacks stays `401`. A share join answers the same when
-  Keycloak gives no service token for markets, so markets was not asked at all.
-- `503 market_service_unavailable` with `Retry-After: 5` on a share join: markets gave no usable answer. Each of up to
-  3 attempts has `MARKETS_TIMEOUT_MS` (3 s by default) and the pauses between them add up, so the answer takes about
-  10 s while markets stays silent, and comes at once when the circuit to it is open. The service token for markets
-  comes from the cache or from Keycloak before each attempt, under `KEYCLOAK_TIMEOUT_MS` and a circuit of Keycloak's
-  own, so a slow or failing Keycloak never counts toward markets' timeout or circuit.
+- `503 identity_provider_unavailable` with `Retry-After: 5`: the token's signing key is not at hand and the identity
+  provider's keys cannot be fetched (down, too slow, or answering something that is no key set). The token may be fine:
+  try again rather than signing in again. Keys fetched within the last hour go on checking the tokens they fit, so an
+  outage shows only after that, on a replica that never had the keys, or for a token with a new key id. Once the keys
+  can be fetched, a key id they lack is a `401`. A share join answers the same when Keycloak gives no service token for
+  markets, so markets was not asked at all.
+- `503 market_service_unavailable` with `Retry-After: 5` on a share join: markets gave no usable answer. Each attempt has
+  `MARKETS_TIMEOUT_MS` (3 s by default) and none starts later than `OUTGOING_BUDGET_MS` (6 s), so the answer takes about
+  9 s at most while markets stays silent. It comes at once when the circuit to markets is open or too many share joins
+  are asking it already. The service token for markets comes from the cache or from Keycloak before each attempt, under
+  `KEYCLOAK_TIMEOUT_MS` and a circuit of Keycloak's own, so a slow or failing Keycloak never counts toward markets'
+  timeout or circuit (it can add its own 3 s to the wait). See "Outgoing calls".
 - `503 database_unavailable` with `Retry-After: 5`: no connection within 3 s (the database is down, starting or its pool
-  is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. A connection lost during a change leaves open whether it
-  was made, so read before you repeat it.
+  is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. PostgreSQL ends such a statement itself; when it says
+  nothing at all (it hangs, or the network is gone), the service gives up a second later and closes the connection. A
+  connection lost during a change leaves open whether it was made, so read before you repeat it.
 - `503 overloaded` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
   than `MAX_EVENT_LOOP_DELAY_MS`. The request is refused before its token is checked, so nothing happened. The probes are
   never refused: a service restarted for being busy only gets busier (`src/web/load-shedding.ts`).
@@ -112,7 +116,7 @@ one relay publishes at a time: its claim holds a PostgreSQL advisory lock until 
 the others come back empty meanwhile, so a tenant's events keep their order. The service starts without the broker;
 until NATS answers, the events wait in the table. A publish waits at most 3 s for the connection and 5 s for the
 acknowledgement, less than the time after which PostgreSQL ends a transaction without a statement (twice
-`DATABASE_STATEMENT_TIMEOUT_MS`). If it does end one, the batch is rolled back and goes out again under the same ids.
+`DATABASE_STATEMENT_TIMEOUT_MS`, at least 10 s). If it does end one, the batch is rolled back and goes out again under the same ids.
 
 `STREAM_MAX_AGE_DAYS` (30 days by default) is how long the stream keeps a message and also how long the table keeps a
 published row; older rows are deleted, at most once an hour, and invites that expired more than 30 days ago with them. An
@@ -140,9 +144,7 @@ organization reads its whole representation first, because the admin API's `PUT`
 The organization's name and alias are the tenant id (the alias is what the token's `organization` claim carries); the
 tenant's name is its description. The attributes `displayName` (the tenant's name) and `status` (`active` or
 `suspended`) are for the sign-in page's organization picker, which does not see the description. The worker talks to
-Keycloak's admin API as the realm's `tenants` service account, with a timeout per attempt (`KEYCLOAK_TIMEOUT_MS`, 3 s
-by default), up to 3 attempts with backoff for network errors, timeouts, 429 and 5xx, and one circuit breaker that
-opens after 5 such failures in a row and lets a trial call through after 10 s.
+Keycloak's admin API as the realm's `tenants` service account, under the policy of "Outgoing calls".
 
 Every call is idempotent, so running an item twice, or late, does no harm. A Keycloak outage therefore never fails a
 change: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
@@ -153,6 +155,26 @@ membership.
 The claim leases an item for two minutes, so with several replicas only one works on a key, and the items of an
 instance that died come back when the lease ends. A change that arrives while its key is being worked on gets a new
 version: finishing the old run does not remove it, so it is done next.
+
+## Outgoing calls
+
+The calls to Keycloak and to markets run under one policy per side (`src/adapters/http/resilience.ts`, cockatiel), from
+the outside in:
+
+1. **Concurrency limit:** `OUTGOING_CONCURRENCY` calls at the same time (10). One more is refused at once and answered
+   as "unavailable": a slow side takes these ten at most, never every request.
+2. **Retry:** up to `OUTGOING_ATTEMPTS` (3) for what may pass soon: a network error, a timeout, `429` and `5xx`. The
+   pauses grow from `OUTGOING_RETRY_INITIAL_MS` to `OUTGOING_RETRY_MAX_MS` with jitter and are never shorter than the
+   answer's `Retry-After`. No attempt starts later than `OUTGOING_BUDGET_MS` after the call began, so a side that stays
+   silent gets two attempts of 3 s and only fast failures get all three. Any other refusal is a result and is never
+   repeated.
+3. **Circuit breaker:** it opens when more than half of the last 20 attempts failed (from the fifth on), so also for a
+   side that fails now and then, not only in a row. For `OUTGOING_CIRCUIT_OPEN_MS` (10 s) every call then fails at once;
+   after that two trial calls have to pass.
+4. **Timeout per attempt:** `KEYCLOAK_TIMEOUT_MS` or `MARKETS_TIMEOUT_MS`; it ends the request itself.
+
+Every one of these calls may be repeated: the question to markets changes nothing, and each write to Keycloak first
+reads what is there. The gateway never repeats a request, so attempts do not multiply.
 
 ## Configuration
 
@@ -186,7 +208,12 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `MARKETS_BASE_URL` | required | no | markets, asked about share links (in the cluster `http://markets:8080`); without it (local only) every share join answers 503 |
 | `MARKETS_ADMISSION_CLIENT_ID` | required with `KEYCLOAK_URL` and `MARKETS_BASE_URL` | no | The client of the calls to markets (`tenants-markets`); never the admin client above, whose token the Admin API accepts |
 | `MARKETS_ADMISSION_CLIENT_SECRET` | required with `KEYCLOAK_URL` and `MARKETS_BASE_URL` | yes | Its client secret (identity's `TENANTS_MARKETS_CLIENT_SECRET`) |
-| `MARKETS_TIMEOUT_MS` | `3000` | no | How long one question to markets may take, from sending it to its answer; the service token comes before it, under `KEYCLOAK_TIMEOUT_MS` (100 to 60000). A share join asks up to three times |
+| `MARKETS_TIMEOUT_MS` | `3000` | no | How long one question to markets may take, from sending it to its answer; the service token comes before it, under `KEYCLOAK_TIMEOUT_MS` (100 to 60000) |
+| `OUTGOING_CONCURRENCY` | `10` | no | Calls to Keycloak, and as many to markets, at the same time (1 to 1000); this and the next five: see "Outgoing calls" |
+| `OUTGOING_ATTEMPTS` | `3` | no | Attempts per call, the first one included (1 to 10) |
+| `OUTGOING_RETRY_INITIAL_MS`, `OUTGOING_RETRY_MAX_MS` | `250`, `2000` | no | The first and the longest pause between attempts (1 to 10000, 1 to 60000) |
+| `OUTGOING_BUDGET_MS` | `6000` | no | How long after its start a call may begin another attempt (0 to 60000) |
+| `OUTGOING_CIRCUIT_OPEN_MS` | `10000` | no | How long an open circuit refuses every call (100 to 600000) |
 | `AUTH_JWKS_URL` | required | no | JWKS of the identity provider, for the token signatures |
 | `AUTH_ISSUER` | required | no | Expected `iss` of the tokens |
 | `AUTH_AUDIENCE` | required | no | Expected `aud` of the tokens |
@@ -279,11 +306,17 @@ npm test                         # unit, web, contract and chart tests; npm test
 npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races, the identity-sync queue
 ```
 
+The pipeline runs the integration tests on every pull request too, except for the next one.
+
 `npm run test:integration` also holds a test of the Keycloak adapter against a real Keycloak with the realm of the
 `identity` repository. It is skipped unless that Keycloak runs (`docker compose up -d --build` in `identity/`) and
 `KEYCLOAK_TEST_URL` (e.g. `http://localhost:8081`), `KEYCLOAK_TEST_CLIENT_SECRET` (the `tenants` client's secret),
 `KEYCLOAK_TEST_ADMIN_USERNAME` and `KEYCLOAK_TEST_ADMIN_PASSWORD` (the bootstrap admin, which makes a test user) are
 set; `identity/compose.yaml` has the local values. It removes what it created, and fails when it cannot.
+
+`tests/outages.test.ts` starts the service itself (`src/main.ts`) while the identity provider, markets or the database
+hang, fail or are gone: small servers on local ports, so it needs no Docker. It is the test that notices a limit nobody
+switched on or a setting that never arrives.
 
 The web tests sign real tokens with a key pair made at start and run the whole application with `app.inject`, so the
 token checks are the production ones; only the JWKS download is left out. The contract tests fail when a route is
@@ -349,8 +382,10 @@ Traps this service ran into, each handled in the file named. They hold for any s
 - **Keycloak's organization group calls are not idempotent**: joining a group the user is in answers 409, leaving one
   the user is not in answers 400. The adapter reads the member's groups first and changes only what differs
   (`src/adapters/keycloak/keycloak-identity-provider.ts`).
-- **cockatiel's open circuit throws `BrokenCircuitError`**, which no network check matches: it is classified as
-  unavailable on its own. A refused cached token is retried without counting against the breaker.
+- **cockatiel's open circuit throws `BrokenCircuitError` and its bulkhead `BulkheadRejectedError`**, which no network
+  check matches: they are classified as unavailable on their own. A refused cached token is retried without counting
+  against the breaker. While half-open, the breaker takes an error it does not handle for a success, so a bulkhead
+  inside it could close the circuit; it goes outside.
 - **`new Date("2026-02-30T00:00:00.000Z")` is a valid date in V8** (March 2): a cursor time counts only when
   `toISOString()` gives back the same text (`src/usecases/support.ts`).
 - **Fastify answers a path parameter over `maxParamLength` (default 100) with a bare 414** before the schema and the

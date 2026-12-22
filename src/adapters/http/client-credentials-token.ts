@@ -1,4 +1,5 @@
-import { UnexpectedStatus, isObject } from "./resilience.js";
+import { UnexpectedStatus, isObject, retryAfterMs } from "./resilience.js";
+import type { CallPolicy } from "./resilience.js";
 
 export interface ClientCredentialsSettings {
   /** Keycloak's base URL, e.g. http://identity:8080 (no realm). */
@@ -8,6 +9,8 @@ export interface ClientCredentialsSettings {
   clientSecret: string;
   /** The token request's own timeout. Default 3000. */
   timeoutMs?: number;
+  /** The circuit of the token endpoint, for a caller whose own circuit belongs to another service. */
+  circuit?: CallPolicy;
   fetch?: typeof fetch;
   nowMs?: () => number;
 }
@@ -26,7 +29,9 @@ const ASSUMED_LIFETIME_S = 60;
 /**
  * A client-credentials token of one client, kept until shortly before it expires. Calls that need one at the same time
  * share one request, which has a timeout of its own: it must not fail with the attempt that happened to start it.
- * Failures are thrown as they are (a network error, UnexpectedStatus); the caller's resilience policy decides.
+ * Failures are thrown as they are (a network error, UnexpectedStatus, an open circuit); the caller's resilience policy
+ * decides. The circuit sees requests only: tokens from the cache would count as successes and keep it closed while
+ * Keycloak is down.
  */
 export class ClientCredentialsToken {
   private readonly tokenUrl: string;
@@ -43,7 +48,8 @@ export class ClientCredentialsToken {
 
   async token(): Promise<ServiceToken> {
     if (this.current !== null && this.nowMs() < this.current.renewAtMs) return { value: this.current.value, cached: true };
-    this.pending ??= this.fetchToken().finally(() => {
+    const { circuit } = this.settings;
+    this.pending ??= (circuit === undefined ? this.fetchToken() : circuit.execute(() => this.fetchToken())).finally(() => {
       this.pending = null;
     });
     return { value: await this.pending, cached: false };
@@ -63,7 +69,7 @@ export class ClientCredentialsToken {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new UnexpectedStatus("Keycloak", response.status);
+      throw new UnexpectedStatus("Keycloak", response.status, retryAfterMs(response.headers));
     }
     const body: unknown = await response.json();
     if (!isObject(body) || typeof body["access_token"] !== "string") throw new Error("Keycloak's token answer has no access_token");

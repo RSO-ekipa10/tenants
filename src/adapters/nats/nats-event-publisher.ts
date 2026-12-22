@@ -12,7 +12,9 @@ export const STREAM_NAME = "TENANTS";
 const DUPLICATE_WINDOW_MS = 2 * 60_000;
 // The relay publishes inside a transaction, which the database ends after 10 s without a statement (createPool). A
 // first connection alone may take 20 s; this wait and the client's 5 s for the acknowledgement stay below the limit.
-const CONNECTION_WAIT_MS = 3000;
+export const CONNECTION_WAIT_MS = 3000;
+export const ACKNOWLEDGEMENT_WAIT_MS = 5000;
+const CLOSE_WAIT_MS = 2000;
 
 interface Connection {
   nc: NatsConnection;
@@ -43,7 +45,7 @@ export class NatsEventPublisher implements EventPublisher {
   /** Fails when there is no connection in time; the attempt to connect goes on, and the next publish joins it. */
   async publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void> {
     const { js } = await deadline(this.ready(), this.connectionWaitMs);
-    await js.publish(subject, this.encoder.encode(JSON.stringify(event)), { msgID: messageId });
+    await js.publish(subject, this.encoder.encode(JSON.stringify(event)), { msgID: messageId, timeout: ACKNOWLEDGEMENT_WAIT_MS });
   }
 
   /** The open connection, or a new one with the stream in place. One attempt at a time, however many callers wait. */
@@ -55,11 +57,11 @@ export class NatsEventPublisher implements EventPublisher {
     return this.connecting;
   }
 
-  /** Sends what is still buffered, then closes. */
+  /** Sends what is still buffered, then closes; the client would wait for ever for a broker that hangs. */
   async close(): Promise<void> {
     const open = this.connection;
     this.connection = null;
-    if (open !== null && !open.nc.isClosed()) await open.nc.drain();
+    if (open !== null && !open.nc.isClosed()) await deadline(open.nc.drain(), CLOSE_WAIT_MS).catch(() => open.nc.close());
   }
 
   private async open(): Promise<Connection> {

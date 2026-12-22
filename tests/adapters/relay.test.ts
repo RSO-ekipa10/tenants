@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import type { RelayOptions } from "../../src/adapters/outbox/relay.js";
@@ -157,6 +157,29 @@ describe("OutboxRelay", () => {
     await relay.stop();
 
     expect(logger.lines.filter((line) => line.level === "error")).toHaveLength(2);
+  });
+
+  it("asks a broker that stays down less and less often, up to the longest pause, and is quick again afterwards", async () => {
+    const { relay, publisher } = await withEvents(1, { pollMs: 100, maxBackoffMs: 5000 });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      publisher.failNext = Number.POSITIVE_INFINITY;
+      const tries = vi.spyOn(publisher, "publish");
+      relay.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      // Every 100 ms it would be 600; with the jitter each pause of 5 s is at least 2.5.
+      expect(tries.mock.calls.length).toBeGreaterThan(12);
+      expect(tries.mock.calls.length).toBeLessThan(35);
+
+      publisher.failNext = 0;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(publisher.published).toHaveLength(1);
+    } finally {
+      const stopped = relay.stop();
+      await vi.runAllTimersAsync();
+      await stopped;
+      vi.useRealTimers();
+    }
   });
 
   describe("purge", () => {

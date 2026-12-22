@@ -9,6 +9,7 @@ const CONFIG = {
   marketsUrl: "http://markets:8080",
   marketsClient: { clientId: "tenants-markets", clientSecret: "markets-secret" },
   marketsTimeoutMs: 3000,
+  outgoing: { attempts: 3, retryInitialMs: 250, retryMaxMs: 2000, budgetMs: 6000, breakerOpenMs: 10_000, maxConcurrent: 10 },
 };
 const REQUEST = { token: shareToken(1), userEmail: null, emailVerified: false };
 const serviceToken = () => Response.json({ access_token: "markets-client-token", expires_in: 300 });
@@ -103,6 +104,25 @@ describe("buildShareAdmission", () => {
 
     expect(outcome).toMatchObject({ kind: "answered", decision: "join" });
     expect(asked).toEqual(["token", "markets"]);
+  });
+
+  it("puts a circuit in front of the token endpoint: a Keycloak that is down is soon not asked any more", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let tokenRequests = 0;
+    const fetch = fakeFetch(() => {
+      tokenRequests += 1;
+      return Promise.reject(new TypeError("fetch failed"));
+    });
+    const admission = buildShareAdmission(CONFIG, { fetch });
+    const outcomes: unknown[] = [];
+    for (let join = 0; join < 4; join += 1) {
+      const outcome = admission?.admit(REQUEST).then((result) => outcomes.push(result));
+      await vi.advanceTimersByTimeAsync(10_000);
+      await outcome;
+    }
+
+    expect(tokenRequests).toBe(5);
+    expect(outcomes.at(-1)).toEqual({ kind: "no_service_token", reason: "the circuit to Keycloak is open" });
   });
 
   it("is not built without Keycloak, markets or the client of its own (local runs only)", () => {

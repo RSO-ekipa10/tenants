@@ -1,11 +1,10 @@
-import { BrokenCircuitError } from "cockatiel";
 import { ROLES, isRole } from "../../domain/role.js";
 import type { Role } from "../../domain/role.js";
 import type { TenantStatus } from "../../domain/tenant.js";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../usecases/errors.js";
 import type { IdentityProvider } from "../../usecases/ports.js";
 import { ClientCredentialsToken } from "../http/client-credentials-token.js";
-import { StaleToken, UnexpectedStatus, isObject, mayPassSoon, parseJson, resiliencePolicy } from "../http/resilience.js";
+import { StaleToken, UnexpectedStatus, isObject, mayPassSoon, parseJson, refusedAtOnce, resiliencePolicy, retryAfterMs } from "../http/resilience.js";
 import type { ResilienceSettings } from "../http/resilience.js";
 
 export interface KeycloakSettings extends ResilienceSettings {
@@ -188,7 +187,7 @@ export class KeycloakIdentityProvider implements IdentityProvider {
       await work();
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      if (mayPassSoon(error) || error instanceof BrokenCircuitError) {
+      if (mayPassSoon(error) || refusedAtOnce(error)) {
         throw new IdentityProviderUnavailable(`Keycloak is unavailable for ${operation}: ${detail}`, { cause: error });
       }
       if (error instanceof UnexpectedStatus) {
@@ -218,7 +217,7 @@ export class KeycloakIdentityProvider implements IdentityProvider {
       }
       if (!response.ok && !(request.accept ?? []).includes(response.status)) {
         await response.body?.cancel();
-        throw new UnexpectedStatus("Keycloak", response.status);
+        throw new UnexpectedStatus("Keycloak", response.status, retryAfterMs(response.headers));
       }
       const text = await response.text();
       return { status: response.status, json: parseJson(text) };

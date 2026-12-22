@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createLogger } from "../../src/logger.js";
 import { buildApp } from "../../src/web/app.js";
 import { responseErrors } from "../support/contracts.js";
-import { createCore, createHarness } from "../support/harness.js";
+import { NEVER_BUSY, createCore, createHarness } from "../support/harness.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "../support/tokens.js";
 
 // Signing keys that cannot be fetched are the identity provider's outage, not a bad token: 503 with Retry-After, so a
@@ -118,6 +118,7 @@ describe("jose's remote key set against a key server", () => {
         tenantClaim: "organization",
       },
       health: { ping: () => core.store.ping(), isDraining: () => false },
+      load: NEVER_BUSY,
     });
     try {
       const token = options.token ?? (await (await keys).sign({ sub: "remote" }));

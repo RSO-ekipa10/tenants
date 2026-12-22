@@ -164,6 +164,9 @@ export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
   return { store, clock, ids, logger, deps, useCases, identity, reconcile, identitySync, markets };
 }
 
+/** For the tests of anything else: on a busy machine the test itself makes the event loop lag. */
+export const NEVER_BUSY = { maxEventLoopDelayMs: Number.POSITIVE_INFINITY };
+
 /**
  * The whole application over the core above, with real token checks against a local key; its log lines are kept. The
  * relay is not started: a test drains the outbox into `publisher` with `relay.runOnce()` when it wants to.
@@ -196,6 +199,7 @@ export async function createHarness(limits: TenantCreationLimits = TEST_LIMITS, 
     useCases: core.useCases,
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
     health: { ping: () => core.store.ping(), isDraining: () => draining },
+    load: NEVER_BUSY,
     ...options,
   });
   await app.ready();

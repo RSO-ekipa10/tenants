@@ -3,9 +3,9 @@ import { createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
-import { NatsEventPublisher } from "../../src/adapters/nats/nats-event-publisher.js";
+import { ACKNOWLEDGEMENT_WAIT_MS, CONNECTION_WAIT_MS, NatsEventPublisher } from "../../src/adapters/nats/nats-event-publisher.js";
 import { runMigrations } from "../../src/adapters/postgres/migrate.js";
-import { PostgresStore } from "../../src/adapters/postgres/postgres-store.js";
+import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { databaseUnavailable } from "../../src/adapters/postgres/unavailable.js";
 import type { CloudEvent } from "../../src/domain/events.js";
 import { RecordingLogger } from "../support/harness.js";
@@ -74,7 +74,63 @@ describe("a connection that ends in the middle of the work", () => {
   });
 });
 
+describe("a server that goes silent in the middle of the work", () => {
+  it("closes the client without a rollback, which would only wait as long again", async () => {
+    const client = new Client();
+    const silence = new Error("Query read timeout");
+    const failure = await failureOf(new PostgresStore(poolOf(client)).transaction(() => Promise.reject(silence)));
+
+    expect(failure).toBe(silence);
+    expect(databaseUnavailable(failure)).toBe(true);
+    expect(client.statements).toEqual(["BEGIN"]);
+    expect(client.release.mock.calls).toEqual([[silence]]);
+  });
+
+  it("closes the client when the rollback itself gets no answer, and reports what went wrong before it", async () => {
+    const client = new Client();
+    const query = client.query.bind(client);
+    client.query = (statement) => (statement === "ROLLBACK" ? Promise.reject(new Error("Query read timeout")) : query(statement));
+    const refusal = new Error("last_admin");
+
+    expect(await failureOf(new PostgresStore(poolOf(client)).transaction(() => Promise.reject(refusal)))).toBe(refusal);
+    expect(client.release.mock.calls).toEqual([[expect.any(Error)]]);
+  });
+
+  it("still rolls back after any other failure, and keeps the client", async () => {
+    const client = new Client();
+    await failureOf(new PostgresStore(poolOf(client)).transaction(() => Promise.reject(new Error("canceling statement due to statement timeout"))));
+
+    expect(client.statements).toEqual(["BEGIN", "ROLLBACK"]);
+    expect(client.release.mock.calls).toEqual([[undefined]]);
+  });
+});
+
 describe("a broker that takes the connection and stays silent", () => {
+  it("is given up before the database ends the relay's idle transaction, whatever the statement timeout", () => {
+    for (const statementTimeoutMs of [100, 5000, 60_000]) {
+      const limit = Number(createPool("postgres://user@db/tenants", 1, statementTimeoutMs).options.idle_in_transaction_session_timeout);
+      expect(CONNECTION_WAIT_MS + ACKNOWLEDGEMENT_WAIT_MS).toBeLessThan(limit);
+    }
+  });
+
+  it("does not hold up the shutdown: what is still buffered gets 2 s, then the connection is closed", async () => {
+    vi.useFakeTimers();
+    try {
+      const nc = { isClosed: () => false, drain: () => new Promise<void>(() => undefined), close: vi.fn(() => Promise.resolve()) };
+      const publisher = new NatsEventPublisher("nats://127.0.0.1:1", new RecordingLogger());
+      Object.assign(publisher, { connection: { nc } });
+
+      const closing = publisher.close();
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(nc.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await closing;
+      expect(nc.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("fails a publish after the wait, and later ones join the attempt under way", async () => {
     const sockets: Socket[] = [];
     const silent = createServer((socket) => sockets.push(socket.on("error", () => undefined)));
