@@ -7,6 +7,7 @@ import type { Tenant, TenantStatus } from "../../domain/tenant.js";
 import { Conflict } from "../../usecases/errors.js";
 import type { IdentitySyncItem, IdentitySyncKind, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
 import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/support.js";
+import { inTransaction, withClient } from "./with-client.js";
 
 // The advisory lock of the outbox claim. Advisory keys share one space per database; the migration lock is 726_001.
 export const OUTBOX_RELAY_LOCK_KEY = 726_002;
@@ -337,20 +338,8 @@ export class PostgresStore implements Store {
     this.repositories = repositoriesOver(pool);
   }
 
-  async transaction<T>(work: (repositories: Repositories) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await work(repositoriesOver(client));
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      // A failed rollback must not hide why the transaction failed.
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+  transaction<T>(work: (repositories: Repositories) => Promise<T>): Promise<T> {
+    return withClient(this.pool, (client) => inTransaction(client, () => work(repositoriesOver(client))));
   }
 
   async ping(): Promise<void> {

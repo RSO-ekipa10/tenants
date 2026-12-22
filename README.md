@@ -107,7 +107,9 @@ publishes the table's rows in order and marks them (transactional outbox). A cha
 event, and no event goes out for a change that was rolled back. With several replicas (a rolling update runs two) only
 one relay publishes at a time: its claim holds a PostgreSQL advisory lock until its transaction ends, and the claims of
 the others come back empty meanwhile, so a tenant's events keep their order. The service starts without the broker;
-until NATS answers, the events wait in the table.
+until NATS answers, the events wait in the table. A publish waits at most 3 s for the connection and 5 s for the
+acknowledgement, less than the time after which PostgreSQL ends a transaction without a statement (twice
+`DATABASE_STATEMENT_TIMEOUT_MS`). If it does end one, the batch is rolled back and goes out again under the same ids.
 
 `STREAM_MAX_AGE_DAYS` (30 days by default) is how long the stream keeps a message and also how long the table keeps a
 published row; older rows are deleted, at most once an hour. An existing stream takes a changed value the next time
