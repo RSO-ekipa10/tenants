@@ -614,7 +614,10 @@ components:
         (code `identity_provider_unavailable`). `POST /v1/share-joins` also answers 503 when markets cannot be asked
         (code `market_service_unavailable`) or the identity provider gives no service token for it (code
         `identity_provider_unavailable`), and `POST /v1/tenants` while the operator has paused creating tenants
-        (code `tenant_creation_paused`, Retry-After 300). Either way nothing changed, and the request may be repeated.
+        (code `tenant_creation_paused`, Retry-After 300). Every endpoint answers 503 while the service has too many
+        requests in progress (code `overloaded`). In all of these nothing changed, and the request may be repeated.
+        Only when the service's database is out of reach or too busy (code `database_unavailable`) may a change have
+        been made all the same: read before repeating it.
       headers:
         Retry-After:
           description: Seconds to wait before trying again

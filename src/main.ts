@@ -11,6 +11,7 @@ import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { DAY_MS } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
@@ -69,7 +70,7 @@ async function main(): Promise<void> {
   let store: Store;
   let pool: pg.Pool | null = null;
   if (config.databaseUrl !== null) {
-    pool = createPool(config.databaseUrl, config.databasePoolMax);
+    pool = createPool(config.databaseUrl, config.databasePoolMax, config.databaseStatementTimeoutMs);
     pool.on("error", (error) => logger.error({ err: error }, "An idle database connection failed"));
     await migrate(pool, logger);
     store = new PostgresStore(pool);
@@ -114,6 +115,8 @@ async function main(): Promise<void> {
     logger,
     metrics,
     tenantCreation: createTenantCreationCounters(metrics.registry),
+    isUnavailable: databaseUnavailable,
+    load: config.load,
     useCases: {
       createTenant: new CreateTenant(deps, config.tenantCreation),
       listTenants: new ListTenants(store),

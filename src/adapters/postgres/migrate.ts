@@ -34,6 +34,8 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, directory: UR
   const client = await pool.connect();
   const applied: string[] = [];
   try {
+    // The pool's statement timeout is for requests: a migration, or the wait for another instance's, may take longer.
+    await client.query("SET statement_timeout = 0");
     await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK_KEY]);
     await client.query("CREATE SCHEMA IF NOT EXISTS shared");
     await client.query(
@@ -56,8 +58,11 @@ export async function runMigrations(pool: pg.Pool, logger: Logger, directory: UR
       logger.info({ migration: file }, "Applied a migration");
     }
   } finally {
-    // Released even when the unlock fails, so the pool gets the connection back.
-    await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY]).finally(() => client.release());
+    // Released even when the unlock fails, so the pool gets the connection back, with its own timeout.
+    await client
+      .query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK_KEY])
+      .then(() => client.query("RESET statement_timeout"))
+      .finally(() => client.release());
   }
   return applied;
 }

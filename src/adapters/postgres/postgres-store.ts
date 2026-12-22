@@ -401,7 +401,18 @@ export class PostgresStore implements Store {
   }
 }
 
-/** A connection that cannot be had within 3 s fails the request instead of queueing it forever. */
-export function createPool(connectionString: string, max: number): pg.Pool {
-  return new pg.Pool({ connectionString, max, connectionTimeoutMillis: 3000, idleTimeoutMillis: 30_000 });
+/**
+ * A connection that cannot be had within 3 s fails the request instead of queueing it forever, and so does a statement
+ * after `statementTimeoutMs`, waits for a row lock included. The server ends both, and a transaction nobody goes on
+ * with for twice as long, so neither holds one of the few connections for good.
+ */
+export function createPool(connectionString: string, max: number, statementTimeoutMs = 5000): pg.Pool {
+  return new pg.Pool({
+    connectionString,
+    max,
+    connectionTimeoutMillis: 3000,
+    idleTimeoutMillis: 30_000,
+    statement_timeout: statementTimeoutMs,
+    idle_in_transaction_session_timeout: 2 * statementTimeoutMs,
+  });
 }

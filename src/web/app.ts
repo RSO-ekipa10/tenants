@@ -6,6 +6,8 @@ import { authenticate } from "./auth.js";
 import type { AuthOptions } from "./auth.js";
 import type { UseCases } from "./context.js";
 import { USER_ID_MAX_LENGTH } from "../usecases/support.js";
+import { registerLoadShedding } from "./load-shedding.js";
+import type { LoadLimits } from "./load-shedding.js";
 import { frameworkErrorHandler, registerProblemHandlers } from "./problems.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import type { HealthChecks } from "./routes/health.js";
@@ -24,6 +26,10 @@ export interface WebDeps {
   metrics?: { attach(app: FastifyInstance): void };
   /** Counts created tenants and refusals; optional like the request metrics. */
   tenantCreation?: TenantCreationRecorder;
+  /** Whether an error of a use case is the store out of reach or too busy: a 503 then, not a 500. */
+  isUnavailable?: (error: unknown) => boolean;
+  /** When to refuse requests at the door. */
+  load?: LoadLimits;
 }
 
 export interface RegisteredRoute {
@@ -83,7 +89,8 @@ export function buildApp(deps: WebDeps): FastifyInstance {
   // One hook for every answer, the 404 of a path no route matches included.
   deps.metrics?.attach(app);
 
-  registerProblemHandlers(app);
+  registerProblemHandlers(app, deps.isUnavailable);
+  registerLoadShedding(app, deps.load);
 
   const authHook = authenticate(deps.auth);
   registerHealthRoutes(app, deps.health);

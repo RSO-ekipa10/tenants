@@ -45,6 +45,12 @@ Status codes worth knowing:
   10 s while markets stays silent, and comes at once when the circuit to it is open. The service token for markets
   comes from the cache or from Keycloak before each attempt, under `KEYCLOAK_TIMEOUT_MS` and a circuit of Keycloak's
   own, so a slow or failing Keycloak never counts toward markets' timeout or circuit.
+- `503 database_unavailable` with `Retry-After: 5`: no connection within 3 s (the database is down, starting or its pool
+  is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. A connection lost during a change leaves open whether it
+  was made, so read before you repeat it.
+- `503 overloaded` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
+  than `MAX_EVENT_LOOP_DELAY_MS`. The request is refused before its token is checked, so nothing happened. The probes are
+  never refused: a service restarted for being busy only gets busier (`src/web/load-shedding.ts`).
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
@@ -157,6 +163,9 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug` or `trace` |
 | `DATABASE_URL` | required | yes | `postgres://` connection string of the service's own database; without it (local only) the data stays in memory |
 | `DATABASE_POOL_MAX` | `5` | no | Connections in the pool (1 to 50) |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | `5000` | no | The longest one statement may take, waits for a row lock included (100 to 60000); migrations have no limit |
+| `MAX_REQUESTS_IN_FLIGHT` | `100` | no | Requests in progress at the same time; one more is refused (1 to 10000) |
+| `MAX_EVENT_LOOP_DELAY_MS` | `500` | no | The mean event-loop delay of the last second above which every request but a probe is refused (20 to 10000) |
 | `NATS_URL` | required | no | `nats://` or `tls://` address of the NATS server; without it (local only) the events are only logged |
 | `TENANTS_PER_USER_MAX` | `3` | no | Tenants one user may create, whatever their status (1 to 100) |
 | `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
