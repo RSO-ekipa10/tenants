@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { responseErrors } from "../support/contracts.js";
-import { createHarness } from "../support/harness.js";
+import { TEST_LIMITS, createHarness } from "../support/harness.js";
 import type { TokenOptions } from "../support/tokens.js";
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
@@ -673,5 +673,38 @@ describe("health", () => {
     h.setDraining(true);
     h.setDraining(false);
     expect((await h.app.inject({ method: "GET", url: "/health/ready" })).statusCode).toBe(200);
+  });
+});
+
+describe("an organization with its share of the requests in progress", () => {
+  it("is answered 429, while other organizations and users without one are served", async () => {
+    const small = await createHarness(TEST_LIMITS, { load: { maxInFlight: 3, maxInFlightPerTenant: 1 } });
+    const me = async (organization?: string) =>
+      small.app.inject({ method: "GET", url: "/v1/me", headers: await small.bearer({ sub: "ana", ...(organization === undefined ? {} : { organization: [organization] }) }) });
+    const pending = small.store.isIdentitySyncPending.bind(small.store);
+    let finish: () => void = () => undefined;
+    const reached = new Promise<void>((resolve) => {
+      small.store.isIdentitySyncPending = async (key) => {
+        small.store.isIdentitySyncPending = pending;
+        resolve();
+        await new Promise<void>((end) => (finish = end));
+        return pending(key);
+      };
+    });
+    const running = me("acme");
+    await reached;
+    try {
+      const refused = await me("acme");
+      expect(refused.statusCode).toBe(429);
+      expect(refused.headers["retry-after"]).toBe("2");
+      expect(refused.json()).toMatchObject({ code: "tenant_busy" });
+      expect(responseErrors("/v1/me", "get", 429, refused.json())).toEqual([]);
+      expect((await me("globex")).statusCode).toBe(200);
+      expect((await me()).statusCode).toBe(200);
+    } finally {
+      finish();
+      expect((await running).statusCode).toBe(200);
+      await small.app.close();
+    }
   });
 });

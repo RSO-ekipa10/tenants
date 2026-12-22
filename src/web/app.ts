@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import type { Logger as PinoLogger } from "pino";
 import { v7 as uuidv7 } from "uuid";
-import { authenticate } from "./auth.js";
+import { authenticate, tenantOfRequest } from "./auth.js";
 import type { AuthOptions } from "./auth.js";
 import type { UseCases } from "./context.js";
 import { USER_ID_MAX_LENGTH } from "../usecases/support.js";
@@ -90,7 +90,7 @@ export function buildApp(deps: WebDeps): FastifyInstance {
   deps.metrics?.attach(app);
 
   registerProblemHandlers(app, deps.isUnavailable);
-  registerLoadShedding(app, deps.load);
+  registerLoadShedding(app, deps.load, tenantOfRequest);
 
   const authHook = authenticate(deps.auth);
   registerHealthRoutes(app, deps.health);
