@@ -1,4 +1,3 @@
-import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
 import { IdentitySyncWorker } from "./adapters/identity-sync/worker.js";
 import { KeycloakIdentityProvider } from "./adapters/keycloak/keycloak-identity-provider.js";
@@ -31,6 +30,7 @@ import type { EventPublisher, IdentityProvider, Store, UseCaseDeps } from "./use
 import { ReconcileIdentity } from "./usecases/reconcile-identity.js";
 import { buildApp } from "./web/app.js";
 import { tenantOfRequest } from "./web/auth.js";
+import { signingKeys } from "./web/signing-keys.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
 
@@ -132,9 +132,9 @@ async function main(): Promise<void> {
       audience: config.auth.audience,
       rolesClaim: config.auth.rolesClaim,
       tenantClaim: config.auth.tenantClaim,
-      // Fetched on first use and cached; jose fetches again for a key id it does not know. A fetch that hangs would hold
-      // every request with it, so it gives up after 3 s and the request is answered 503.
-      getKey: createRemoteJWKSet(new URL(config.auth.jwksUrl), { timeoutDuration: 3000 }),
+      getKey: signingKeys(new URL(config.auth.jwksUrl), {
+        onStale: (error) => logger.warn({ err: error }, "The signing keys cannot be fetched again; the last ones stand in"),
+      }),
     },
     // Set by the shutdown; until the server closes, the requests are still served.
     health: { ping: () => store.ping(), isDraining: () => draining },
