@@ -272,6 +272,11 @@ export function repositoriesOver(db: Queryable): Repositories {
         // invite_codes_uses_range refuses a use beyond max_uses.
         await db.query("UPDATE shared.invite_codes SET uses = uses + 1 WHERE code_hash = $1", [codeHash]);
       },
+      async purgeExpired(olderThan) {
+        // No index on expires_at: with this purge the table holds the codes of two months at most. No row refers to one.
+        const { rowCount } = await db.query("DELETE FROM shared.invite_codes WHERE expires_at < $1", [olderThan]);
+        return rowCount ?? 0;
+      },
     },
     outbox: {
       async add(message) {

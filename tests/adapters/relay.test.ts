@@ -3,6 +3,7 @@ import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import type { RelayOptions } from "../../src/adapters/outbox/relay.js";
 import { tenantCreatedEvent } from "../../src/domain/events.js";
+import { hashInviteCode, newInvite } from "../../src/domain/invite.js";
 import { eventContext, outboxMessage } from "../../src/usecases/support.js";
 import { caller, createCore, insertBareTenant } from "../support/harness.js";
 
@@ -187,6 +188,31 @@ describe("OutboxRelay", () => {
       clock.advanceMs(3_600_000);
       await expect(relay.purgeIfDue()).resolves.toBe(1);
       expect(store.snapshot().outbox).toEqual([]);
+    });
+
+    it("deletes an invite 30 days after it expired, used or not, and tells its holder 410 until then and 404 afterwards", async () => {
+      const { relay, store, clock, ids, logger, useCases } = await withEvents(0);
+      const tenant = await insertBareTenant({ store, clock, ids });
+      const issue = async (expiresInHours: number) => {
+        const code = ids.newInviteCode();
+        await store.repositories.invites.insert(newInvite({ code, tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours, createdBy: "admin-1", now: clock.now() }));
+        return code;
+      };
+      const [used, unused, longer] = [await issue(1), await issue(1), await issue(720)];
+      await useCases.acceptInvite.execute({ code: used, caller: caller("user-1") });
+      const accept = (code: string) => useCases.acceptInvite.execute({ code, caller: caller("user-2") });
+
+      // Exactly 30 days past the expiry: still kept.
+      clock.advanceMs(3_600_000 + 30 * DAY);
+      await expect(relay.purgeIfDue()).resolves.toBe(0);
+      await expect(accept(unused)).rejects.toMatchObject({ code: "invite_expired" });
+
+      clock.advanceMs(3_600_000);
+      await expect(relay.purgeIfDue()).resolves.toBe(2);
+      await expect(accept(unused)).rejects.toMatchObject({ code: "invite_not_found" });
+      await expect(accept(longer)).rejects.toMatchObject({ code: "invite_expired" });
+      expect(store.snapshot()).toMatchObject({ invites: [{ codeHash: hashInviteCode(longer) }], memberships: [{ userId: "user-1" }] });
+      expect(logger.lines).toContainEqual({ level: "info", fields: { purged: 2 }, message: "Deleted invite codes long past their expiry" });
     });
 
     it("purges at most once per interval, also after a purge that failed", async () => {

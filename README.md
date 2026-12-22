@@ -51,6 +51,9 @@ Status codes worth knowing:
 - `503 overloaded` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
   than `MAX_EVENT_LOOP_DELAY_MS`. The request is refused before its token is checked, so nothing happened. The probes are
   never refused: a service restarted for being busy only gets busier (`src/web/load-shedding.ts`).
+- `410 invite_expired` or `410 invite_used_up` when accepting an invite: the code was right but is of no use any more, so
+  ask for a new one. 30 days after its expiry an invite is deleted, and its code answers `404 invite_not_found` like one
+  that never existed, also to a member who accepts again.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
@@ -112,8 +115,8 @@ acknowledgement, less than the time after which PostgreSQL ends a transaction wi
 `DATABASE_STATEMENT_TIMEOUT_MS`). If it does end one, the batch is rolled back and goes out again under the same ids.
 
 `STREAM_MAX_AGE_DAYS` (30 days by default) is how long the stream keeps a message and also how long the table keeps a
-published row; older rows are deleted, at most once an hour. An existing stream takes a changed value the next time
-the service connects. Every service of the platform sets the same value, so one that is deployed later still finds the
+published row; older rows are deleted, at most once an hour, and invites that expired more than 30 days ago with them. An
+existing stream takes a changed value the next time the service connects. Every service of the platform sets the same value, so one that is deployed later still finds the
 older events, `TenantCreated` above all.
 
 ## Identity provider

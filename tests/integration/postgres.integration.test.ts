@@ -13,6 +13,7 @@ import { createMetrics } from "../../src/adapters/metrics/metrics.js";
 import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { MIGRATIONS_DIR, runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
+import { hashInviteCode, newInvite } from "../../src/domain/invite.js";
 import { newTenant } from "../../src/domain/tenant.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
 import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
@@ -619,6 +620,20 @@ describe("outbox", () => {
     clock.advanceMs(60_001);
     await expect(relay.purgeIfDue()).resolves.toBe(2);
     expect(await count("SELECT 1 FROM shared.outbox")).toBe(0);
+  });
+
+  it("takes the invites that expired more than 30 days ago with it, used ones too", async () => {
+    await insertTenant(T1, "tenant-one");
+    const clock = new TestClock();
+    for (const [code, expiresInHours, uses] of [["old", 1, 0], ["used", 1, 1], ["newer", 48, 0]] as const) {
+      const invite = newInvite({ code, tenantId: T1, role: "trader", maxUses: 1, expiresInHours, createdBy: "admin", now: clock.now() });
+      await store.repositories.invites.insert({ ...invite, uses });
+    }
+    const relay = new OutboxRelay({ store, publisher: new MemoryEventPublisher(), clock, logger, pollMs: 10 });
+
+    clock.advanceHours(30 * 24 + 2);
+    await expect(relay.purgeIfDue()).resolves.toBe(2);
+    expect((await pool.query("SELECT code_hash FROM shared.invite_codes")).rows).toEqual([{ code_hash: hashInviteCode("newer") }]);
   });
 
   it("is drained in order by the relay, which records a failed attempt and marks what it published", async () => {
