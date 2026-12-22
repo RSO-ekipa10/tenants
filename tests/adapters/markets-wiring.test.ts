@@ -9,6 +9,7 @@ const CONFIG = {
   marketsUrl: "http://markets:8080",
   marketsClient: { clientId: "tenants-markets", clientSecret: "markets-secret" },
   marketsTimeoutMs: 3000,
+  outgoing: { attempts: 3, retryInitialMs: 250, retryMaxMs: 2000, budgetMs: 6000, breakerOpenMs: 10_000, maxConcurrent: 10 },
 };
 const REQUEST = { token: shareToken(1), userEmail: null, emailVerified: false };
 const serviceToken = () => Response.json({ access_token: "markets-client-token", expires_in: 300 });

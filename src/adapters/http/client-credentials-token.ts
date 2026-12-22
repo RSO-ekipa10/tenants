@@ -1,4 +1,4 @@
-import { UnexpectedStatus, isObject } from "./resilience.js";
+import { UnexpectedStatus, isObject, retryAfterMs } from "./resilience.js";
 
 export interface ClientCredentialsSettings {
   /** Keycloak's base URL, e.g. http://identity:8080 (no realm). */
@@ -63,7 +63,7 @@ export class ClientCredentialsToken {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new UnexpectedStatus("Keycloak", response.status);
+      throw new UnexpectedStatus("Keycloak", response.status, retryAfterMs(response.headers));
     }
     const body: unknown = await response.json();
     if (!isObject(body) || typeof body["access_token"] !== "string") throw new Error("Keycloak's token answer has no access_token");

@@ -54,6 +54,15 @@ env:
   # Per attempt; the retries add up, so keep them well below the caller's own deadline.
   KEYCLOAK_TIMEOUT_MS: "3000"
   MARKETS_TIMEOUT_MS: "3000"
+  # For Keycloak and markets each: calls at the same time, attempts and the pauses between them, the time after which no
+  # attempt starts any more, and how long an open circuit refuses calls. Budget plus one timeout stays under the
+  # gateway's 30 s.
+  OUTGOING_CONCURRENCY: "10"
+  OUTGOING_ATTEMPTS: "3"
+  OUTGOING_RETRY_INITIAL_MS: "250"
+  OUTGOING_RETRY_MAX_MS: "2000"
+  OUTGOING_BUDGET_MS: "6000"
+  OUTGOING_CIRCUIT_OPEN_MS: "10000"
   # Keys from identity's Service inside the cluster; the issuer is the address the browser signs in at.
   AUTH_JWKS_URL: http://identity:8080/realms/chance/protocol/openid-connect/certs
   AUTH_ISSUER: http://localhost:8081/realms/chance

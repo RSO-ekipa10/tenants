@@ -3,7 +3,7 @@ import type { ShareAdmission } from "../../usecases/ports.js";
 import { ClientCredentialsToken } from "../http/client-credentials-token.js";
 import { MarketsClient } from "./markets-client.js";
 
-type AdmissionConfig = Pick<Config, "keycloak" | "keycloakTimeoutMs" | "marketsUrl" | "marketsClient" | "marketsTimeoutMs">;
+type AdmissionConfig = Pick<Config, "keycloak" | "keycloakTimeoutMs" | "marketsUrl" | "marketsClient" | "marketsTimeoutMs" | "outgoing">;
 
 /**
  * markets' admission check, or null when markets or Keycloak is not configured (APP_ENV=local only). Its token comes
@@ -20,7 +20,7 @@ export function buildShareAdmission(config: AdmissionConfig, options: { fetch?: 
     timeoutMs: config.keycloakTimeoutMs,
     ...http,
   });
-  return new MarketsClient({ baseUrl: config.marketsUrl, tokens, timeoutMs: config.marketsTimeoutMs, ...http });
+  return new MarketsClient({ ...config.outgoing, baseUrl: config.marketsUrl, tokens, timeoutMs: config.marketsTimeoutMs, ...http });
 }
 
 /** Stands in where markets is not configured: every link answers "unavailable", so a share join is a 503, not a guess. */

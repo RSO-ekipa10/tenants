@@ -97,7 +97,7 @@ async function main(): Promise<void> {
 
   let identity: IdentityProvider;
   if (config.keycloak) {
-    identity = new KeycloakIdentityProvider({ ...config.keycloak, timeoutMs: config.keycloakTimeoutMs });
+    identity = new KeycloakIdentityProvider({ ...config.outgoing, ...config.keycloak, timeoutMs: config.keycloakTimeoutMs });
   } else {
     logger.warn({}, "KEYCLOAK_URL is not set: the identity provider is a fake in memory (APP_ENV=local)");
     identity = new FakeIdentityProvider();

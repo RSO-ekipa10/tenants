@@ -1,7 +1,18 @@
-import { BrokenCircuitError, TaskCancelledError, wrap } from "cockatiel";
+import { BrokenCircuitError, BulkheadRejectedError, TaskCancelledError, wrap } from "cockatiel";
 import type { ShareAdmission, ShareAdmissionOutcome, ShareAdmissionRequest, ShareLinkType } from "../../usecases/ports.js";
 import type { ServiceToken } from "../http/client-credentials-token.js";
-import { StaleToken, UnexpectedStatus, attemptTimeout, circuitPolicy, isObject, mayPassSoon, parseJson, retryPolicy } from "../http/resilience.js";
+import {
+  StaleToken,
+  UnexpectedStatus,
+  attemptTimeout,
+  circuitPolicy,
+  concurrencyLimit,
+  isObject,
+  mayPassSoon,
+  parseJson,
+  retryAfterMs,
+  retryPolicy,
+} from "../http/resilience.js";
 import type { ResilienceSettings } from "../http/resilience.js";
 
 /** Where the calls get their service token; ClientCredentialsToken in production. */
@@ -45,6 +56,7 @@ class NoServiceToken extends Error {
 /** A failure in a few words, from its kind and status only: a message may hold what was sent. */
 function reasonOf(error: unknown, service: string): string {
   if (error instanceof BrokenCircuitError) return `the circuit to ${service} is open`;
+  if (error instanceof BulkheadRejectedError) return `too many calls to ${service} are under way`;
   if (error instanceof TaskCancelledError || (error instanceof Error && error.name === "TimeoutError")) return `${service} gave no answer in time`;
   if (error instanceof UnexpectedStatus) return error.message;
   return error instanceof Error ? error.name : "unknown failure";
@@ -59,12 +71,13 @@ function reasonOf(error: unknown, service: string): string {
  * service token, then markets. Each has a circuit of its own, so a slow or failing Keycloak never opens markets'
  * circuit, and only the question to markets runs under markets' timeout; the token request keeps Keycloak's.
  * It never throws. 404 and markets' answer are outcomes; no token is "no_service_token"; everything else (markets out
- * of reach, 400, 403, a fresh token refused, an answer nobody agreed on) is "unavailable": nothing is known and nothing
- * changed.
+ * of reach, too many questions under way, 400, 403, a fresh token refused, an answer nobody agreed on) is "unavailable":
+ * nothing is known and nothing changed.
  */
 export class MarketsClient implements ShareAdmission {
   private readonly url: string;
   private readonly http: typeof fetch;
+  private readonly limit;
   private readonly retry;
   private readonly keycloak;
   private readonly markets;
@@ -72,6 +85,7 @@ export class MarketsClient implements ShareAdmission {
   constructor(private readonly settings: MarketsClientSettings) {
     this.url = `${settings.baseUrl.replace(/\/+$/, "")}/v1/internal/share-links/admission`;
     this.http = settings.fetch ?? fetch;
+    this.limit = concurrencyLimit(settings);
     this.retry = retryPolicy(settings, (error) => mayPassSoon(error instanceof NoServiceToken ? error.cause : error));
     this.keycloak = circuitPolicy(settings);
     this.markets = wrap(circuitPolicy(settings), attemptTimeout(settings));
@@ -79,10 +93,12 @@ export class MarketsClient implements ShareAdmission {
 
   async admit(request: ShareAdmissionRequest): Promise<ShareAdmissionOutcome> {
     try {
-      return await this.retry.execute(async () => {
-        const token = await this.serviceToken();
-        return this.markets.execute(({ signal }) => this.ask(request, token, signal));
-      });
+      return await this.limit.execute(() =>
+        this.retry.execute(async () => {
+          const token = await this.serviceToken();
+          return this.markets.execute(({ signal }) => this.ask(request, token, signal));
+        }),
+      );
     } catch (error) {
       if (error instanceof NoServiceToken) return { kind: "no_service_token", reason: reasonOf(error.cause, "Keycloak") };
       return { kind: "unavailable", reason: reasonOf(error, "markets") };
@@ -119,7 +135,7 @@ export class MarketsClient implements ShareAdmission {
     }
     if (!response.ok) {
       await response.body?.cancel();
-      throw new UnexpectedStatus("markets", response.status);
+      throw new UnexpectedStatus("markets", response.status, retryAfterMs(response.headers));
     }
     return parseAdmission(parseJson(await response.text())) ?? { kind: "unavailable", reason: "markets answered something else than an admission" };
   }

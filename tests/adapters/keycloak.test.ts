@@ -514,7 +514,17 @@ describe("KeycloakIdentityProvider", () => {
     expect(keycloak.calls).toHaveLength(5);
   });
 
-  it("lets one trial call through after the open time, and closes the circuit when it passes", async () => {
+  it("reports one call more than may be under way as unavailable, without asking Keycloak", async () => {
+    const identity = provider({ attempts: 1, maxConcurrent: 1 });
+    keycloak.hang = true;
+    const running = identity.ensureOrganization(T1, "Acme", "active").catch(() => undefined);
+
+    await expect(identity.ensureOrganization(T1, "Acme", "active")).rejects.toBeInstanceOf(IdentityProviderUnavailable);
+    await running;
+    expect(keycloak.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it("lets trial calls through after the open time, and closes the circuit when they pass", async () => {
     const identity = provider({ attempts: 1 });
     keycloak.failures = [500, 500, 500, 500, 500];
     for (let n = 0; n < 5; n += 1) await identity.ensureOrganization(T1, "Acme", "active").catch(() => undefined);

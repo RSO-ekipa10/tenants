@@ -156,6 +156,25 @@ describe("MarketsClient", () => {
     expect(remote.seen).toHaveLength(2);
   });
 
+  it("answers unavailable at once to one question more than may be under way, without asking for a token", async () => {
+    const remote = markets("hang", "hang");
+    const source = tokens();
+    const shared = client(remote, { tokens: source, attempts: 1, maxConcurrent: 2 });
+    const running = [shared.admit(REQUEST), shared.admit(REQUEST)];
+
+    await expect(shared.admit(REQUEST)).resolves.toEqual({ kind: "unavailable", reason: "too many calls to markets are under way" });
+    expect(source.issued).toBe(2);
+    await expect(Promise.all(running)).resolves.toHaveLength(2);
+    await expect(shared.admit(REQUEST)).resolves.toMatchObject({ kind: "answered" });
+  });
+
+  it("asks again no sooner than markets' Retry-After", async () => {
+    const remote = markets(Response.json({}, { status: 503, headers: { "retry-after": "1" } }));
+    const started = Date.now();
+    await expect(client(remote).admit(REQUEST)).resolves.toMatchObject({ kind: "answered" });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(990);
+  });
+
   it("answers no_service_token when Keycloak refuses the token, asks neither again, and never names the share token", async () => {
     const remote = markets();
     const failing = tokensFailing(Number.POSITIVE_INFINITY, () => new UnexpectedStatus("Keycloak", 401));
