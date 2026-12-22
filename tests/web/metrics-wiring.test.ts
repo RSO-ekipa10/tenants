@@ -30,7 +30,7 @@ describe("src/main.ts", () => {
   it("labels the tenant with tenantOfRequest, reports the store's pool and hands the metrics to the application", () => {
     expect(main).toContain("const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });");
     // The pool that is reported is the one the store works on.
-    expect(main).toMatch(/pool = createPool\(config\.databaseUrl, config\.databasePoolMax\);.*store = new PostgresStore\(pool\);/);
+    expect(main).toMatch(/pool = createPool\(config\.databaseUrl, config\.databasePoolMax, config\.databaseStatementTimeoutMs\);.*store = new PostgresStore\(pool\);/);
     expect(main).toMatch(/buildApp\(\{ logger, metrics, /);
   });
 

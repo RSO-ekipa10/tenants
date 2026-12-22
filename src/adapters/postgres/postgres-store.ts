@@ -7,6 +7,7 @@ import type { Tenant, TenantStatus } from "../../domain/tenant.js";
 import { Conflict } from "../../usecases/errors.js";
 import type { IdentitySyncItem, IdentitySyncKind, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
 import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/support.js";
+import { inTransaction, withClient } from "./with-client.js";
 
 // The advisory lock of the outbox claim. Advisory keys share one space per database; the migration lock is 726_001.
 export const OUTBOX_RELAY_LOCK_KEY = 726_002;
@@ -271,6 +272,11 @@ export function repositoriesOver(db: Queryable): Repositories {
         // invite_codes_uses_range refuses a use beyond max_uses.
         await db.query("UPDATE shared.invite_codes SET uses = uses + 1 WHERE code_hash = $1", [codeHash]);
       },
+      async purgeExpired(olderThan) {
+        // No index on expires_at: with this purge the table holds the codes of two months at most. No row refers to one.
+        const { rowCount } = await db.query("DELETE FROM shared.invite_codes WHERE expires_at < $1", [olderThan]);
+        return rowCount ?? 0;
+      },
     },
     outbox: {
       async add(message) {
@@ -337,20 +343,8 @@ export class PostgresStore implements Store {
     this.repositories = repositoriesOver(pool);
   }
 
-  async transaction<T>(work: (repositories: Repositories) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await work(repositoriesOver(client));
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      // A failed rollback must not hide why the transaction failed.
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+  transaction<T>(work: (repositories: Repositories) => Promise<T>): Promise<T> {
+    return withClient(this.pool, (client) => inTransaction(client, () => work(repositoriesOver(client))));
   }
 
   async ping(): Promise<void> {
@@ -401,7 +395,18 @@ export class PostgresStore implements Store {
   }
 }
 
-/** A connection that cannot be had within 3 s fails the request instead of queueing it forever. */
-export function createPool(connectionString: string, max: number): pg.Pool {
-  return new pg.Pool({ connectionString, max, connectionTimeoutMillis: 3000, idleTimeoutMillis: 30_000 });
+/**
+ * A connection that cannot be had within 3 s fails the request instead of queueing it forever, and so does a statement
+ * after `statementTimeoutMs`, waits for a row lock included. The server ends both, and a transaction nobody goes on
+ * with for twice as long, so neither holds one of the few connections for good.
+ */
+export function createPool(connectionString: string, max: number, statementTimeoutMs = 5000): pg.Pool {
+  return new pg.Pool({
+    connectionString,
+    max,
+    connectionTimeoutMillis: 3000,
+    idleTimeoutMillis: 30_000,
+    statement_timeout: statementTimeoutMs,
+    idle_in_transaction_session_timeout: 2 * statementTimeoutMs,
+  });
 }

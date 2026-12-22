@@ -67,6 +67,9 @@ describe("loadConfig", () => {
       METRICS_PORT: "9100",
       LOG_LEVEL: "debug",
       DATABASE_POOL_MAX: "12",
+      DATABASE_STATEMENT_TIMEOUT_MS: "900",
+      MAX_REQUESTS_IN_FLIGHT: "40",
+      MAX_EVENT_LOOP_DELAY_MS: "250",
       AUTH_ROLES_CLAIM: "resource_access.chance.roles",
       AUTH_TENANT_CLAIM: "org",
       OUTBOX_POLL_MS: "1000",
@@ -86,6 +89,8 @@ describe("loadConfig", () => {
       metricsPort: 9100,
       logLevel: "debug",
       databasePoolMax: 12,
+      databaseStatementTimeoutMs: 900,
+      load: { maxInFlight: 40, maxEventLoopDelayMs: 250 },
       outboxPollMs: 1000,
       streamMaxAgeDays: 45,
       identitySyncPollMs: 250,
@@ -193,6 +198,14 @@ describe("loadConfig", () => {
     expect(problems).toEqual([expect.stringContaining("DATABASE_URL must be a URL starting with postgres:// or postgresql://")]);
     expect(problems.join("\n")).not.toContain("hunter2");
     expect(loadConfig({ ...production, DATABASE_URL: "postgresql://db/tenants" }).databaseUrl).toBe("postgresql://db/tenants");
+  });
+
+  it("limits a statement to 5 s and the service to 100 requests at a time when nothing is set", () => {
+    expect(loadConfig(production)).toMatchObject({ databaseStatementTimeoutMs: 5000, load: { maxInFlight: 100, maxEventLoopDelayMs: 500 } });
+  });
+
+  it.each(["DATABASE_STATEMENT_TIMEOUT_MS", "MAX_REQUESTS_IN_FLIGHT", "MAX_EVENT_LOOP_DELAY_MS"])("refuses %s=0, which would refuse everything", (name) => {
+    expect(problemsOf({ ...production, [name]: "0" })).toEqual([expect.stringContaining(name)]);
   });
 
   it.each(["0", "51", "many"])("refuses DATABASE_POOL_MAX=%s", (max) => {

@@ -1,13 +1,14 @@
-import { errors, jwtVerify } from "jose";
+import { jwtVerify } from "jose";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { HttpError } from "./problems.js";
+import { failedToGetKeys } from "./signing-keys.js";
 
 export interface AuthOptions {
   issuer: string;
   audience: string;
   /**
-   * Finds a token's signing key: the identity provider's JWKS in production, a local key in tests. Failing to get the
+   * Finds a token's signing key: signingKeys() in production, a local key in tests. Failing to get the
    * key set, as opposed to a key id the set lacks, is answered 503: the token may well be fine.
    */
   getKey: JWTVerifyGetKey;
@@ -57,16 +58,6 @@ class SigningKeysUnavailable extends Error {
     super("The signing keys cannot be fetched", { cause });
     this.name = "SigningKeysUnavailable";
   }
-}
-
-/**
- * Whether the key resolver failed to get the key set, rather than finding the token wrong. jose's remote key set throws
- * JWKSTimeout, JWKSInvalid and its bare JOSEError (a status other than 200, a body that is no JSON); fetch throws a
- * TypeError when the network fails. A key id the set lacks, or holds twice, is a JOSEError subclass and the token's fault.
- */
-function failedToGetKeys(error: unknown): boolean {
-  if (!(error instanceof errors.JOSEError)) return true;
-  return error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid || error.constructor === errors.JOSEError;
 }
 
 // Only the resolver is wrapped: the same jose errors from the signature or claim checks are always the token's fault.

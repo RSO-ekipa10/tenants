@@ -34,6 +34,13 @@ function pageOf<T>(rows: readonly T[], positionOf: (row: T) => Keyset, after: Ke
     .slice(0, limit);
 }
 
+/** Drops the other rows in place; returns how many went. */
+function keepOnly<T>(rows: T[], keep: (row: T) => boolean): number {
+  const before = rows.length;
+  rows.splice(0, before, ...rows.filter(keep));
+  return before - rows.length;
+}
+
 const done = <T>(value: T): Promise<T> => Promise.resolve(value);
 
 const membersOf = (state: StoreState, tenantId: string): Membership[] => state.memberships.filter((m) => m.tenantId === tenantId);
@@ -146,6 +153,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         rows[index] = { ...invite, uses: invite.uses + 1 };
         return done(undefined);
       },
+      purgeExpired: (olderThan) => done(keepOnly(state().invites, (invite) => invite.expiresAt >= olderThan)),
     },
     outbox: {
       add(message) {
@@ -165,13 +173,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         updateOutboxRow(state(), id, (row) => ({ attempts: row.attempts + 1, lastError: error }));
         return done(undefined);
       },
-      purgePublished(olderThan) {
-        const rows = state().outbox;
-        const kept = rows.filter((row) => row.publishedAt === null || row.publishedAt >= olderThan);
-        const purged = rows.length - kept.length;
-        rows.splice(0, rows.length, ...kept);
-        return done(purged);
-      },
+      purgePublished: (olderThan) => done(keepOnly(state().outbox, (row) => row.publishedAt === null || row.publishedAt >= olderThan)),
     },
     identitySync: {
       enqueue(kind, target, now) {

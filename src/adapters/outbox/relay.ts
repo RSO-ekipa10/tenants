@@ -1,3 +1,4 @@
+import { INVITE_KEPT_AFTER_EXPIRY_MS } from "../../domain/invite.js";
 import type { Clock, EventPublisher, Logger, Store } from "../../usecases/ports.js";
 import { PUBLISHED_RETENTION_MS } from "../retention.js";
 
@@ -27,10 +28,13 @@ export interface RunResult {
  * The relay of the transactional outbox (ADR-031): an event leaves only for a change that committed, and every
  * committed change gets its event. Each poll claims a batch of unpublished rows in one transaction, publishes them
  * oldest first and marks each one published. With several replicas only one relay gets rows at a time: the claim of
- * the others comes back empty until its transaction ends, so the order holds across instances too. The first failed publish ends the batch, so a later event never overtakes an earlier one: the row
- * counts the attempt and the loop backs off. Delivery is at least once, and the event id is the message id that the
- * broker and the consumers drop repeats by. Published rows are deleted once they are older than the retention, at most
- * once per purgeEveryMs.
+ * the others comes back empty until its transaction ends, so the order holds across instances too. The first failed
+ * publish ends the batch, so a later event never overtakes an earlier one: the row counts the attempt and the loop
+ * backs off. Delivery is at least once, and the event id is the message id that the broker and the consumers drop
+ * repeats by.
+ *
+ * Between its polls it also deletes the rows nobody needs any more, at most once per purgeEveryMs: published events past
+ * the retention, and invites long expired.
  */
 export class OutboxRelay {
   private readonly batchSize: number;
@@ -51,17 +55,20 @@ export class OutboxRelay {
   }
 
   /**
-   * Deletes what is past the retention, unless the last purge is more recent than purgeEveryMs (the first one runs at
-   * once). A failed purge counts as one too, so a database that is down is not asked again at every poll.
+   * Deletes the old rows and returns how many went, unless the last purge is more recent than purgeEveryMs (the first
+   * one runs at once). A failed purge counts as one too, so a database that is down is not asked again at every poll.
    */
   async purgeIfDue(): Promise<number> {
-    const { store, clock, logger } = this.options;
+    const { clock, logger, store } = this.options;
+    const { invites, outbox } = store.repositories;
     const now = clock.now().getTime();
     if (this.lastPurgeMs !== null && now - this.lastPurgeMs < this.purgeEveryMs) return 0;
     this.lastPurgeMs = now;
-    const purged = await store.repositories.outbox.purgePublished(new Date(now - this.retentionMs));
+    const purged = await outbox.purgePublished(new Date(now - this.retentionMs));
     if (purged > 0) logger.info({ purged }, "Deleted published events past the retention from the outbox");
-    return purged;
+    const expired = await invites.purgeExpired(new Date(now - INVITE_KEPT_AFTER_EXPIRY_MS));
+    if (expired > 0) logger.info({ purged: expired }, "Deleted invite codes long past their expiry");
+    return purged + expired;
   }
 
   runOnce(): Promise<RunResult> {
@@ -106,7 +113,7 @@ export class OutboxRelay {
         return null;
       });
       await this.purgeIfDue().catch((error: unknown) => {
-        this.options.logger.warn({ err: error }, "Could not delete the published events past the retention; trying again later");
+        this.options.logger.warn({ err: error }, "Could not delete the old events and invite codes; trying again later");
       });
       const delay = this.delayAfter(result);
       if (delay > 0 && !this.stopped) await this.pause(delay);

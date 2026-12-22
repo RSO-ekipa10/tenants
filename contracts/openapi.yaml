@@ -381,9 +381,11 @@ paths:
       description: |
         Any valid token, with or without an organization. The membership, the counted use, the event MemberJoined and
         an identity-sync item for the user are stored in one transaction; the worker adds the user to the organization
-        and its role group afterwards, so the new tenant shows up in the token only after that (`identityPending`). A member of the invite's tenant who accepts again gets the existing membership
-        back with 200; no further use is counted, and the invite's role does not change the existing one. The tenant
-        comes from the invite, not from the token.
+        and its role group afterwards, so the new tenant shows up in the token only after that (`identityPending`). A
+        member of the invite's tenant who accepts again gets the existing membership back with 200, also when the
+        invite has expired since; no further use is counted, and the invite's role does not change the existing one.
+        The tenant comes from the invite, not from the token. An invite is deleted 30 days after it expired, and from
+        then on its code answers 404 to everyone.
       parameters:
         - name: code
           in: path
@@ -411,9 +413,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '404':
-          $ref: '#/components/responses/NotFound'
+          description: No invite has this code, or it expired more than 30 days ago (code `invite_not_found`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '410':
-          description: The invite has expired or is used up
+          description: The invite has expired (code `invite_expired`) or is used up (code `invite_used_up`)
           content:
             application/problem+json:
               schema:
@@ -614,7 +620,10 @@ components:
         (code `identity_provider_unavailable`). `POST /v1/share-joins` also answers 503 when markets cannot be asked
         (code `market_service_unavailable`) or the identity provider gives no service token for it (code
         `identity_provider_unavailable`), and `POST /v1/tenants` while the operator has paused creating tenants
-        (code `tenant_creation_paused`, Retry-After 300). Either way nothing changed, and the request may be repeated.
+        (code `tenant_creation_paused`, Retry-After 300). Every endpoint answers 503 while the service has too many
+        requests in progress (code `overloaded`). In all of these nothing changed, and the request may be repeated.
+        Only when the service's database is out of reach or too busy (code `database_unavailable`) may a change have
+        been made all the same: read before repeating it.
       headers:
         Retry-After:
           description: Seconds to wait before trying again

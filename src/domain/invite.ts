@@ -5,6 +5,8 @@ import type { Role } from "./role.js";
 export const INVITE_MAX_USES = 100;
 export const INVITE_MAX_TTL_HOURS = 720;
 const HOUR_MS = 3_600_000;
+/** How long an expired invite stays, to tell whoever still has the code that it is too late and not wrong. */
+export const INVITE_KEPT_AFTER_EXPIRY_MS = 30 * 24 * HOUR_MS;
 
 export interface InviteCode {
   /** SHA-256 hex of the code. The code itself is shown once, when it is created, and never stored. */

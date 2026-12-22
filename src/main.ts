@@ -1,4 +1,3 @@
-import { createRemoteJWKSet } from "jose";
 import type pg from "pg";
 import { IdentitySyncWorker } from "./adapters/identity-sync/worker.js";
 import { KeycloakIdentityProvider } from "./adapters/keycloak/keycloak-identity-provider.js";
@@ -12,6 +11,7 @@ import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
 import { runMigrations } from "./adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "./adapters/postgres/postgres-store.js";
+import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { DAY_MS } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
@@ -31,6 +31,7 @@ import type { EventPublisher, IdentityProvider, Store, UseCaseDeps } from "./use
 import { ReconcileIdentity } from "./usecases/reconcile-identity.js";
 import { buildApp } from "./web/app.js";
 import { tenantOfRequest } from "./web/auth.js";
+import { signingKeys } from "./web/signing-keys.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
 
@@ -69,7 +70,7 @@ async function main(): Promise<void> {
   let store: Store;
   let pool: pg.Pool | null = null;
   if (config.databaseUrl !== null) {
-    pool = createPool(config.databaseUrl, config.databasePoolMax);
+    pool = createPool(config.databaseUrl, config.databasePoolMax, config.databaseStatementTimeoutMs);
     pool.on("error", (error) => logger.error({ err: error }, "An idle database connection failed"));
     await migrate(pool, logger);
     store = new PostgresStore(pool);
@@ -114,6 +115,8 @@ async function main(): Promise<void> {
     logger,
     metrics,
     tenantCreation: createTenantCreationCounters(metrics.registry),
+    isUnavailable: databaseUnavailable,
+    load: config.load,
     useCases: {
       createTenant: new CreateTenant(deps, config.tenantCreation),
       listTenants: new ListTenants(store),
@@ -132,9 +135,9 @@ async function main(): Promise<void> {
       audience: config.auth.audience,
       rolesClaim: config.auth.rolesClaim,
       tenantClaim: config.auth.tenantClaim,
-      // Fetched on first use and cached; jose fetches again for a key id it does not know. A fetch that hangs would hold
-      // every request with it, so it gives up after 3 s and the request is answered 503.
-      getKey: createRemoteJWKSet(new URL(config.auth.jwksUrl), { timeoutDuration: 3000 }),
+      getKey: signingKeys(new URL(config.auth.jwksUrl), {
+        onStale: (error) => logger.warn({ err: error }, "The signing keys cannot be fetched again; the last ones stand in"),
+      }),
     },
     // Set by the shutdown; until the server closes, the requests are still served.
     health: { ping: () => store.ping(), isDraining: () => draining },
