@@ -306,11 +306,17 @@ npm test                         # unit, web, contract and chart tests; npm test
 npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races, the identity-sync queue
 ```
 
+The pipeline runs the integration tests on every pull request too, except for the next one.
+
 `npm run test:integration` also holds a test of the Keycloak adapter against a real Keycloak with the realm of the
 `identity` repository. It is skipped unless that Keycloak runs (`docker compose up -d --build` in `identity/`) and
 `KEYCLOAK_TEST_URL` (e.g. `http://localhost:8081`), `KEYCLOAK_TEST_CLIENT_SECRET` (the `tenants` client's secret),
 `KEYCLOAK_TEST_ADMIN_USERNAME` and `KEYCLOAK_TEST_ADMIN_PASSWORD` (the bootstrap admin, which makes a test user) are
 set; `identity/compose.yaml` has the local values. It removes what it created, and fails when it cannot.
+
+`tests/outages.test.ts` starts the service itself (`src/main.ts`) while the identity provider, markets or the database
+hang, fail or are gone: small servers on local ports, so it needs no Docker. It is the test that notices a limit nobody
+switched on or a setting that never arrives.
 
 The web tests sign real tokens with a key pair made at start and run the whole application with `app.inject`, so the
 token checks are the production ones; only the JWKS download is left out. The contract tests fail when a route is
