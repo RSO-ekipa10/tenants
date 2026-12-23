@@ -79,7 +79,7 @@ beforeAll(async () => {
   // A member of both: a query that forgets its tenant meets two rows of this user.
   for (const [tenant, admin] of [[A, adminA()], [B, adminB()]] as const) {
     const invite = await call(admin, "POST", `/v1/tenants/${tenant}/invites`);
-    expect((await call({ sub: "both" }, "POST", `/v1/invites/${invite.body["code"]}/accept`)).status).toBe(200);
+    expect((await call({ sub: "both" }, "POST", "/v1/invites/accept", { code: invite.body["code"] })).status).toBe(200);
   }
 });
 
@@ -145,6 +145,18 @@ async function changesOnlyA(token: TokenOptions, method: Method, url: string, bo
   expect(await rowsOf(B)).toEqual(before[1]);
 }
 
+/** A guest whose token names B accepts an invite of A: the code decides the tenant, and B's rows stay as they were. */
+async function joinsOnlyA(guest: string, requestOf: (code: string) => [url: string, body?: object]) {
+  const invite = await call(adminA(), "POST", `/v1/tenants/${A}/invites`);
+  const before = await rowsOf(B);
+
+  const accepted = await call({ sub: guest, roles: ["trader"], organization: [B] }, "POST", ...requestOf(invite.body["code"] as string));
+
+  expect(accepted).toMatchObject({ status: 200, body: { tenantId: A } });
+  expect((await rowsOf(A)).members.map((row) => row.user_id)).toContain(guest);
+  expect(await rowsOf(B)).toEqual(before);
+}
+
 const cases: Record<string, () => Promise<void>> = {
   async createTenant() {
     const before = [await rowsOf(A), await rowsOf(B)];
@@ -194,16 +206,12 @@ const cases: Record<string, () => Promise<void>> = {
     expect(await call(adminB(), "PUT", `/v1/tenants/${B}/members/admin-b/role`, { role: "trader" })).toMatchObject({ status: 409, body: { code: "last_admin" } });
   },
 
+  async acceptInviteCode() {
+    await joinsOnlyA("guest", (code) => ["/v1/invites/accept", { code }]);
+  },
+
   async acceptInvite() {
-    const invite = await call(adminA(), "POST", `/v1/tenants/${A}/invites`);
-    const before = await rowsOf(B);
-
-    // The code decides the tenant, whatever organization the token names.
-    const accepted = await call({ sub: "guest", roles: ["trader"], organization: [B] }, "POST", `/v1/invites/${invite.body["code"]}/accept`);
-
-    expect(accepted.status).toBe(200);
-    expect((await rowsOf(A)).members.map((row) => row.user_id)).toContain("guest");
-    expect(await rowsOf(B)).toEqual(before);
+    await joinsOnlyA("path-guest", (code) => [`/v1/invites/${code}/accept`]);
   },
 
   async joinByShareLink() {

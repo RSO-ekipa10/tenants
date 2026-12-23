@@ -40,6 +40,9 @@ function expectContract(path: string, method: string, answer: Answer): void {
   expect(responseErrors(path, method, answer.status, answer.body)).toEqual([]);
 }
 
+/** Accepts an invite with the code in the body. */
+const accept = (code: unknown, token: TokenOptions): Promise<Answer> => call("POST", "/v1/invites/accept", { token, body: { code } });
+
 const fieldsOf = (answer: Answer): string[] => ((answer.body?.["errors"] ?? []) as { field: string }[]).map((error) => error.field).sort();
 
 describe("authentication", () => {
@@ -238,9 +241,9 @@ describe("creating and listing tenants", () => {
     const reactivate = await call("POST", "/v1/tenants/00000000-0000-7000-8000-0000000000fe/reactivate", { token: PLATFORM, body: { pad: "x".repeat(17 * 1024) } });
     expect(reactivate).toMatchObject({ status: 413, body: { code: "payload_too_large" } });
     expectContract("/v1/tenants/{id}/reactivate", "post", reactivate);
-    const accept = await call("POST", `/v1/invites/${"x".repeat(16)}/accept`, { token: CREATOR, body: "a=b", headers: { "content-type": "application/x-www-form-urlencoded" } });
-    expect(accept).toMatchObject({ status: 415, body: { code: "unsupported_media_type" } });
-    expectContract("/v1/invites/{code}/accept", "post", accept);
+    const formAccept = await call("POST", `/v1/invites/${"x".repeat(16)}/accept`, { token: CREATOR, body: "a=b", headers: { "content-type": "application/x-www-form-urlencoded" } });
+    expect(formAccept).toMatchObject({ status: 415, body: { code: "unsupported_media_type" } });
+    expectContract("/v1/invites/{code}/accept", "post", formAccept);
   });
 
   it("answers a method that a path does not have like an unknown path", async () => {
@@ -277,10 +280,10 @@ describe("suspending tenants", () => {
     expect(refused).toMatchObject({ status: 403, body: { code: "tenant_suspended" } });
     expectContract("/v1/tenants/{id}/invites", "post", refused);
     expect((await call("GET", `/v1/tenants/${id}/members`, { token: owner })).status).toBe(200);
-    const join = await call("POST", `/v1/invites/${invite.body?.["code"]}/accept`, { token: { sub: "newcomer" } });
+    const join = await accept(invite.body?.["code"], { sub: "newcomer" });
     expect(join).toMatchObject({ status: 403, body: { code: "tenant_suspended", detail: expect.stringMatching(/takes no new members/) } });
     expect(join.body?.["detail"]).not.toMatch(/can be read/);
-    expectContract("/v1/invites/{code}/accept", "post", join);
+    expectContract("/v1/invites/accept", "post", join);
 
     const reactivated = await call("POST", `/v1/tenants/${id}/reactivate`, { token: PLATFORM });
     expect(reactivated).toMatchObject({ status: 200, body: { status: "active", statusVersion: 2, suspendedAt: null, suspendedReason: null } });
@@ -403,16 +406,44 @@ describe("a tenant's own endpoints", () => {
     expect((await call("POST", "/v1/tenants/not-a-uuid/invites", { token: admin() })).status).toBe(404);
   });
 
-  it("answers the accept endpoint's 404, 400 and 410", async () => {
-    expect((await call("POST", "/v1/invites/this-code-was-never-issued/accept", { token: { sub: "u" } })).status).toBe(404);
-    const short = await call("POST", "/v1/invites/short/accept", { token: { sub: "u" } });
-    expect(short).toMatchObject({ status: 400, body: { errors: [{ field: "code" }] } });
+  it("answers the accept endpoint's 404, 400, 401 and 410", async () => {
+    const unknown = await accept("this-code-was-never-issued", { sub: "u" });
+    expect(unknown).toMatchObject({ status: 404, body: { code: "invite_not_found", instance: "/v1/invites/accept" } });
+    expectContract("/v1/invites/accept", "post", unknown);
+    for (const code of [undefined, null, "", "x".repeat(15), "x".repeat(129)]) {
+      const refused = await accept(code, { sub: "u" });
+      expect(refused, String(code)).toMatchObject({ status: 400, body: { code: "validation_failed", errors: [{ field: "code" }] } });
+      expectContract("/v1/invites/accept", "post", refused);
+    }
+    const extra = await call("POST", "/v1/invites/accept", { token: { sub: "u" }, body: { code: "x".repeat(16), role: "tenant-admin" } });
+    expect(extra).toMatchObject({ status: 400, body: { errors: [{ field: "role" }] } });
+    expect((await call("POST", "/v1/invites/accept", { token: { sub: "u" } })).status).toBe(400);
+    expect((await call("POST", "/v1/invites/accept", { token: null, body: { code: "x".repeat(16) } })).status).toBe(401);
 
     const single = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin() });
-    await call("POST", `/v1/invites/${single.body?.["code"]}/accept`, { token: { sub: "one" } });
-    const usedUp = await call("POST", `/v1/invites/${single.body?.["code"]}/accept`, { token: { sub: "two" } });
+    const joined = await accept(single.body?.["code"], { sub: "one" });
+    expect(joined).toMatchObject({ status: 200, body: { tenantId, role: "trader" } });
+    expectContract("/v1/invites/accept", "post", joined);
+    const usedUp = await accept(single.body?.["code"], { sub: "two" });
     expect(usedUp).toMatchObject({ status: 410, body: { code: "invite_used_up" } });
-    expectContract("/v1/invites/{code}/accept", "post", usedUp);
+    expectContract("/v1/invites/accept", "post", usedUp);
+  });
+
+  it("answers a code in the path like the same code in the body", async () => {
+    const single = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin() });
+    for (const [code, sub, status] of [
+      [single.body?.["code"], "path-1", 200],
+      [single.body?.["code"], "path-1", 200],
+      [single.body?.["code"], "path-2", 410],
+      ["this-code-was-never-issued", "path-2", 404],
+      ["short", "path-2", 400],
+    ] as const) {
+      const inPath = await call("POST", `/v1/invites/${code}/accept`, { token: { sub } });
+      const inBody = await accept(code, { sub });
+      expect(inPath.status, `${code} of ${sub}`).toBe(status);
+      expect({ ...inPath.body, instance: null }).toEqual({ ...inBody.body, instance: null });
+      expectContract("/v1/invites/{code}/accept", "post", inPath);
+    }
   });
 
   it("lets a member of one tenant join another, and answers a repeat the same", async () => {
@@ -424,14 +455,14 @@ describe("a tenant's own endpoints", () => {
     });
     const code = invite.body?.["code"] as string;
 
-    const joined = await call("POST", `/v1/invites/${code}/accept`, { token: { sub: "founder", roles: ["tenant-admin"], organization: [tenantId] } });
+    const joined = await accept(code, { sub: "founder", roles: ["tenant-admin"], organization: [tenantId] });
     expect(joined.body).toEqual({ tenantId: other.body?.["tenant"].id, role: "tenant-admin" });
-    expect((await call("POST", `/v1/invites/${code}/accept`, { token: { sub: "founder" } })).body).toEqual(joined.body);
+    expect((await accept(code, { sub: "founder" })).body).toEqual(joined.body);
   });
 
   it("lists the members and changes a role, answering with the whole membership", async () => {
     const invite = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin() });
-    await call("POST", `/v1/invites/${invite.body?.["code"]}/accept`, { token: { sub: "member-a" } });
+    await accept(invite.body?.["code"], { sub: "member-a" });
     const members = `/v1/tenants/${tenantId}/members`;
 
     const listed = await call("GET", members, { token: admin() });
@@ -496,7 +527,7 @@ describe("a tenant's own endpoints", () => {
 
   it("answers 403 to an admin demoted after the token was issued, while the admin who did it carries on", async () => {
     const invite = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin(), body: { role: "tenant-admin" } });
-    await call("POST", `/v1/invites/${invite.body?.["code"]}/accept`, { token: { sub: "demoted" } });
+    await accept(invite.body?.["code"], { sub: "demoted" });
     const members = `/v1/tenants/${tenantId}/members`;
     // Still says tenant-admin: issued before the demotion and not renewed yet.
     const stale: TokenOptions = { sub: "demoted", roles: ["tenant-admin"], organization: [tenantId] };
