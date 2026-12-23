@@ -366,15 +366,15 @@ The lint fails when an inner layer imports an outer one.
 
 Pull requests run lint, type check, tests with coverage and chart checks; a push to `main` also builds the image once
 and pushes it to Docker Hub. The steps live in the organization's shared workflow; see
-[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). Its Helm deploy to the prod namespace, with a smoke test
-and an automatic rollback, is still switched off (`deploy: false`). When it runs, it pins the image by digest
-(`image.digest`: the Pods run exactly the image that was built and tested, whatever happens to the tag) and adds the
-Pod annotation `checksum/app-env`, so a changed Secret `tenants-env` restarts the Pods as a changed ConfigMap does.
+[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). A push to `main` also releases the version: the pipeline writes the commit and the image digest into the repository
+[`deployments`](https://github.com/RSO-ekipa10/deployments), from where Argo CD brings them into the namespace `prod`, runs
+the smoke test and has a failed version taken back. The image is pinned by digest (`image.digest`): the Pods run
+exactly the image that was built and tested, whatever happens to the tag.
 
 `AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>/realms/chance`
-from the organization variable `PUBLIC_HOST`, the one public host name all services share. A deploy without it stops
-at start with "AUTH_ISSUER is required", so the Pod restarts and the release rolls back, instead of answering every
-token with 401.
+from the organization variable `PUBLIC_HOST`, the one public host name all services share. A version without it stops
+at start with "AUTH_ISSUER is required", so the old Pods go on serving and the version is taken back, instead of
+answering every token with 401.
 
 ## Notes for the next services
 
