@@ -17,7 +17,8 @@ info:
     - Errors are RFC 9457 `application/problem+json` with a machine-readable `code`. A request the HTTP layer refuses
       keeps its status and gets a code of its own: `413` `payload_too_large` (a body over 16 KiB), `415`
       `unsupported_media_type` (the service reads JSON only), `414` `uri_too_long`, any other `4xx` `bad_request`. A
-      method that a path does not have is answered `404` `not_found`, like an unknown path.
+      method that a path does not have is answered `404` `not_found`, like an unknown path. A failure nobody expected
+      is a `500` `internal_error`.
     - A token that is wrong is answered `401`. When the key that signed it is not at hand and the identity provider's
       keys cannot be fetched, the answer is `503` with `Retry-After`: the client keeps its token and tries again.
     - No request writes to the identity provider (Keycloak): a change is stored with an identity-sync item in one
@@ -781,18 +782,28 @@ paths:
               example:
                 status: up
         '503':
-          description: The store does not answer (`not_ready`)
+          description: The store does not answer (`not_ready`), or the service shuts down (`shutting_down`)
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-              example:
-                type: urn:chance:problem:not-ready
-                title: Service Unavailable
-                status: 503
-                detail: The database does not answer
-                instance: /health/ready
-                code: not_ready
+              examples:
+                not_ready:
+                  value:
+                    type: urn:chance:problem:not-ready
+                    title: Service Unavailable
+                    status: 503
+                    detail: The database does not answer
+                    instance: /health/ready
+                    code: not_ready
+                shutting_down:
+                  value:
+                    type: urn:chance:problem:shutting-down
+                    title: Service Unavailable
+                    status: 503
+                    detail: The service is shutting down
+                    instance: /health/ready
+                    code: shutting_down
   /health/live:
     get:
       tags: [Health]
