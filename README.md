@@ -244,6 +244,14 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 With `APP_ENV=local` the three `AUTH_` settings default to a Keycloak on `http://localhost:8081` (realm `chance`,
 audience `chance`); tokens are verified there too.
 
+## Logs
+
+JSON lines on standard output, those of a request with its correlation, tenant and user ids. Whoever reads an invite
+code can join its tenant, so a request is logged without its query string and without codes: `/v1/invites/:code/accept`,
+and `:hidden` for any other part of a path that has 16 or more characters and is no UUID, since a mistyped address holds
+the code as well (`src/logger.ts`). A proxy in front writes its own access log: a code is safe from that one only in the
+body.
+
 ## Metrics
 
 The service counts and times every request it answers: rate, errors and duration of the HTTP API in the Prometheus
@@ -411,6 +419,9 @@ Traps this service ran into, each handled in the file named. They hold for any s
 - **Fastify answers a path parameter over `maxParamLength` (default 100) with a bare 414** before the schema and the
   error handler run; the limit is set above what a valid id can be encoded to (`src/web/app.ts`). Its other early
   errors reach `frameworkErrors`, not the error handler (`src/web/problems.ts`).
+- **Fastify logs the raw URL of every request**, the ones no route matches too, and at `LOG_LEVEL=trace` the bytes of a
+  request that Node cannot parse (`err.rawPacket`): an own `req` and `err` serializer decide what stays
+  (`src/logger.ts`).
 - **`/\p{Cs}/u` matches half of a surrogate pair only**: JSON can carry `"\ud800"` alone, which PostgreSQL refuses or
   turns into a replacement character; `/\p{Cc}/u` finds NUL, which a `text` column cannot hold at all.
 - **Signal listeners with `process.once`**: after the first signal a second one finds no listener and Node ends the

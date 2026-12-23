@@ -173,7 +173,11 @@ export const NEVER_BUSY = { maxEventLoopDelayMs: Number.POSITIVE_INFINITY };
  * `failKeys(error)` makes the key lookup fail with that error, as a remote key set would, until `failKeys(null)`;
  * `setDraining(true)` is what the shutdown does to readiness. Metrics are recorded only by what `options` brings.
  */
-export async function createHarness(limits: TenantCreationLimits = TEST_LIMITS, options: Pick<WebDeps, "metrics" | "tenantCreation" | "load"> = {}) {
+export async function createHarness(
+  limits: TenantCreationLimits = TEST_LIMITS,
+  options: Pick<WebDeps, "metrics" | "tenantCreation" | "load"> = {},
+  logLevel = "info",
+) {
   const core = createCore(limits);
   const keys = await createTestKeys();
   let keyFailure: unknown = null;
@@ -195,7 +199,7 @@ export async function createHarness(limits: TenantCreationLimits = TEST_LIMITS, 
     },
   });
   const app = buildApp({
-    logger: createLogger("info", sink),
+    logger: createLogger(logLevel, sink),
     useCases: core.useCases,
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
     health: { ping: () => core.store.ping(), isDraining: () => draining },
