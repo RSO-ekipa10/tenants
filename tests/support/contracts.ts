@@ -33,6 +33,33 @@ export function responseErrors(path: string, method: string, status: number, bod
   return validate(body) ? [] : messages(validate.errors);
 }
 
+interface Media {
+  schema: Document;
+  example?: unknown;
+  examples?: Record<string, { value: unknown }>;
+}
+
+/** Every JSON body contracts/openapi.yaml describes, with the examples it shows: [where, status (0 for a request), schema, examples]. */
+export function describedBodies(): [string, number, Document, unknown[]][] {
+  const media = (holder: Document | undefined): Media[] => Object.entries((holder?.["content"] ?? {}) as Record<string, Media>).flatMap(([type, body]) => (type.endsWith("json") ? [body] : []));
+  const shown = ({ example, examples }: Media): unknown[] => (examples ? Object.values(examples).map(({ value }) => value) : example === undefined ? [] : [example]);
+  const operations = Object.values(openapi["paths"] as Record<string, Record<string, Document>>).flatMap((item) => Object.values(item));
+  return operations.flatMap((operation) => [
+    ...media(operation["requestBody"]).map((body): [string, number, Document, unknown[]] => [`${operation["operationId"]} request`, 0, body.schema, shown(body)]),
+    ...Object.entries(operation["responses"] as Record<string, Document>).flatMap(([status, answer]) =>
+      media(answer["$ref"] ? openapi["components"].responses[String(answer["$ref"]).split("/").at(-1) ?? ""] : answer).map(
+        (body): [string, number, Document, unknown[]] => [`${operation["operationId"]} ${status}`, Number(status), body.schema, shown(body)],
+      ),
+    ),
+  ]);
+}
+
+/** What is wrong with a body as a schema of contracts/openapi.yaml. */
+export function schemaErrors(schema: Document, body: unknown): string[] {
+  const validate = openapiAjv.compile({ components: openapi["components"], ...schema });
+  return validate(body) ? [] : messages(validate.errors);
+}
+
 /** What is wrong with an event as the schema `schemaName` of contracts/asyncapi.yaml (e.g. "TenantCreatedEvent"). */
 export function eventErrors(schemaName: string, event: unknown): string[] {
   const validate = asyncapiAjv.compile({ components: asyncapi["components"], $ref: `#/components/schemas/${schemaName}` });

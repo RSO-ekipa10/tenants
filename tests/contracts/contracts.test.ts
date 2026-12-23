@@ -1,7 +1,8 @@
+import { STATUS_CODES } from "node:http";
 import { describe, expect, it } from "vitest";
 import { memberJoinedEvent, memberRoleChangedEvent, natsSubject, tenantCreatedEvent } from "../../src/domain/events.js";
 import type { EventName } from "../../src/domain/events.js";
-import { asyncapi, eventErrors, marketsAdmission, openapi } from "../support/contracts.js";
+import { asyncapi, describedBodies, eventErrors, marketsAdmission, openapi, schemaErrors } from "../support/contracts.js";
 import { FakeMarkets, shareToken } from "../support/fake-markets.js";
 import { caller, createCore, createHarness } from "../support/harness.js";
 
@@ -90,6 +91,23 @@ describe("contracts/openapi.yaml", () => {
         if (Number(status) < 400) continue;
         const resolved = response.$ref ? shared[response.$ref.split("/").at(-1) ?? ""] : response;
         expect(Object.keys(resolved?.content ?? {}), `${method} ${path} ${status}`).toEqual(["application/problem+json"]);
+      }
+    }
+  });
+
+  it("shows an example of every body, valid against its schema", () => {
+    for (const [where, , schema, examples] of describedBodies()) {
+      expect(examples.length, where).toBeGreaterThan(0);
+      for (const example of examples) expect(schemaErrors(schema, example), where).toEqual([]);
+    }
+  });
+
+  it("shows error examples as the service words them", () => {
+    for (const [where, status, , examples] of describedBodies().filter(([, status]) => status >= 400)) {
+      for (const example of examples as { code: string; detail: string }[]) {
+        const type = `urn:chance:problem:${example.code.replaceAll("_", "-")}`;
+        expect(example, where).toMatchObject({ type, title: STATUS_CODES[status], status, instance: expect.stringMatching(/^\//) });
+        expect(example.detail, where).not.toBe("");
       }
     }
   });
