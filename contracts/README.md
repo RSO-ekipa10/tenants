@@ -1,6 +1,7 @@
 # Contracts of the tenants service
 
-These files come first; the code follows them, and the tests fail as soon as the two disagree.
+These files come first; the code follows them, and the tests fail as soon as the two disagree. Every request and answer
+shows an example, errors with the exact text of the service; the tests hold the examples against the schemas.
 
 | File | Describes |
 |---|---|

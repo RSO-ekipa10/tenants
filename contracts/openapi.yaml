@@ -59,6 +59,9 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreateTenantRequest'
+            example:
+              name: Acme Trading
+              slug: acme-trading
       responses:
         '201':
           description: Tenant created
@@ -66,6 +69,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreateTenantResponse'
+              example:
+                tenant:
+                  id: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                  name: Acme Trading
+                  slug: acme-trading
+                  status: active
+                  createdBy: 5b1f0c9e-3a52-4c1d-8f0a-6d2e7b9c1a34
+                  createdAt: '2027-01-12T09:30:00.000Z'
+                  statusVersion: 0
+                  suspendedAt: null
+                  suspendedReason: null
+                membership:
+                  tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                  userId: 5b1f0c9e-3a52-4c1d-8f0a-6d2e7b9c1a34
+                  role: tenant-admin
+                  joinedAt: '2027-01-12T09:30:00.000Z'
+                  updatedAt: '2027-01-12T09:30:00.000Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -76,6 +96,13 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:email-not-verified
+                title: Forbidden
+                status: 403
+                detail: Verify your e-mail address before you create an organization
+                instance: /v1/tenants
+                code: email_not_verified
         '409':
           description: |
             The slug is taken or reserved (code `slug_taken`), or the caller has created as many tenants as one user
@@ -84,6 +111,24 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                slug_taken:
+                  value:
+                    type: urn:chance:problem:slug-taken
+                    title: Conflict
+                    status: 409
+                    detail: The slug "acme-trading" is already taken
+                    instance: /v1/tenants
+                    code: slug_taken
+                tenant_limit_reached:
+                  value:
+                    type: urn:chance:problem:tenant-limit-reached
+                    title: Conflict
+                    status: 409
+                    detail: You have created 3 organizations, the most one user may create
+                    instance: /v1/tenants
+                    code: tenant_limit_reached
+                    limit: 3
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
@@ -101,6 +146,23 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                tenant_creation_busy:
+                  value:
+                    type: urn:chance:problem:tenant-creation-busy
+                    title: Too Many Requests
+                    status: 429
+                    detail: Many organizations were created in the last hour; try again later
+                    instance: /v1/tenants
+                    code: tenant_creation_busy
+                tenant_busy:
+                  value:
+                    type: urn:chance:problem:tenant-busy
+                    title: Too Many Requests
+                    status: 429
+                    detail: This organization has too many requests in progress; try again shortly
+                    instance: /v1/tenants
+                    code: tenant_busy
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
     get:
@@ -127,6 +189,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TenantPage'
+              example:
+                items:
+                  - id: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                    name: Acme Trading
+                    slug: acme-trading
+                    status: active
+                    createdBy: 5b1f0c9e-3a52-4c1d-8f0a-6d2e7b9c1a34
+                    createdAt: '2027-01-12T09:30:00.000Z'
+                    statusVersion: 0
+                    suspendedAt: null
+                    suspendedReason: null
+                    memberCount: 12
+                nextCursor: null
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -157,6 +232,8 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/SuspendTenantRequest'
+            example:
+              reason: Markets on private persons after two warnings
       responses:
         '200':
           description: The tenant, suspended
@@ -164,6 +241,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Tenant'
+              example:
+                id: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                name: Acme Trading
+                slug: acme-trading
+                status: suspended
+                createdBy: 5b1f0c9e-3a52-4c1d-8f0a-6d2e7b9c1a34
+                createdAt: '2027-01-12T09:30:00.000Z'
+                statusVersion: 1
+                suspendedAt: '2027-01-20T14:05:00.000Z'
+                suspendedReason: Markets on private persons after two warnings
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -197,6 +284,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Tenant'
+              example:
+                id: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                name: Acme Trading
+                slug: acme-trading
+                status: active
+                createdBy: 5b1f0c9e-3a52-4c1d-8f0a-6d2e7b9c1a34
+                createdAt: '2027-01-12T09:30:00.000Z'
+                statusVersion: 2
+                suspendedAt: null
+                suspendedReason: null
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -232,6 +329,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Me'
+              example:
+                userId: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                role: trader
+                tenantStatus: active
+                tokenTenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                tokenNeedsRefresh: false
+                identityPending: false
         '401':
           $ref: '#/components/responses/Unauthorized'
         '429':
@@ -259,6 +364,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OrganizationPage'
+              example:
+                items:
+                  - alias: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                    tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                    name: Acme Trading
+                    slug: acme-trading
+                    role: trader
+                    joinedAt: '2027-01-13T16:20:00.000Z'
+                    status: active
+                  - alias: 0193f8d0-14bb-7e02-b6a9-90c1d2e3f405
+                    tenantId: 0193f8d0-14bb-7e02-b6a9-90c1d2e3f405
+                    name: Chess Club
+                    slug: chess-club
+                    role: tenant-admin
+                    joinedAt: '2027-01-14T08:00:00.000Z'
+                    status: active
+                nextCursor: null
+                identityPending: false
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -281,6 +404,10 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreateInviteRequest'
+            example:
+              role: trader
+              maxUses: 10
+              expiresInHours: 72
       responses:
         '201':
           description: Invite created
@@ -288,6 +415,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Invite'
+              example:
+                code: Zk3vQ8sT1nYw6RbXc0LdHp5GfMu2JaEi
+                role: trader
+                maxUses: 10
+                expiresAt: '2027-01-15T09:35:00.000Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -329,6 +461,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MemberPage'
+              example:
+                items:
+                  - userId: 5b1f0c9e-3a52-4c1d-8f0a-6d2e7b9c1a34
+                    role: tenant-admin
+                    joinedAt: '2027-01-12T09:30:00.000Z'
+                  - userId: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                    role: trader
+                    joinedAt: '2027-01-13T16:20:00.000Z'
+                nextCursor: null
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -362,6 +503,8 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ChangeRoleRequest'
+            example:
+              role: tenant-admin
       responses:
         '200':
           description: The membership with its role now
@@ -369,6 +512,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Membership'
+              example:
+                tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                userId: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                role: tenant-admin
+                joinedAt: '2027-01-13T16:20:00.000Z'
+                updatedAt: '2027-01-18T11:00:00.000Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -383,6 +532,13 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:last-admin
+                title: Conflict
+                status: 409
+                detail: The last tenant admin of a tenant cannot give up the role
+                instance: /v1/tenants/0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11/members/5b1f0c9e-3a52-4c1d-8f0a-6d2e7b9c1a34/role
+                code: last_admin
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
@@ -420,6 +576,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AcceptInviteResponse'
+              example:
+                tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                role: trader
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -430,18 +589,49 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:tenant-suspended
+                title: Forbidden
+                status: 403
+                detail: The organization is suspended by the platform operator and takes no new members until it is reactivated
+                instance: /v1/invites/Zk3vQ8sT1nYw6RbXc0LdHp5GfMu2JaEi/accept
+                code: tenant_suspended
         '404':
           description: No invite has this code, or it expired more than 30 days ago (code `invite_not_found`)
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:invite-not-found
+                title: Not Found
+                status: 404
+                detail: Invite not found
+                instance: /v1/invites/Zk3vQ8sT1nYw6RbXc0LdHp5GfMu2JaEi/accept
+                code: invite_not_found
         '410':
           description: The invite has expired (code `invite_expired`) or is used up (code `invite_used_up`)
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                invite_expired:
+                  value:
+                    type: urn:chance:problem:invite-expired
+                    title: Gone
+                    status: 410
+                    detail: The invite has expired
+                    instance: /v1/invites/Zk3vQ8sT1nYw6RbXc0LdHp5GfMu2JaEi/accept
+                    code: invite_expired
+                invite_used_up:
+                  value:
+                    type: urn:chance:problem:invite-used-up
+                    title: Gone
+                    status: 410
+                    detail: The invite is used up
+                    instance: /v1/invites/Zk3vQ8sT1nYw6RbXc0LdHp5GfMu2JaEi/accept
+                    code: invite_used_up
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
@@ -483,6 +673,8 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ShareJoinRequest'
+            example:
+              token: 3q2n7Vb0XwJkLr5TzYc8HdPf1SgUeMa9oNi4RtKvBxQ
       responses:
         '200':
           description: The caller is a member of the market's organization
@@ -490,6 +682,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ShareJoinResponse'
+              example:
+                alias: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                name: Acme Trading
+                marketId: 019402aa-53c7-7d18-8a4b-7e6f5d4c3b2a
+                role: trader
+                joined: true
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -503,12 +702,44 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              examples:
+                share_link_members_only:
+                  value:
+                    type: urn:chance:problem:share-link-members-only
+                    title: Forbidden
+                    status: 403
+                    detail: This link is for members of the organization only
+                    instance: /v1/share-joins
+                    code: share_link_members_only
+                share_link_not_permitted:
+                  value:
+                    type: urn:chance:problem:share-link-not-permitted
+                    title: Forbidden
+                    status: 403
+                    detail: This link is not meant for this account
+                    instance: /v1/share-joins
+                    code: share_link_not_permitted
+                tenant_suspended:
+                  value:
+                    type: urn:chance:problem:tenant-suspended
+                    title: Forbidden
+                    status: 403
+                    detail: The organization is suspended by the platform operator and takes no new members until it is reactivated
+                    instance: /v1/share-joins
+                    code: tenant_suspended
         '404':
           description: No valid link has this token (`share_link_not_found`)
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:share-link-not-found
+                title: Not Found
+                status: 404
+                detail: No valid share link has this token
+                instance: /v1/share-joins
+                code: share_link_not_found
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
@@ -531,6 +762,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+              example:
+                status: up
   /health/ready:
     get:
       tags: [Health]
@@ -545,12 +778,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+              example:
+                status: up
         '503':
           description: The store does not answer (`not_ready`)
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:not-ready
+                title: Service Unavailable
+                status: 503
+                detail: The database does not answer
+                instance: /health/ready
+                code: not_ready
   /health/live:
     get:
       tags: [Health]
@@ -565,6 +807,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Health'
+              example:
+                status: up
 
 components:
   securitySchemes:
@@ -625,6 +869,16 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:validation-failed
+            title: Bad Request
+            status: 400
+            detail: 'The request is invalid: limit must be <= 100'
+            instance: /v1/tenants
+            code: validation_failed
+            errors:
+              - field: limit
+                message: must be <= 100
     Unauthorized:
       description: The bearer token is missing or invalid
       headers:
@@ -636,6 +890,13 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:unauthorized
+            title: Unauthorized
+            status: 401
+            detail: The token is not valid
+            instance: /v1/me
+            code: unauthorized
     TooManyRequests:
       description: |
         The caller's organization already has its share of the service's requests in progress (code `tenant_busy`).
@@ -649,6 +910,13 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:tenant-busy
+            title: Too Many Requests
+            status: 429
+            detail: This organization has too many requests in progress; try again shortly
+            instance: /v1/me
+            code: tenant_busy
     ServiceUnavailable:
       description: |
         The token's signing key is not at hand and the identity provider's keys cannot be fetched; the token may be fine
@@ -668,6 +936,47 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            identity_provider_unavailable:
+              value:
+                type: urn:chance:problem:identity-provider-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The identity provider's signing keys cannot be fetched, so the token cannot be checked; try again shortly
+                instance: /v1/me
+                code: identity_provider_unavailable
+            market_service_unavailable:
+              value:
+                type: urn:chance:problem:market-service-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The market service cannot be asked right now; try again shortly
+                instance: /v1/share-joins
+                code: market_service_unavailable
+            tenant_creation_paused:
+              value:
+                type: urn:chance:problem:tenant-creation-paused
+                title: Service Unavailable
+                status: 503
+                detail: Creating organizations is paused for now; try again later
+                instance: /v1/tenants
+                code: tenant_creation_paused
+            overloaded:
+              value:
+                type: urn:chance:problem:overloaded
+                title: Service Unavailable
+                status: 503
+                detail: The service has too many requests in progress; try again shortly
+                instance: /v1/me
+                code: overloaded
+            database_unavailable:
+              value:
+                type: urn:chance:problem:database-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: The service's database is out of reach or too busy; try again shortly
+                instance: /v1/me
+                code: database_unavailable
     Forbidden:
       description: |
         The token lacks the role, or the caller's membership no longer has it, e.g. after a demotion the token does
@@ -677,24 +986,62 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            forbidden:
+              value:
+                type: urn:chance:problem:forbidden
+                title: Forbidden
+                status: 403
+                detail: The tenant-admin role is required
+                instance: /v1/tenants/0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11/members
+                code: forbidden
+            tenant_suspended:
+              value:
+                type: urn:chance:problem:tenant-suspended
+                title: Forbidden
+                status: 403
+                detail: The organization is suspended by the platform operator; it can be read, not changed
+                instance: /v1/tenants/0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11/invites
+                code: tenant_suspended
     NotFound:
       description: Not found; also the answer for what belongs to another tenant
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:tenant-not-found
+            title: Not Found
+            status: 404
+            detail: Tenant not found
+            instance: /v1/tenants/0193f8d0-14bb-7e02-b6a9-90c1d2e3f405/members
+            code: tenant_not_found
     PayloadTooLarge:
       description: The body is over 16 KiB (code `payload_too_large`)
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:payload-too-large
+            title: Payload Too Large
+            status: 413
+            detail: Request body is too large
+            instance: /v1/tenants
+            code: payload_too_large
     UnsupportedMediaType:
       description: The body has a media type the service does not read (code `unsupported_media_type`)
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:problem:unsupported-media-type
+            title: Unsupported Media Type
+            status: 415
+            detail: Unsupported Media Type
+            instance: /v1/tenants
+            code: unsupported_media_type
 
   schemas:
     Role:
