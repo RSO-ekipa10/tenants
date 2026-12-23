@@ -20,6 +20,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor; `role` narrows it (the web app asks `role=tenant-admin&limit=2` to know whether the caller is the only admin) |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
 | `POST /v1/invites/accept` | any valid token | Join the invite's tenant with the code in the body, also as a member of other tenants (one membership per user and tenant, each with its own role); accepting again as a member gives the same membership back |
+| `POST /v1/invites/{code}/accept` | any valid token | Deprecated: the same with the code in the path, where access logs keep it |
 | `POST /v1/share-joins` | any valid token | Join the organization of a shared market with the link's token (in the body): markets says what the link allows, tenants adds a `trader` membership; a member gets the membership back, a link for members only or for other addresses answers 403, an unknown one 404, markets or the service token for it out of reach 503 |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only and answers `503 shutting_down` from the start of a shutdown |
 

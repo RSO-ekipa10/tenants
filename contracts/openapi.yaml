@@ -645,8 +645,11 @@ paths:
     post:
       tags: [Members]
       operationId: acceptInvite
+      deprecated: true
       summary: Join a tenant with an invite code in the path
-      description: The same as `POST /v1/invites/accept`, with the code in the path.
+      description: |
+        The same as `POST /v1/invites/accept`, which replaces it: access logs keep the path of a request, and a code in
+        it lets whoever reads them join the tenant.
       parameters:
         - name: code
           in: path

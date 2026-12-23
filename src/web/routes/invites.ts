@@ -9,6 +9,7 @@ export function registerInviteRoutes(app: FastifyInstance, useCases: UseCases, a
   app.post<{ Body: { code: string } }>("/v1/invites/accept", { schema: schemas.acceptInviteCode, onRequest: authenticate }, (request) =>
     useCases.acceptInvite.execute({ code: request.body.code, caller: callerOf(request) }),
   );
+  // Deprecated: a path ends up in access logs. Goes once no client calls it any more.
   app.post<{ Params: { code: string } }>("/v1/invites/:code/accept", { schema: schemas.acceptInvite, onRequest: authenticate }, (request) =>
     useCases.acceptInvite.execute({ code: request.params.code, caller: callerOf(request) }),
   );
