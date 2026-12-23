@@ -19,7 +19,8 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `POST /v1/tenants/{id}/invites` | tenant admin of `{id}` | Create an invite code (role, uses, lifetime) |
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor; `role` narrows it (the web app asks `role=tenant-admin&limit=2` to know whether the caller is the only admin) |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
-| `POST /v1/invites/{code}/accept` | any valid token | Join the invite's tenant, also as a member of other tenants (one membership per user and tenant, each with its own role); accepting again as a member gives the same membership back |
+| `POST /v1/invites/accept` | any valid token | Join the invite's tenant with the code in the body, also as a member of other tenants (one membership per user and tenant, each with its own role); accepting again as a member gives the same membership back |
+| `POST /v1/invites/{code}/accept` | any valid token | Deprecated: the same with the code in the path, where access logs keep it |
 | `POST /v1/share-joins` | any valid token | Join the organization of a shared market with the link's token (in the body): markets says what the link allows, tenants adds a `trader` membership; a member gets the membership back, a link for members only or for other addresses answers 403, an unknown one 404, markets or the service token for it out of reach 503 |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only and answers `503 shutting_down` from the start of a shutdown |
 
@@ -243,6 +244,14 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 With `APP_ENV=local` the three `AUTH_` settings default to a Keycloak on `http://localhost:8081` (realm `chance`,
 audience `chance`); tokens are verified there too.
 
+## Logs
+
+JSON lines on standard output, those of a request with its correlation, tenant and user ids. Whoever reads an invite
+code can join its tenant, so a request is logged without its query string and without codes: `/v1/invites/:code/accept`,
+and `:hidden` for any other part of a path that has 16 or more characters and is no UUID, since a mistyped address holds
+the code as well (`src/logger.ts`). A proxy in front writes its own access log: a code is safe from that one only in the
+body.
+
 ## Metrics
 
 The service counts and times every request it answers: rate, errors and duration of the HTTP API in the Prometheus
@@ -410,6 +419,9 @@ Traps this service ran into, each handled in the file named. They hold for any s
 - **Fastify answers a path parameter over `maxParamLength` (default 100) with a bare 414** before the schema and the
   error handler run; the limit is set above what a valid id can be encoded to (`src/web/app.ts`). Its other early
   errors reach `frameworkErrors`, not the error handler (`src/web/problems.ts`).
+- **Fastify logs the raw URL of every request**, the ones no route matches too, and at `LOG_LEVEL=trace` the bytes of a
+  request that Node cannot parse (`err.rawPacket`): an own `req` and `err` serializer decide what stays
+  (`src/logger.ts`).
 - **`/\p{Cs}/u` matches half of a surrogate pair only**: JSON can carry `"\ud800"` alone, which PostgreSQL refuses or
   turns into a replacement character; `/\p{Cc}/u` finds NUL, which a `text` column cannot hold at all.
 - **Signal listeners with `process.once`**: after the first signal a second one finds no listener and Node ends the

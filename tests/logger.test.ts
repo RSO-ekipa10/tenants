@@ -17,6 +17,14 @@ describe("the logger", () => {
     expect(JSON.stringify(last())).not.toContain("4711");
   });
 
+  it("logs the error of a request that cannot be parsed without its bytes", () => {
+    const { logger, last } = lines();
+    logger.warn({ err: Object.assign(new Error("Parse Error"), { code: "HPE_INVALID_HEADER_TOKEN", rawPacket: Buffer.from("POST /v1") }) }, "client error");
+
+    expect(last()).toMatchObject({ err: { message: "Parse Error", code: "HPE_INVALID_HEADER_TOKEN" } });
+    expect(last()["err"]).not.toHaveProperty("rawPacket");
+  });
+
   it("logs a thrown value that is no error as it is", () => {
     const { logger, last } = lines();
     logger.warn({ err: "broken" }, "odd");

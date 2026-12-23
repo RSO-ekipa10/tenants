@@ -10,8 +10,8 @@ info:
       organization or none (the web app signs in with the scope `chance-organization:<alias>`). The tenant of a
       tenant-scoped call comes from the token only (claim `organization`), never from the request: a tenant-scoped
       path whose `{id}` is not the token's tenant answers `404`. `POST /v1/tenants`, `GET /v1/me/organizations`,
-      `POST /v1/invites/{code}/accept` and `POST /v1/share-joins` also work with a token without an organization:
-      that is how a user creates, finds and joins the organizations to sign in to.
+      `POST /v1/invites/accept` and `POST /v1/share-joins` also work with a token without an organization: that is
+      how a user creates, finds and joins the organizations to sign in to.
     - The role in an organization is a group of that organization in the identity provider (`tenant-admin` or
       `trader`); tenant roles are never realm roles.
     - Errors are RFC 9457 `application/problem+json` with a machine-readable `code`. A request the HTTP layer refuses
@@ -548,19 +548,108 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /v1/invites/accept:
+    post:
+      tags: [Members]
+      operationId: acceptInviteCode
+      summary: Join a tenant with an invite code
+      description: |
+        Any valid token, with or without an organization. The code comes in the body, never in a path or a query, which
+        access logs keep. The membership, the counted use, the event MemberJoined and an identity-sync item for the
+        user are stored in one transaction; the worker adds the user to the organization and its role group afterwards,
+        so the new tenant shows up in the token only after that (`identityPending`). A member of the invite's tenant
+        who accepts again gets the existing membership back with 200, also when the invite has expired since; no
+        further use is counted, and the invite's role does not change the existing one. The tenant comes from the
+        invite, not from the token. An invite is deleted 30 days after it expired, and from then on its code answers
+        404 to everyone.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptInviteRequest'
+            example:
+              code: Zk3vQ8sT1nYw6RbXc0LdHp5GfMu2JaEi
+      responses:
+        '200':
+          description: The caller is a member of the tenant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AcceptInviteResponse'
+              example:
+                tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                role: trader
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The invite's tenant is suspended (code `tenant_suspended`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:tenant-suspended
+                title: Forbidden
+                status: 403
+                detail: The organization is suspended by the platform operator and takes no new members until it is reactivated
+                instance: /v1/invites/accept
+                code: tenant_suspended
+        '404':
+          description: No invite has this code, or it expired more than 30 days ago (code `invite_not_found`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: urn:chance:problem:invite-not-found
+                title: Not Found
+                status: 404
+                detail: Invite not found
+                instance: /v1/invites/accept
+                code: invite_not_found
+        '410':
+          description: The invite has expired (code `invite_expired`) or is used up (code `invite_used_up`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                invite_expired:
+                  value:
+                    type: urn:chance:problem:invite-expired
+                    title: Gone
+                    status: 410
+                    detail: The invite has expired
+                    instance: /v1/invites/accept
+                    code: invite_expired
+                invite_used_up:
+                  value:
+                    type: urn:chance:problem:invite-used-up
+                    title: Gone
+                    status: 410
+                    detail: The invite is used up
+                    instance: /v1/invites/accept
+                    code: invite_used_up
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /v1/invites/{code}/accept:
     post:
       tags: [Members]
       operationId: acceptInvite
-      summary: Join a tenant with an invite code
+      deprecated: true
+      summary: Join a tenant with an invite code in the path
       description: |
-        Any valid token, with or without an organization. The membership, the counted use, the event MemberJoined and
-        an identity-sync item for the user are stored in one transaction; the worker adds the user to the organization
-        and its role group afterwards, so the new tenant shows up in the token only after that (`identityPending`). A
-        member of the invite's tenant who accepts again gets the existing membership back with 200, also when the
-        invite has expired since; no further use is counted, and the invite's role does not change the existing one.
-        The tenant comes from the invite, not from the token. An invite is deleted 30 days after it expired, and from
-        then on its code answers 404 to everyone.
+        The same as `POST /v1/invites/accept`, which replaces it: access logs keep the path of a request, and a code in
+        it lets whoever reads them join the tenant.
       parameters:
         - name: code
           in: path
@@ -1356,6 +1445,16 @@ components:
           type: string
           format: date-time
           description: When the role last changed; the join time while it never has
+    AcceptInviteRequest:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          description: The invite code as it was shown at creation. Never logged.
+          minLength: 16
+          maxLength: 128
     AcceptInviteResponse:
       type: object
       required: [tenantId, role]
