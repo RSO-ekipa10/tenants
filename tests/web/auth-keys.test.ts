@@ -1,7 +1,6 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Writable } from "node:stream";
 import { createRemoteJWKSet, errors } from "jose";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createLogger } from "../../src/logger.js";
@@ -108,7 +107,7 @@ describe("jose's remote key set against a key server", () => {
     answer = handler;
     const core = createCore();
     const app = buildApp({
-      logger: createLogger("silent", new Writable({ write: (_chunk, _encoding, done) => done() })),
+      logger: createLogger("silent", "test"),
       useCases: core.useCases,
       auth: {
         issuer: ISSUER,

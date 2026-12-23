@@ -56,7 +56,7 @@ beforeAll(async () => {
   const deps: UseCaseDeps = { store, clock: new TestClock(), ids: new SequentialIds(), logger };
   keys = await createTestKeys();
   app = buildApp({
-    logger: createLogger("silent"),
+    logger: createLogger("silent", "test"),
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey: keys.getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
     health: { ping: () => store.ping(), isDraining: () => false },
     useCases: {

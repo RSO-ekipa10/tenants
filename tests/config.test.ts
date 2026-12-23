@@ -111,6 +111,11 @@ describe("loadConfig", () => {
     });
   });
 
+  it("takes the version the image was built with, and calls an empty one unknown", () => {
+    expect(loadConfig({ ...production, SERVICE_VERSION: "4f2e1b3" }).version).toBe("4f2e1b3");
+    for (const env of [production, { ...production, SERVICE_VERSION: "" }]) expect(loadConfig(env).version).toBe("unknown");
+  });
+
   it("rejects bad values without printing them", () => {
     const problems = problemsOf({ ...production, PORT: "99999", LOG_LEVEL: "loud", STREAM_MAX_AGE_DAYS: "0", KEYCLOAK_TIMEOUT_MS: "99", MARKETS_TIMEOUT_MS: "60001" });
     expect(problems).toEqual([

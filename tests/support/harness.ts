@@ -199,7 +199,7 @@ export async function createHarness(
     },
   });
   const app = buildApp({
-    logger: createLogger(logLevel, sink),
+    logger: createLogger(logLevel, "test", sink),
     useCases: core.useCases,
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
     health: { ping: () => core.store.ping(), isDraining: () => draining },

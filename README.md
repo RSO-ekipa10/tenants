@@ -207,6 +207,7 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug` or `trace` |
+| `SERVICE_VERSION` | `unknown` | no | The running version, in every log line (`version`) and in the metric `service_info`. The image sets it itself, from its build argument `VERSION` (the commit) |
 | `DATABASE_URL` | required | yes | `postgres://` connection string of the service's own database; without it (local only) the data stays in memory |
 | `DATABASE_POOL_MAX` | `5` | no | Connections in the pool (1 to 50) |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `5000` | no | The longest one statement may take, waits for a row lock included (100 to 60000); migrations have no limit |
@@ -265,6 +266,7 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
 | `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
 | `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` (not in use) |
 | `db_pool_waiting_clients` | gauge | none |
+| `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |
 | `tenants_created_total` | counter | none |
 | `tenant_creation_refused_total` | counter | `reason`: `email_not_verified`, `tenant_creation_paused`, `tenant_creation_busy`, `tenant_limit_reached` or `slug_taken` |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |

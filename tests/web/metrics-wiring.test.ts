@@ -3,8 +3,8 @@ import type { FastifyRequest } from "fastify";
 import { describe, expect, it } from "vitest";
 import { tenantOfRequest } from "../../src/web/auth.js";
 
-// No test starts src/main.ts (it listens on ports and ends the process), so what only it decides about the metrics
-// is read from its text: where the tenant label comes from, the port of the listener, and that the listener closes.
+// tests/outages.test.ts starts src/main.ts but never scrapes it, so what only it decides about the metrics is read from
+// its text: where the tenant and the version come from, the port of the listener, and that the listener closes.
 
 const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8").replace(/\s+/g, " ");
 
@@ -27,8 +27,8 @@ describe("tenantOfRequest", () => {
 });
 
 describe("src/main.ts", () => {
-  it("labels the tenant with tenantOfRequest, reports the store's pool and hands the metrics to the application", () => {
-    expect(main).toContain("const metrics = createMetrics({ tenantOf: tenantOfRequest, pool: pool ?? undefined });");
+  it("labels the tenant with tenantOfRequest, reports the version and the store's pool and hands the metrics to the application", () => {
+    expect(main).toContain("const metrics = createMetrics({ tenantOf: tenantOfRequest, version: config.version, pool: pool ?? undefined });");
     // The pool that is reported is the one the store works on.
     expect(main).toMatch(/pool = createPool\(config\.databaseUrl, config\.databasePoolMax, config\.databaseStatementTimeoutMs\);.*store = new PostgresStore\(pool\);/);
     expect(main).toMatch(/buildApp\(\{ logger, metrics, /);
