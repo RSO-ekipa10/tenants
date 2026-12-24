@@ -8,6 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type * as KeycloakModule from "../src/adapters/keycloak/keycloak-identity-provider.js";
 import { shareToken } from "./support/fake-markets.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "./support/tokens.js";
+import { startTraceStore } from "./support/traces.js";
 
 // src/main.ts as it runs, with neighbours that fail: what the modules do is tested next to them, and here that the
 // service really uses them, with the settings it was given. No Docker: the neighbours are small servers of this file, and
@@ -111,7 +112,7 @@ async function freePort(): Promise<string> {
 const json = (response: ServerResponse, body: unknown) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
 const hang: Answer = () => undefined;
 
-const EVERY_SETTING = ["DATABASE_URL", "NATS_URL", "KEYCLOAK_URL", "KEYCLOAK_REALM", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET", "MARKETS_BASE_URL", "MARKETS_ADMISSION_CLIENT_ID", "MARKETS_ADMISSION_CLIENT_SECRET"];
+const EVERY_SETTING = ["DATABASE_URL", "NATS_URL", "KEYCLOAK_URL", "KEYCLOAK_REALM", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET", "MARKETS_BASE_URL", "MARKETS_ADMISSION_CLIENT_ID", "MARKETS_ADMISSION_CLIENT_SECRET", "OTEL_EXPORTER_OTLP_ENDPOINT"];
 
 describe("the running service while its neighbours fail", () => {
   let keys: Awaited<ReturnType<typeof createTestKeys>>;
@@ -257,6 +258,36 @@ describe("the running service while its neighbours fail", () => {
     const calls = () => identity.asked.filter(({ path }) => path.startsWith("/admin/"));
     await vi.waitFor(() => expect(calls().filter(leftSoon).length).toBeGreaterThan(1), PATIENT);
     expect(await ask("/v1/me/organizations")).toMatchObject({ status: 200 });
+  });
+
+  it("goes on, and ends in time, while the store for its traces hangs", async () => {
+    const [identity, store] = [await identityProvider(), await neighbour(hang)];
+    const ask = await start({ AUTH_JWKS_URL: `${identity.url}/certs`, OTEL_EXPORTER_OTLP_ENDPOINT: store.url });
+
+    expect(await ask("/v1/tenants", { name: "Acme", slug: "acme" })).toMatchObject({ status: 201 });
+    await vi.waitFor(() => expect(store.asked).toEqual([expect.objectContaining({ path: "/v1/traces" })]), PATIENT);
+    expect(await ask("/v1/me/organizations")).toMatchObject({ status: 200 });
+    // The cleanup sends SIGTERM and wants exit code 0.
+  });
+
+  it("sends the traces of its requests and of the identity sync to OTEL_EXPORTER_OTLP_ENDPOINT", async () => {
+    const store = await startTraceStore();
+    cleanups.push(() => store.close());
+    const identity = await identityProvider((_request, response) => response.writeHead(403).end("{}"));
+    const ask = await start({ AUTH_JWKS_URL: `${identity.url}/certs`, ...keycloakAt(identity.url), OTEL_EXPORTER_OTLP_ENDPOINT: store.url, SERVICE_VERSION: "c0ffee" });
+    expect(await ask("/v1/tenants", { name: "Acme", slug: "acme" })).toMatchObject({ status: 201 });
+
+    const named = (name: string) => store.spans().find((span) => span.name === name);
+    await vi.waitFor(() => expect([named("POST /v1/tenants"), named("identity-sync tenant")]).not.toContain(undefined), PATIENT);
+
+    const [request, sync] = [named("POST /v1/tenants"), named("identity-sync tenant")];
+    const callsOf = (parent: typeof request) => store.spans().filter((span) => span.kind === "client" && span.parentSpanId === parent?.spanId);
+    // The signing keys, for the first token.
+    expect(callsOf(request).map(({ name }) => name)).toEqual(["GET 127.0.0.1"]);
+    // The admin API, which refuses. The service token came with the item before, the member's.
+    expect(callsOf(sync).map(({ name, failed }) => [name, failed])).toEqual([["GET 127.0.0.1", true]]);
+    expect(sync).toMatchObject({ parentSpanId: null, failed: true });
+    expect(store.resources()).toContainEqual(expect.objectContaining({ "service.name": "tenants", "service.version": "c0ffee" }));
   });
 });
 

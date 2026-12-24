@@ -14,6 +14,8 @@ import { PostgresStore, createMigrationPool, createPool } from "./adapters/postg
 import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { DAY_MS } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
+import { inSpan } from "./adapters/tracing/span.js";
+import { startTracing } from "./adapters/tracing/tracing.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
@@ -72,6 +74,7 @@ async function main(): Promise<void> {
   }
   const logger = createLogger(config.logLevel, config.version);
   logger.info({ appEnv: config.appEnv }, "Starting tenants");
+  const tracing = await startTracing({ service: "tenants", version: config.version, endpoint: config.tracesEndpoint, tenantOf: tenantOfRequest, logger });
 
   let store: Store;
   let pool: pg.Pool | null = null;
@@ -120,6 +123,7 @@ async function main(): Promise<void> {
   const app = buildApp({
     logger,
     metrics,
+    tracing,
     tenantCreation: createTenantCreationCounters(metrics.registry),
     isUnavailable: databaseUnavailable,
     load: config.load,
@@ -150,9 +154,11 @@ async function main(): Promise<void> {
   });
   // Background loops: the relay publishes the outbox, the worker makes the identity provider follow the database.
   const relay = new OutboxRelay({ store, publisher, clock: systemClock, logger, pollMs: config.outboxPollMs, retentionMs });
+  const reconcile = new ReconcileIdentity({ store, identity });
   const identitySync = new IdentitySyncWorker({
     queue: store,
-    reconcile: new ReconcileIdentity({ store, identity }),
+    // A trace of its own for each item: one item may stand for the changes of several requests.
+    reconcile: { execute: (item) => inSpan(`identity-sync ${item.kind}`, {}, () => reconcile.execute(item)) },
     clock: systemClock,
     logger,
     pollMs: config.identitySyncPollMs,
@@ -175,6 +181,8 @@ async function main(): Promise<void> {
         { name: "identity sync", run: () => identitySync.stop() },
         { name: "NATS", run: async () => nats?.close() },
         { name: "database pool", run: async () => pool?.end() },
+        // Last, with the spans of all of the above.
+        { name: "traces", run: () => tracing.stop() },
       ],
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },

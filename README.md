@@ -207,7 +207,8 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug` or `trace` |
-| `SERVICE_VERSION` | `unknown` | no | The running version, in every log line (`version`) and in the metric `service_info`. The image sets it itself, from its build argument `VERSION` (the commit) |
+| `SERVICE_VERSION` | `unknown` | no | The running version, in every log line (`version`), in the metric `service_info` and in the traces. The image sets it itself, from its build argument `VERSION` (the commit) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP. Without it none are sent (see "Traces") |
 | `DATABASE_URL` | required | yes | `postgres://` connection string of the service's own database; without it (local only) the data stays in memory |
 | `DATABASE_POOL_MAX` | `5` | no | Connections in the pool (1 to 50) |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `5000` | no | The longest one statement may take, waits for a row lock included (100 to 60000); migrations have no limit |
@@ -293,6 +294,30 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
   `service.port`. With `networkPolicy.enabled`, only the namespace `networkPolicy.metrics.namespace` (`monitoring`)
   reaches the port.
 
+## Traces
+
+A trace shows one request on its way through the services and where its time went. The service takes part with
+OpenTelemetry (ADR-072); the folder [`src/adapters/tracing`](src/adapters/tracing/tracing.ts) is the same in every Node
+service of the platform.
+
+| Span | Made for | Attributes besides the status |
+|---|---|---|
+| `POST /v1/invites/:code/accept` | each request, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, a path parameter that is too long, a request while the service closes) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of the checked token) |
+| `POST markets` | each attempt of a call to Keycloak or markets | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
+| `identity-sync tenant`, `identity-sync member` | each item of the identity sync, a trace of its own | none |
+
+- **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
+  Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
+  goes on to Keycloak and markets, so the service leaves no hole between two others.
+- **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag).
+- **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
+  the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over, with the number of
+  spans in the batches that were lost.
+- **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message. No span
+  has a URL, a header, a user id or anything else a caller wrote: the paths hold invite codes and user ids. The ready-made
+  instrumentations record all of these by themselves, which is why the few hooks here are the service's own.
+- **No span** for the probes, for `/metrics` and for the polls of the background loops.
+
 ## Shutdown
 
 On SIGTERM (Kubernetes) or SIGINT the service stops in two parts, so a rolling update fails no request that was already
@@ -303,7 +328,7 @@ on its way:
    Service's endpoints.
 2. **Close.** It stops taking connections and finishes the requests in flight, closes the metrics listener, then stops
    the outbox relay and the identity-sync worker (each finishes the batch or item it is on), closes NATS and the
-   database pool, and exits with `0`. A step that fails, or closing that takes more than 10 s after the delay, exits
+   database pool, sends the last traces, and exits with `0`. A step that fails, or closing that takes more than 10 s after the delay, exits
    with `1`.
 
 A second signal changes nothing. The chart's `terminationGracePeriodSeconds: 30` leaves room for the longest delay
@@ -319,8 +344,9 @@ npm run build
 APP_ENV=local npm start
 ```
 
-That keeps everything in memory, only logs the events and keeps the organizations in a fake identity provider. With the PostgreSQL 18 and the NATS of `compose.yaml` the
-data survives a restart and the events reach the stream; the migrations in `migrations/` run at start:
+That keeps everything in memory, only logs the events and keeps the organizations in a fake identity provider. With the
+PostgreSQL 18 and the NATS of `compose.yaml` the data survives a restart and the events reach the stream; the migrations in
+`migrations/` run at start:
 
 ```bash
 docker compose up -d
@@ -344,8 +370,8 @@ The pipeline runs the integration tests on every pull request too, except for th
 `KEYCLOAK_TEST_ADMIN_USERNAME` and `KEYCLOAK_TEST_ADMIN_PASSWORD` (the bootstrap admin, which makes a test user) are
 set; `identity/compose.yaml` has the local values. It removes what it created, and fails when it cannot.
 
-`tests/outages.test.ts` starts the service itself (`src/main.ts`) while the identity provider, markets or the database
-hang, fail or are gone: small servers on local ports, so it needs no Docker. It is the test that notices a limit nobody
+`tests/outages.test.ts` starts the service itself (`src/main.ts`) while the identity provider, markets, the database or the
+store for the traces hang, fail or are gone: small servers on local ports, so it needs no Docker. It is the test that notices a limit nobody
 switched on or a setting that never arrives.
 
 The web tests sign real tokens with a key pair made at start and run the whole application with `app.inject`, so the
@@ -364,7 +390,7 @@ would notice that Prometheus has stopped scraping.
 |---|---|---|
 | `src/domain` | Entities, rules and event builders, no I/O | nothing outside the domain |
 | `src/usecases` | One class per use case, the ports (interfaces); `ReconcileIdentity` runs in the worker, never in a request | the domain |
-| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the markets client, the metrics module, the clock and the id generator | use cases and domain |
+| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the markets client, the metrics and the tracing module, the clock and the id generator | use cases and domain |
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |

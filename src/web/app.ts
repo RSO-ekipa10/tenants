@@ -1,5 +1,5 @@
 import Fastify from "fastify";
-import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance, FastifyServerOptions } from "fastify";
 import type { Logger as PinoLogger } from "pino";
 import { v7 as uuidv7 } from "uuid";
 import { authenticate, tenantOfRequest } from "./auth.js";
@@ -24,6 +24,8 @@ export interface WebDeps {
   health: HealthChecks;
   /** Records the request metrics; left out, the application records none (most tests). */
   metrics?: { attach(app: FastifyInstance): void };
+  /** Traces the requests; optional like the metrics. */
+  tracing?: { fastifyOptions: Pick<FastifyServerOptions, "childLoggerFactory" | "logController">; attach(app: FastifyInstance): void };
   /** Counts created tenants and refusals; optional like the request metrics. */
   tenantCreation?: TenantCreationRecorder;
   /** Whether an error of a use case is the store out of reach or too busy: a 503 then, not a 500. */
@@ -58,6 +60,7 @@ const MAX_PARAM_LENGTH = 12 * USER_ID_MAX_LENGTH;
 export function buildApp(deps: WebDeps): FastifyInstance {
   const logger: FastifyBaseLogger = deps.logger;
   const app: FastifyInstance = Fastify({
+    ...deps.tracing?.fastifyOptions,
     loggerInstance: logger,
     genReqId: () => uuidv7(),
     exposeHeadRoutes: false,
@@ -75,6 +78,9 @@ export function buildApp(deps: WebDeps): FastifyInstance {
 
   app.decorateRequest("auth", null);
   app.decorateRequest("correlationId", "");
+
+  // Before every other hook: what they do belongs to the trace too.
+  deps.tracing?.attach(app);
 
   // The caller's correlation id when it is acceptable, a new one otherwise; it goes back in the answer and into
   // every log line of the request.
