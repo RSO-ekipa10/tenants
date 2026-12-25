@@ -144,6 +144,20 @@ describe("the span of a request", () => {
     expect(traces.raw()).not.toMatch(/uuid|example\.com/);
   });
 
+  it("does not fail with a 5xx that was meant, and still has its status", async () => {
+    const traces = await store();
+    const { ask, stop } = await traced(traces.url, undefined, { refusedOnPurpose: ({ headers }) => headers["x-test-refused"] !== undefined });
+
+    await ask("/v1/broken", { headers: { "x-test-refused": "yes" } });
+    await ask("/v1/broken");
+    await stop();
+
+    expect(traces.spans().map(({ failed, attributes }) => [failed, attributes["http.response.status_code"], attributes["error.type"]])).toEqual([
+      [false, 500, undefined],
+      [true, 500, "500"],
+    ]);
+  });
+
   it("is named by its method alone when no route matches", async () => {
     const traces = await store();
     const { ask, stop } = await traced(traces.url);

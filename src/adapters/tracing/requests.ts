@@ -25,29 +25,32 @@ export interface RequestTracing {
  * anything that arrives while it closes. It makes a logger for those too and tells its log controller about them, so the
  * spans start with the one and end with the other.
  */
-export function traceRequests(tenantOf: (request: FastifyRequest) => string | null | undefined): RequestTracing {
+export function traceRequests(
+  tenantOf: (request: FastifyRequest) => string | null | undefined,
+  refusedOnPurpose: (request: FastifyRequest) => boolean = () => false,
+): RequestTracing {
   // By the raw request and by its logger, which is all that the refusal of a closing server hands on.
   const traced = new WeakMap<IncomingMessage | FastifyBaseLogger, { span: Span; own: Context }>();
 
-  // Asked for in an event listener, where an error would end the process.
-  const tenant = (request: FastifyRequest): string | null | undefined => {
+  // Asked in an event listener, where an error would end the process.
+  const about = <T>(request: FastifyRequest, ask: (request: FastifyRequest) => T): T | null => {
     try {
-      return tenantOf(request);
+      return ask(request);
     } catch {
       return null;
     }
   };
 
-  const answered = (span: Span, status: number): void => {
+  const answered = (span: Span, status: number, onPurpose = false): void => {
     span.setAttribute("http.response.status_code", status);
     // A 4xx is the caller's error, not the service's.
-    if (status >= 500) markFailed(span, String(status));
+    if (status >= 500 && !onPurpose) markFailed(span, String(status));
   };
 
   const finish = (span: Span, request: FastifyRequest, reply: FastifyReply): void => {
-    const tenantId = tenant(request);
+    const tenantId = about(request, tenantOf);
     if (tenantId) span.setAttribute("tenant.id", tenantId);
-    if (reply.raw.writableEnded) answered(span, reply.statusCode);
+    if (reply.raw.writableEnded) answered(span, reply.statusCode, about(request, refusedOnPurpose) === true);
     // The caller hung up before the answer was out.
     else markFailed(span, "aborted");
     span.end();
