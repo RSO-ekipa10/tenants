@@ -1,13 +1,15 @@
 import { once } from "node:events";
 import { connect } from "node:net";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import type { InjectOptions } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMetrics } from "../../src/adapters/metrics/metrics.js";
 import { inSpan } from "../../src/adapters/tracing/span.js";
 import { startTracing } from "../../src/adapters/tracing/tracing.js";
 import type { Tracing } from "../../src/adapters/tracing/tracing.js";
 import { tenantOfRequest } from "../../src/web/auth.js";
 import { RecordingLogger, TEST_LIMITS, caller, createHarness } from "../support/harness.js";
+import { requestsCounted, scraped } from "../support/metrics.js";
 import { startTraceStore } from "../support/traces.js";
 
 // The traces of the whole application, wired the way src/main.ts wires them.
@@ -123,6 +125,45 @@ describe("the traces of the application", () => {
     expect(others).toEqual([]);
     const line = h.logLines.find((written) => written.includes("server is closing"));
     expect(JSON.parse(line ?? "")).toMatchObject({ trace_id: TRACE, span_id: span?.spanId });
+  });
+
+  it("say the same as the metrics about answered requests and about clients that hung up", async () => {
+    const metrics = createMetrics({ tenantOf: tenantOfRequest, version: "test" });
+    const both = await createHarness(TEST_LIMITS, { tracing, metrics });
+    let answer = (): void => undefined;
+    const waiting = new Promise<void>((resolve) => (answer = resolve));
+    vi.spyOn(both.useCases.getMe, "execute").mockImplementation(() => waiting.then(() => Promise.reject(new Error("over"))));
+    const creating = vi.spyOn(both.useCases.createTenant, "execute").mockImplementation(() => waiting.then(() => Promise.reject(new Error("over"))));
+    await both.app.listen({ host: "127.0.0.1", port: 0 });
+    const { authorization } = await both.bearer(creator);
+    const send = (head: string, body = ""): Socket => {
+      const socket = connect((both.app.server.address() as AddressInfo).port, "127.0.0.1");
+      socket.write(`${head} HTTP/1.1\r\nhost: x\r\nauthorization: ${authorization}\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\n\r\n${body}`);
+      return socket;
+    };
+
+    const givenUp = [send("GET /v1/me"), send("POST /v1/tenants", JSON.stringify({ name: "Acme", slug: "acme" }))];
+    await vi.waitFor(() => expect(creating).toHaveBeenCalled());
+    await vi.waitFor(() => expect(both.logLines.filter((line) => line.includes("incoming request"))).toHaveLength(2));
+    givenUp.forEach((socket) => socket.destroy());
+    await vi.waitFor(async () => expect(await requestsCounted(metrics.registry)).toBe(2));
+    await both.app.inject({ method: "GET", url: "/v1/me" });
+    answer();
+    await both.app.close();
+    await tracing.stop();
+
+    const ends = store.spans().map(({ name, attributes, failed }) => [name, attributes["http.response.status_code"] ?? attributes["error.type"], failed]);
+    expect(ends.sort()).toEqual([
+      ["GET /v1/me", 401, false],
+      ["GET /v1/me", "aborted", true],
+      ["POST /v1/tenants", "aborted", true],
+    ]);
+    const counted = (await scraped(metrics.registry, "http_requests_total")).map(({ labels, value }) => [`${labels["method"]} ${labels["route"]}`, labels["status_code"], value]);
+    expect(counted.sort()).toEqual([
+      ["GET /v1/me", "401", 1],
+      ["GET /v1/me", "499", 1],
+      ["POST /v1/tenants", "499", 1],
+    ]);
   });
 
   it("go on with the events of the request, published later by the relay, and through the message's header to whoever reads it", async () => {
