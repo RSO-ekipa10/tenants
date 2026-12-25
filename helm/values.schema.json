@@ -3,7 +3,7 @@
   "title": "Values of the tenants chart",
   "type": "object",
   "additionalProperties": false,
-  "required": ["image", "replicaCount", "service", "metrics", "existingSecret", "env", "resources", "probes", "networkPolicy", "smokeTest"],
+  "required": ["image", "replicaCount", "service", "metrics", "tracing", "existingSecret", "env", "resources", "probes", "networkPolicy", "smokeTest"],
   "properties": {
     "image": {
       "type": "object",
@@ -40,6 +40,15 @@
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
       }
     },
+    "tracing": {
+      "type": "object",
+      "description": "The base address the traces are sent to with OTLP over HTTP, without /v1/traces and without credentials (it ends up in the ConfigMap); empty sends none.",
+      "additionalProperties": false,
+      "required": ["endpoint"],
+      "properties": {
+        "endpoint": { "type": "string", "pattern": "^(https?://[^\\s@]+)?$" }
+      }
+    },
     "existingSecret": {
       "type": "string",
       "description": "The Secret with the secret settings; the pipeline makes it from TENANTS_ENV.",
@@ -48,10 +57,12 @@
     },
     "env": {
       "type": "object",
-      "description": "Non-secret settings only, rendered into the ConfigMap; secrets belong in the Secret of existingSecret, and the two ports have values of their own.",
+      "description": "Non-secret settings only, rendered into the ConfigMap. Secrets belong in the Secret of existingSecret, the two ports and the address of the traces have values of their own, and the image itself says which version it is.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
-        "not": { "enum": ["DATABASE_URL", "KEYCLOAK_CLIENT_SECRET", "MARKETS_ADMISSION_CLIENT_SECRET", "PORT", "METRICS_PORT"] }
+        "not": {
+          "enum": ["DATABASE_URL", "KEYCLOAK_CLIENT_SECRET", "MARKETS_ADMISSION_CLIENT_SECRET", "PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION"]
+        }
       },
       "additionalProperties": { "type": "string" }
     },

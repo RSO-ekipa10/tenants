@@ -328,6 +328,9 @@ service of the platform.
   themselves, and the one for `pg` needs a loader hook in an ES module, which is why the few hooks here are the service's
   own.
 - **No span** for the probes, for `/metrics` and for the polls of the background loops.
+- **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. The NetworkPolicy limits only who comes in, so sending needs no rule here;
+  the store may need one that lets this namespace in.
 
 ## Shutdown
 
@@ -391,9 +394,9 @@ registered that `contracts/openapi.yaml` does not list (or the other way round),
 schema the contract gives it, or when an event that the use cases write does not match `contracts/asyncapi.yaml`.
 
 Two things that no test runs are checked by their text. `tests/web/metrics-wiring.test.ts` reads the metrics lines of
-`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart's files for the metrics port: the
-chart lints and renders without the scrape annotations, the port name or the NetworkPolicy rule, and nothing else
-would notice that Prometheus has stopped scraping.
+`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart's files for the metrics port and the
+address of the traces: the chart lints and renders without the scrape annotations, the port name, the NetworkPolicy rule
+or the variable, and nothing else would notice that Prometheus has stopped scraping or that the traces go nowhere.
 
 ## Layout (Clean Architecture)
 
