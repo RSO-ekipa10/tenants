@@ -204,8 +204,14 @@ Settings come from environment variables; the service refuses to start with a me
 missing or invalid. In Kubernetes the non-secret ones come from the chart's ConfigMap and the secret ones from the
 Secret `tenants-env`, which the pipeline makes from the organization secret `TENANTS_ENV`.
 
+The settings marked secret can come from files instead (ADR-064): with `SECRETS_DIR` set, every file in that directory
+is a setting, its name the variable and its content the value, without a line break at the end. A file wins over a
+variable of the same name. The files are read at start only. A directory or a file that cannot be read stops the start.
+[`src/secret-files.ts`](src/secret-files.ts) does this and is the same in every Node service of the platform.
+
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
+| `SECRETS_DIR` | none | no | The directory with the secret settings as files, one per key; without it all settings come from the environment, as in a local run |
 | `APP_ENV` | `production` | no | `local` allows in-memory replacements for the database, NATS and the identity provider |
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
@@ -417,6 +423,7 @@ or the variable, and nothing else would notice that Prometheus has stopped scrap
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |
+| `src/config.ts`, `src/secret-files.ts` | The settings: read and checked once at start | the defaults that adapters define |
 | `src/shutdown.ts` | The shutdown: drain, delay, the closing steps in order, the hard limit; its steps come in from `main.ts`, so it is tested with fake timers | the logger port |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 

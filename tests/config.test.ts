@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfigError, MAX_SHUTDOWN_DELAY_MS, loadConfig } from "../src/config.js";
 
 // Every setting production requires.
@@ -259,6 +262,56 @@ describe("loadConfig", () => {
   it("takes a NATS URL with nats:// or tls:// only", () => {
     expect(loadConfig({ ...production, NATS_URL: "tls://nats.example:4222" }).natsUrl).toBe("tls://nats.example:4222");
     expect(problemsOf({ ...production, NATS_URL: "http://nats:4222" })).toEqual([expect.stringContaining("NATS_URL must be a URL starting with nats:// or tls://")]);
+  });
+});
+
+describe("SECRETS_DIR", () => {
+  const SECRET_KEYS = ["DATABASE_URL", "KEYCLOAK_CLIENT_SECRET", "MARKETS_ADMISSION_CLIENT_SECRET"] as const;
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "tenants-secrets-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("gives the secrets of its files, the other settings come from the environment", () => {
+    const variables: NodeJS.ProcessEnv = { ...production, SECRETS_DIR: dir };
+    for (const key of SECRET_KEYS) {
+      writeFileSync(join(dir, key), `${production[key]}\n`);
+      delete variables[key];
+    }
+
+    expect(loadConfig(variables)).toEqual(loadConfig(production));
+  });
+
+  it("puts a file before a variable of the same name", () => {
+    writeFileSync(join(dir, "DATABASE_URL"), "postgres://tenants:rotated@db:5432/tenants");
+
+    expect(loadConfig({ ...production, SECRETS_DIR: dir }).databaseUrl).toBe("postgres://tenants:rotated@db:5432/tenants");
+  });
+
+  it("is one more problem when it is not there or a file in it cannot be read, beside all the others", () => {
+    const missing = join(dir, "missing");
+    expect(problemsOf({ ...production, SECRETS_DIR: missing, PORT: "0" })).toEqual([
+      `SECRETS_DIR: the directory ${missing} cannot be read (ENOENT)`,
+      "PORT must be an integer from 1 to 65535",
+    ]);
+
+    symlinkSync("nowhere", join(dir, "DATABASE_URL"));
+    expect(problemsOf({ ...production, SECRETS_DIR: dir })).toEqual([`SECRETS_DIR: the file ${join(dir, "DATABASE_URL")} cannot be read (ENOENT)`]);
+  });
+
+  it("does not show the value of a file that is no valid setting", () => {
+    writeFileSync(join(dir, "DATABASE_URL"), "mysql://tenants:file-secret@db/tenants");
+
+    const problems = problemsOf({ ...production, SECRETS_DIR: dir });
+    expect(problems).toEqual(["DATABASE_URL must be a URL starting with postgres:// or postgresql://"]);
+  });
+
+  it("names what is missing when the Secret is, and its directory therefore empty", () => {
+    const { DATABASE_URL: _url, ...withoutDatabase } = production;
+    expect(problemsOf({ ...withoutDatabase, SECRETS_DIR: dir })).toEqual([expect.stringContaining("DATABASE_URL is required")]);
   });
 });
 
