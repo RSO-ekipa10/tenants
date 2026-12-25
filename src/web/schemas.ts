@@ -54,9 +54,6 @@ const invite = {
 
 const tenantListItem = { type: "object", properties: { ...tenant.properties, memberCount: { type: "integer" } } } as const;
 
-const inviteCode = { type: "string", minLength: 16, maxLength: 128 } as const;
-const joinedTenant = { type: "object", properties: { tenantId: uuid, role } } as const;
-
 const member = {
   type: "object",
   properties: { userId: text, role, joinedAt: dateTime },
@@ -176,12 +173,13 @@ export const schemas = {
     },
   },
   acceptInviteCode: {
-    body: { type: "object", additionalProperties: false, required: ["code"], properties: { code: inviteCode } },
-    response: { 200: joinedTenant, ...errorResponses },
-  },
-  acceptInvite: {
-    params: { type: "object", required: ["code"], properties: { code: inviteCode } },
-    response: { 200: joinedTenant, ...errorResponses },
+    body: {
+      type: "object",
+      additionalProperties: false,
+      required: ["code"],
+      properties: { code: { type: "string", minLength: 16, maxLength: 128 } },
+    },
+    response: { 200: { type: "object", properties: { tenantId: uuid, role } }, ...errorResponses },
   },
   health: {
     response: { 200: { type: "object", properties: { status: text } }, ...errorResponses },

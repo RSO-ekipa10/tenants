@@ -210,10 +210,6 @@ const cases: Record<string, () => Promise<void>> = {
     await joinsOnlyA("guest", (code) => ["/v1/invites/accept", { code }]);
   },
 
-  async acceptInvite() {
-    await joinsOnlyA("path-guest", (code) => [`/v1/invites/${code}/accept`]);
-  },
-
   async joinByShareLink() {
     markets.links.set(shareToken(1), { linkType: "everyone", tenantId: A, marketId: MARKET });
     markets.links.set(shareToken(2), { linkType: "members", tenantId: A, marketId: MARKET });

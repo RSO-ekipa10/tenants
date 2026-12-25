@@ -241,9 +241,9 @@ describe("creating and listing tenants", () => {
     const reactivate = await call("POST", "/v1/tenants/00000000-0000-7000-8000-0000000000fe/reactivate", { token: PLATFORM, body: { pad: "x".repeat(17 * 1024) } });
     expect(reactivate).toMatchObject({ status: 413, body: { code: "payload_too_large" } });
     expectContract("/v1/tenants/{id}/reactivate", "post", reactivate);
-    const formAccept = await call("POST", `/v1/invites/${"x".repeat(16)}/accept`, { token: CREATOR, body: "a=b", headers: { "content-type": "application/x-www-form-urlencoded" } });
+    const formAccept = await call("POST", "/v1/invites/accept", { token: CREATOR, body: "a=b", headers: { "content-type": "application/x-www-form-urlencoded" } });
     expect(formAccept).toMatchObject({ status: 415, body: { code: "unsupported_media_type" } });
-    expectContract("/v1/invites/{code}/accept", "post", formAccept);
+    expectContract("/v1/invites/accept", "post", formAccept);
   });
 
   it("answers a method that a path does not have like an unknown path", async () => {
@@ -429,21 +429,12 @@ describe("a tenant's own endpoints", () => {
     expectContract("/v1/invites/accept", "post", usedUp);
   });
 
-  it("answers a code in the path like the same code in the body", async () => {
-    const single = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin() });
-    for (const [code, sub, status] of [
-      [single.body?.["code"], "path-1", 200],
-      [single.body?.["code"], "path-1", 200],
-      [single.body?.["code"], "path-2", 410],
-      ["this-code-was-never-issued", "path-2", 404],
-      ["short", "path-2", 400],
-    ] as const) {
-      const inPath = await call("POST", `/v1/invites/${code}/accept`, { token: { sub } });
-      const inBody = await accept(code, { sub });
-      expect(inPath.status, `${code} of ${sub}`).toBe(status);
-      expect({ ...inPath.body, instance: null }).toEqual({ ...inBody.body, instance: null });
-      expectContract("/v1/invites/{code}/accept", "post", inPath);
-    }
+  it("takes no code in the path", async () => {
+    const invite = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin() });
+
+    const inPath = await call("POST", `/v1/invites/${invite.body?.["code"]}/accept`, { token: { sub: "path-1" } });
+
+    expect(inPath).toMatchObject({ status: 404, body: { code: "not_found" } });
   });
 
   it("lets a member of one tenant join another, and answers a repeat the same", async () => {
