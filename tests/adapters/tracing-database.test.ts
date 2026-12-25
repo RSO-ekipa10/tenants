@@ -19,6 +19,7 @@ describe("describeStatement", () => {
     ["DELETE FROM shared.outbox WHERE published_at < $1", "DELETE", "shared.outbox"],
     ["SELECT t.*, (SELECT count(*)::int FROM shared.memberships m WHERE m.tenant_id = t.id) AS members FROM shared.tenants t", "SELECT", "shared.tenants"],
     ["SELECT count(*)::int AS count FROM shared.tenants", "SELECT", "shared.tenants"],
+    ["-- What comes from the tenant's rows.\nCREATE TABLE things (id uuid);\n-- Taken from it.\nCREATE INDEX things_idx ON things (id);", "CREATE", null],
     ["COMMIT", "COMMIT", null],
     ["SELECT 1", "SELECT", null],
     ["SELECT 'a mail from ana@example.com'", "SELECT", null],

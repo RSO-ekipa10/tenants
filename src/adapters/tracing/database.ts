@@ -7,11 +7,11 @@ const SYSTEM: Attributes = { "db.system.name": "postgresql" };
 
 /**
  * What a statement does and to which table, or which function it calls: "INSERT shared.outbox", "SELECT set_config",
- * "COMMIT". Literals and whatever stands in parentheses go first, so that neither a value nor the table of a subquery
- * ends up as the name.
+ * "COMMIT". Comments, literals and whatever stands in parentheses go first, so that neither a word of a migration's text
+ * nor a value nor the table of a subquery ends up as the name.
  */
 export function describeStatement(sql: string): { name: string; operation: string; table: string | null } {
-  let outer = sql.replace(/'[^']*'/g, "");
+  let outer = sql.replace(/--.*$/gm, "").replace(/'[^']*'/g, "");
   const called = /^\s*select\s+([a-z_]\w*)\s*\(/i.exec(outer)?.[1];
   for (let before = ""; before !== outer; ) {
     before = outer;
