@@ -84,12 +84,20 @@ async function acmeWithAdmins(deps: UseCaseDeps, ...admins: string[]) {
   return { tenant, change: new ChangeMemberRole(deps) };
 }
 
+const MIGRATIONS = [
+  "001_init.sql",
+  "002_identity_sync.sql",
+  "003_several_memberships.sql",
+  "004_tenant_creation_limits.sql",
+  "005_tenant_suspension.sql",
+  "006_row_level_security.sql",
+  "007_outbox_traceparent.sql",
+];
+
 describe("migrations", () => {
   it("record what they applied and apply nothing a second time", async () => {
     const { rows } = await pool.query<{ version: string; checksum: string }>("SELECT version, checksum FROM shared.schema_migrations ORDER BY version");
-    expect(rows).toEqual(
-      ["001_init.sql", "002_identity_sync.sql", "003_several_memberships.sql", "004_tenant_creation_limits.sql", "005_tenant_suspension.sql", "006_row_level_security.sql"].map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })),
-    );
+    expect(rows).toEqual(MIGRATIONS.map((version) => ({ version, checksum: expect.stringMatching(/^[0-9a-f]{64}$/) })));
     await expect(runMigrations(pool, logger)).resolves.toEqual([]);
   });
 
@@ -110,7 +118,8 @@ describe("migrations", () => {
     }
   });
 
-  it("let 003 open an existing database to several tenants per user, and keep one membership per pair", async () => {
+  /** A database of its own; `migrateWith` adds files to those a version has and starts it. */
+  async function upgrading(work: (probe: pg.Pool, migrateWith: (files: string[]) => Promise<string[]>) => Promise<void>) {
     await pool.query("DROP DATABASE IF EXISTS upgrade_probe WITH (FORCE)");
     await pool.query("CREATE DATABASE upgrade_probe");
     const url = new URL(database.superuserUrl);
@@ -118,10 +127,19 @@ describe("migrations", () => {
     const probe = createPool(url.toString(), 2);
     const directory = await mkdtemp(join(tmpdir(), "tenants-upgrade-"));
     try {
-      const migrateWith = async (files: string[]) => {
+      await work(probe, async (files) => {
         for (const file of files) await copyFile(new URL(file, MIGRATIONS_DIR), join(directory, file));
         return runMigrations(probe, logger, pathToFileURL(`${directory}/`));
-      };
+      });
+    } finally {
+      await probe.end();
+      await pool.query("DROP DATABASE IF EXISTS upgrade_probe WITH (FORCE)");
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  it("let 003 open an existing database to several tenants per user, and keep one membership per pair", () =>
+    upgrading(async (probe, migrateWith) => {
       await migrateWith(["001_init.sql", "002_identity_sync.sql"]);
       for (const [id, slug] of [
         [T1, "tenant-one"],
@@ -138,12 +156,35 @@ describe("migrations", () => {
 
       await memberOf(T2);
       await expect(memberOf(T1)).rejects.toMatchObject({ code: "23505", constraint: "memberships_pkey" });
-    } finally {
-      await probe.end();
-      await pool.query("DROP DATABASE IF EXISTS upgrade_probe WITH (FORCE)");
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
+    }));
+
+  it("let the version before 007 go on writing events and starting, and publish what it wrote without a trace", () =>
+    upgrading(async (probe, migrateWith) => {
+      const before = MIGRATIONS.slice(0, MIGRATIONS.indexOf("007_outbox_traceparent.sql"));
+      await migrateWith(before);
+      // The statement of that version.
+      const write = (n: number) =>
+        probe.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ($1, 'a', 'chance.tenants.Probe', 'probe', $2::jsonb, now())", [
+          `00000000-0000-7000-8000-00000000000${n}`,
+          JSON.stringify({ n }),
+        ]);
+      await write(1);
+      await expect(migrateWith(["007_outbox_traceparent.sql"])).resolves.toEqual(["007_outbox_traceparent.sql"]);
+      await write(2);
+
+      const publisher = new MemoryEventPublisher();
+      const relay = new OutboxRelay({ store: new PostgresStore(probe), publisher, clock: new TestClock(), logger, pollMs: 10 });
+      await expect(relay.runOnce()).resolves.toEqual({ published: 2, failed: false });
+      expect(publisher.published.map(({ event, headers }) => ({ event, headers }))).toEqual([1, 2].map((n) => ({ event: { n }, headers: {} })));
+
+      const older = await mkdtemp(join(tmpdir(), "tenants-older-"));
+      try {
+        for (const file of before) await copyFile(new URL(file, MIGRATIONS_DIR), join(older, file));
+        await expect(runMigrations(probe, logger, pathToFileURL(`${older}/`))).resolves.toEqual([]);
+      } finally {
+        await rm(older, { recursive: true, force: true });
+      }
+    }));
 
   it("roll a failing file back completely and record nothing of it", async () => {
     const directory = await mkdtemp(join(tmpdir(), "tenants-migrations-"));
@@ -832,7 +873,7 @@ describe("identity-sync queue", () => {
 describe("the pool's gauges", () => {
   it("follow a real pool of one connection: taken, waited for, idle again", async () => {
     const single = createPool(database.superuserUrl, 1);
-    const { registry } = createMetrics({ tenantOf: () => null, pool: single });
+    const { registry } = createMetrics({ tenantOf: () => null, version: "test", pool: single });
     const gauges = async () => {
       const samples = parseSamples(await registry.metrics());
       const valueOf = (name: string, state?: string) => samples.find((sample) => sample.name === name && sample.labels["state"] === state)?.value;

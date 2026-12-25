@@ -171,11 +171,11 @@ export const NEVER_BUSY = { maxEventLoopDelayMs: Number.POSITIVE_INFINITY };
  * The whole application over the core above, with real token checks against a local key; its log lines are kept. The
  * relay is not started: a test drains the outbox into `publisher` with `relay.runOnce()` when it wants to.
  * `failKeys(error)` makes the key lookup fail with that error, as a remote key set would, until `failKeys(null)`;
- * `setDraining(true)` is what the shutdown does to readiness. Metrics are recorded only by what `options` brings.
+ * `setDraining(true)` is what the shutdown does to readiness. Metrics and traces are made only by what `options` brings.
  */
 export async function createHarness(
   limits: TenantCreationLimits = TEST_LIMITS,
-  options: Pick<WebDeps, "metrics" | "tenantCreation" | "load"> = {},
+  options: Pick<WebDeps, "metrics" | "tracing" | "tenantCreation" | "load"> = {},
   logLevel = "info",
 ) {
   const core = createCore(limits);
@@ -199,7 +199,7 @@ export async function createHarness(
     },
   });
   const app = buildApp({
-    logger: createLogger(logLevel, sink),
+    logger: createLogger(logLevel, "test", sink),
     useCases: core.useCases,
     auth: { issuer: ISSUER, audience: AUDIENCE, getKey, rolesClaim: "realm_access.roles", tenantClaim: "organization" },
     health: { ping: () => core.store.ping(), isDraining: () => draining },

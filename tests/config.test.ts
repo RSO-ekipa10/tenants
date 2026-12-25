@@ -111,6 +111,18 @@ describe("loadConfig", () => {
     });
   });
 
+  it("takes the version the image was built with, and calls an empty one unknown", () => {
+    expect(loadConfig({ ...production, SERVICE_VERSION: "4f2e1b3" }).version).toBe("4f2e1b3");
+    for (const env of [production, { ...production, SERVICE_VERSION: "" }]) expect(loadConfig(env).version).toBe("unknown");
+  });
+
+  it("sends traces nowhere unless it is told where, and takes http:// and https:// only", () => {
+    for (const env of [production, { ...production, OTEL_EXPORTER_OTLP_ENDPOINT: "" }]) expect(loadConfig(env).tracesEndpoint).toBeNull();
+    expect(loadConfig({ ...production, OTEL_EXPORTER_OTLP_ENDPOINT: "http://tempo:4318" }).tracesEndpoint).toBe("http://tempo:4318");
+    const problems = problemsOf({ ...production, OTEL_EXPORTER_OTLP_ENDPOINT: "tempo:4318" });
+    expect(problems).toEqual(["OTEL_EXPORTER_OTLP_ENDPOINT must be a URL starting with http:// or https://"]);
+  });
+
   it("rejects bad values without printing them", () => {
     const problems = problemsOf({ ...production, PORT: "99999", LOG_LEVEL: "loud", STREAM_MAX_AGE_DAYS: "0", KEYCLOAK_TIMEOUT_MS: "99", MARKETS_TIMEOUT_MS: "60001" });
     expect(problems).toEqual([

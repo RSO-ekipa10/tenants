@@ -22,6 +22,11 @@ service:
 metrics:
   port: 9464
 
+# Where the traces go: the base address of a receiver of OTLP over HTTP, e.g. http://tempo.monitoring:4318. Rendered as
+# OTEL_EXPORTER_OTLP_ENDPOINT; empty, the service sends none.
+tracing:
+  endpoint: ""
+
 # The secret settings (DATABASE_URL, KEYCLOAK_CLIENT_SECRET, MARKETS_ADMISSION_CLIENT_SECRET) as environment variables.
 # The pipeline makes this Secret from the organization secret TENANTS_ENV; it is optional, so the chart also renders
 # and starts without it.

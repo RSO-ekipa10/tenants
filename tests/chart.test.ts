@@ -2,15 +2,16 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-// The metrics port as the chart's files have it. The chart lints and renders just as well without the annotations,
-// the port name or the NetworkPolicy rule, and then Prometheus silently scrapes nothing: these checks are what
-// notices.
+// The metrics port and the address of the traces as the chart's files have them. The chart lints and renders just as well
+// without the annotations, the port name, the NetworkPolicy rule or the variable, and then Prometheus silently scrapes
+// nothing and the traces go nowhere: these checks are what notices.
 
 const file = (path: string): string => readFileSync(new URL(`../helm/${path}`, import.meta.url), "utf8");
 
 interface Values {
   service: { port: number };
   metrics: { port: number };
+  tracing: { endpoint: string };
   podAnnotations: Record<string, string>;
   env: Record<string, string>;
   networkPolicy: { enabled: boolean; metrics: { namespace: string } };
@@ -65,7 +66,24 @@ describe("the metrics port of the Pod", () => {
   });
 });
 
+describe("the address of the traces", () => {
+  it("is empty by default, and reaches the service as OTEL_EXPORTER_OTLP_ENDPOINT only when it is not", () => {
+    expect(values.tracing).toEqual({ endpoint: "" });
+    expect(configmap).toMatch(/^ {2}\{\{- with \.Values\.tracing\.endpoint \}\}\n {2}OTEL_EXPORTER_OTLP_ENDPOINT: \{\{ \. \| quote \}\}\n {2}\{\{- end \}\}$/m);
+  });
+
+  it("is an http or https URL without credentials, which the ConfigMap would show", () => {
+    const endpoint = new RegExp(schema.properties["tracing"]?.properties["endpoint"]?.pattern ?? "$^");
+    for (const url of ["", "http://tempo.monitoring:4318", "https://traces.example/otlp"]) expect(endpoint.test(url), url).toBe(true);
+    for (const url of ["tempo:4318", "grpc://tempo:4317", "https://user:password@traces.example", "http://tempo:4318 "]) expect(endpoint.test(url), url).toBe(false);
+  });
+});
+
 describe("the NetworkPolicy", () => {
+  it("limits who comes in and not where the service goes, so the traces need no rule", () => {
+    expect(policy).toMatch(/^ {2}policyTypes: \["Ingress"\]$/m);
+  });
+
   it("is off by default, and names monitoring as the namespace that scrapes", () => {
     expect(values.networkPolicy).toMatchObject({ enabled: false, metrics: { namespace: "monitoring" } });
   });
@@ -105,7 +123,7 @@ describe("values.schema.json", () => {
     for (const key of ["checksum/app-env", "example.org/prometheus.io/port", "team.example/owner"]) expect(refused.test(key), key).toBe(false);
   });
 
-  it("refuses METRICS_PORT and PORT among env: each has a value of its own", () => {
-    expect(schema.properties["env"]?.propertyNames?.not?.enum).toEqual(expect.arrayContaining(["PORT", "METRICS_PORT"]));
+  it("refuses among env what has a value of its own, and the version, which the image sets", () => {
+    expect(schema.properties["env"]?.propertyNames?.not?.enum).toEqual(expect.arrayContaining(["PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION"]));
   });
 });

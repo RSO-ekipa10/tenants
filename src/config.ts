@@ -37,10 +37,14 @@ export interface Config {
   /** "local" allows in-memory replacements; any other value (default "production") requires every setting. */
   appEnv: string;
   isLocal: boolean;
+  /** The commit the image was built from, set by the image itself; "unknown" for any other build. */
+  version: string;
   port: number;
   /** Where the listener of GET /metrics binds; never the API port. */
   metricsPort: number;
   logLevel: string;
+  /** Where the traces go (OTLP over HTTP); null sends none. */
+  tracesEndpoint: string | null;
   /** Null only with APP_ENV=local: the data then stays in memory. */
   databaseUrl: string | null;
   databasePoolMax: number;
@@ -137,6 +141,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   const logLevel = text("LOG_LEVEL") ?? "info";
   if (!LOG_LEVELS.includes(logLevel)) problems.push(`LOG_LEVEL must be one of: ${LOG_LEVELS.join(", ")}`);
+  const tracesEndpoint = urlOf("OTEL_EXPORTER_OTLP_ENDPOINT", text("OTEL_EXPORTER_OTLP_ENDPOINT") ?? null, ["http:", "https:"]);
 
   const auth: AuthConfig = {
     jwksUrl: httpUrl("AUTH_JWKS_URL", required("AUTH_JWKS_URL", LOCAL_AUTH.jwksUrl, "the JWKS URL of the identity provider")),
@@ -189,9 +194,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const config: Config = {
     appEnv,
     isLocal,
+    version: text("SERVICE_VERSION") ?? "unknown",
     port,
     metricsPort,
     logLevel,
+    tracesEndpoint,
     databaseUrl,
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
     databaseStatementTimeoutMs: integer("DATABASE_STATEMENT_TIMEOUT_MS", 5000, 100, 60_000),

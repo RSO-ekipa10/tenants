@@ -17,7 +17,7 @@ let acme: string;
 let ADMIN: TokenOptions;
 
 beforeAll(async () => {
-  metrics = createMetrics({ tenantOf: tenantOfRequest });
+  metrics = createMetrics({ tenantOf: tenantOfRequest, version: "test" });
   h = await createHarness(TEST_LIMITS, { metrics });
   const headers = await h.bearer({ sub: "creator-1", claims: { email_verified: true } });
   const created = await h.app.inject({ method: "POST", url: "/v1/tenants", headers, payload: { name: "Acme", slug: "acme" } });
