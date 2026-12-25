@@ -133,7 +133,9 @@ describe("migrations", () => {
       });
     } finally {
       await probe.end();
-      await pool.query("DROP DATABASE IF EXISTS upgrade_probe WITH (FORCE)");
+      // Not by force: a connection may still be closing after end(), and nobody listens for its error any more.
+      // PostgreSQL waits up to 5 s for it.
+      await pool.query("DROP DATABASE upgrade_probe");
       await rm(directory, { recursive: true, force: true });
     }
   }
