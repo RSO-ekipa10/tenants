@@ -83,8 +83,8 @@ export class RecordingLogger implements Logger {
 /** The store's identity-sync queue, for the wrappers below that change only its transactions. */
 export const queueOf = (store: MemoryStore): IdentitySyncQueue => ({
   claimIdentitySync: (limit, leaseUntil, now) => store.claimIdentitySync(limit, leaseUntil, now),
-  completeIdentitySync: (key, version) => store.completeIdentitySync(key, version),
-  failIdentitySync: (key, version, error, retryAt) => store.failIdentitySync(key, version, error, retryAt),
+  completeIdentitySync: (claim) => store.completeIdentitySync(claim),
+  failIdentitySync: (claim, error, retryAt) => store.failIdentitySync(claim, error, retryAt),
   isIdentitySyncPending: (key) => store.isIdentitySyncPending(key),
 });
 

@@ -123,13 +123,18 @@ export interface IdentitySyncItem {
   /** The tenant id or the user id of the key. */
   target: string;
   /**
-   * From one counter for all keys, so never issued twice, also not after the key was finished and queued again.
-   * Finishing or failing an item names this version, so a late call about an old claim cannot touch a newer change.
+   * From one counter for all keys, so never issued twice, also not after the key was finished and queued again: it says
+   * whether the change that was worked on is still the newest.
    */
   version: number;
+  /** A new one with every claim, never issued twice: it says whether the claim is still the last one. */
+  leaseToken: number;
   /** Failed attempts so far; the worker's backoff grows with them. */
   attempts: number;
 }
+
+/** What a worker shows to finish or fail an item it claimed. */
+export type IdentitySyncClaim = Pick<IdentitySyncItem, "key" | "version" | "leaseToken">;
 
 export interface IdentitySyncRepository {
   /**
@@ -148,7 +153,10 @@ export interface Repositories {
   identitySync: IdentitySyncRepository;
 }
 
-/** The identity-sync queue as the worker sees it. Every call stands on its own, outside a transaction. */
+/**
+ * The identity-sync queue as the worker sees it. Every call stands on its own, outside a transaction. Completing and
+ * failing change nothing with the lease token of an earlier claim: the item belongs to another worker by then.
+ */
 export interface IdentitySyncQueue {
   /**
    * Leases up to `limit` items that are due at `now` and not leased at `now`, oldest first, until `leaseUntil`, in one
@@ -157,15 +165,15 @@ export interface IdentitySyncQueue {
    */
   claimIdentitySync(limit: number, leaseUntil: Date, now: Date): Promise<IdentitySyncItem[]>;
   /**
-   * Deletes the item if it still has `version`. A row with a newer version (a change came in during the work) stays
-   * and loses its lease, so the next poll takes it.
+   * Deletes the item if it still has the version of the claim. A row with a newer version (a change came in during the
+   * work) stays and loses its lease, so the next poll takes it.
    */
-  completeIdentitySync(key: string, version: number): Promise<void>;
+  completeIdentitySync(claim: IdentitySyncClaim): Promise<void>;
   /**
-   * If the item still has `version`: counts the failure, keeps the error and makes it due at `retryAt`. Either way the
-   * lease ends; a newer version keeps its own state.
+   * If the item still has the version of the claim: counts the failure, keeps the error and makes it due at `retryAt`.
+   * Either way the lease ends; a newer version keeps its own state.
    */
-  failIdentitySync(key: string, version: number, error: string, retryAt: Date): Promise<void>;
+  failIdentitySync(claim: IdentitySyncClaim, error: string, retryAt: Date): Promise<void>;
   /** True while the key is queued: the identity provider may not match the database yet. */
   isIdentitySyncPending(key: string): Promise<boolean>;
 }

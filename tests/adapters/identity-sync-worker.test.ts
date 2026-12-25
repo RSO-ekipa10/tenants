@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_LEASE_MS, IdentitySyncWorker } from "../../src/adapters/identity-sync/worker.js";
 import type { IdentitySyncWorkerOptions, ItemReconciler } from "../../src/adapters/identity-sync/worker.js";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
-import type { IdentitySyncItem, IdentitySyncQueue } from "../../src/usecases/ports.js";
-import { RecordingLogger, TestClock, createCore, insertBareTenant } from "../support/harness.js";
+import type { IdentitySyncClaim, IdentitySyncItem, IdentitySyncQueue } from "../../src/usecases/ports.js";
+import { RecordingLogger, TestClock, createCore, insertBareTenant, queueOf } from "../support/harness.js";
 
 /** `count` tenants, one millisecond apart, each with a queued item; nothing reconciled yet. */
 async function withTenants(count: number) {
@@ -25,12 +25,12 @@ const rowOf = (core: Awaited<ReturnType<typeof withTenants>>, tenantId: string) 
 
 /** A queue that hands out one item and records how it was put back. */
 function oneItemQueue(item: IdentitySyncItem) {
-  const failed: { key: string; version: number; error: string; retryAt: Date }[] = [];
+  const failed: (IdentitySyncClaim & { error: string; retryAt: Date })[] = [];
   const queue: IdentitySyncQueue = {
     claimIdentitySync: () => Promise.resolve([item]),
     completeIdentitySync: () => Promise.resolve(),
-    failIdentitySync: (key, version, error, retryAt) => {
-      failed.push({ key, version, error, retryAt });
+    failIdentitySync: ({ key, version, leaseToken }, error, retryAt) => {
+      failed.push({ key, version, leaseToken, error, retryAt });
       return Promise.resolve();
     },
     isIdentitySyncPending: () => Promise.resolve(true),
@@ -84,7 +84,7 @@ describe("IdentitySyncWorker", () => {
 
   it("stops growing the wait at its maximum, however many attempts there were", async () => {
     const clock = new TestClock();
-    const { queue, failed } = oneItemQueue({ key: "member/u", kind: "member", target: "u", version: 7, attempts: 4000 });
+    const { queue, failed } = oneItemQueue({ key: "member/u", kind: "member", target: "u", version: 7, leaseToken: 12, attempts: 4000 });
     const worker = new IdentitySyncWorker({
       queue,
       reconcile: failing(new IdentityProviderUnavailable("down")),
@@ -96,13 +96,13 @@ describe("IdentitySyncWorker", () => {
 
     await worker.runOnce();
 
-    expect(failed).toEqual([{ key: "member/u", version: 7, error: "down", retryAt: new Date(clock.now().getTime() + 60_000) }]);
+    expect(failed).toEqual([{ key: "member/u", version: 7, leaseToken: 12, error: "down", retryAt: new Date(clock.now().getTime() + 60_000) }]);
   });
 
   it("tries a refused item again slowly, with the same wait each time, and logs the status as an error", async () => {
     const clock = new TestClock();
     const logger = new RecordingLogger();
-    const { queue, failed } = oneItemQueue({ key: "tenant/t", kind: "tenant", target: "t", version: 3, attempts: 0 });
+    const { queue, failed } = oneItemQueue({ key: "tenant/t", kind: "tenant", target: "t", version: 3, leaseToken: 4, attempts: 0 });
     const worker = new IdentitySyncWorker({ queue, reconcile: failing(new IdentityProviderRejected(403, "Forbidden")), clock, logger, pollMs: 5 });
 
     await worker.runOnce();
@@ -116,7 +116,7 @@ describe("IdentitySyncWorker", () => {
   it("treats any other failure like a refusal", async () => {
     const clock = new TestClock();
     const logger = new RecordingLogger();
-    const { queue, failed } = oneItemQueue({ key: "tenant/t", kind: "tenant", target: "t", version: 3, attempts: 9 });
+    const { queue, failed } = oneItemQueue({ key: "tenant/t", kind: "tenant", target: "t", version: 3, leaseToken: 4, attempts: 9 });
     const worker = new IdentitySyncWorker({ queue, reconcile: failing(new TypeError("a bug")), clock, logger, pollMs: 5, rejectedRetryMs: 1234 });
 
     await expect(worker.runOnce()).resolves.toEqual({ claimed: 1, done: 0, failed: 1 });
@@ -133,6 +133,40 @@ describe("IdentitySyncWorker", () => {
     await expect(core.identitySync.runOnce()).resolves.toMatchObject({ claimed: 0 });
     core.clock.advanceMs(DEFAULT_LEASE_MS);
     await expect(core.identitySync.runOnce()).resolves.toEqual({ claimed: 1, done: 1, failed: 0 });
+  });
+
+  it.each([
+    ["finishes", () => Promise.resolve()],
+    ["fails", () => Promise.reject(new IdentityProviderUnavailable("down"))],
+  ])("leaves an item to the worker that took it over when it %s after its lease", async (_how, end) => {
+    const core = await withTenants(1);
+    const [id = ""] = core.ids;
+    const slow = core.workerWith({
+      reconcile: {
+        execute: async () => {
+          core.clock.advanceMs(DEFAULT_LEASE_MS);
+          const now = core.clock.now();
+          await expect(core.store.claimIdentitySync(1, new Date(now.getTime() + DEFAULT_LEASE_MS), now)).resolves.toMatchObject([{ leaseToken: 2 }]);
+          await end();
+        },
+      },
+    });
+
+    await slow.runOnce();
+
+    const taken = rowOf(core, id);
+    expect(taken).toMatchObject({ leaseToken: 2, leaseUntil: new Date(core.clock.now().getTime() + DEFAULT_LEASE_MS), attempts: 0, lastError: null });
+    await core.store.completeIdentitySync({ key: `tenant/${id}`, version: taken?.version ?? 0, leaseToken: 2 });
+    expect(rowOf(core, id)).toBeUndefined();
+  });
+
+  it("still finishes an item after its lease when nobody else took it", async () => {
+    const core = await withTenants(1);
+    const slow = core.workerWith({ reconcile: { execute: () => Promise.resolve(core.clock.advanceMs(DEFAULT_LEASE_MS)) } });
+
+    await expect(slow.runOnce()).resolves.toEqual({ claimed: 1, done: 1, failed: 0 });
+
+    expect(core.store.snapshot().identitySync).toEqual([]);
   });
 
   it("keeps a change that came in during the work, and does it next", async () => {
@@ -215,13 +249,11 @@ describe("IdentitySyncWorker", () => {
     const core = await withTenants(1);
     let failures = 0;
     const queue: IdentitySyncQueue = {
+      ...queueOf(core.store),
       claimIdentitySync: (limit, leaseUntil, now) => {
         failures += 1;
         return failures <= 2 ? Promise.reject(new Error("connection lost")) : core.store.claimIdentitySync(limit, leaseUntil, now);
       },
-      completeIdentitySync: (key, version) => core.store.completeIdentitySync(key, version),
-      failIdentitySync: (key, version, error, retryAt) => core.store.failIdentitySync(key, version, error, retryAt),
-      isIdentitySyncPending: (key) => core.store.isIdentitySyncPending(key),
     };
     const worker = core.workerWith({ queue, pollMs: 100 });
 

@@ -5,7 +5,7 @@ import type { Membership } from "../../domain/membership.js";
 import type { Role } from "../../domain/role.js";
 import type { Tenant, TenantStatus } from "../../domain/tenant.js";
 import { Conflict } from "../../usecases/errors.js";
-import type { IdentitySyncItem, IdentitySyncKind, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
+import type { IdentitySyncClaim, IdentitySyncItem, IdentitySyncKind, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
 import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/support.js";
 import { currentTraceparent } from "../tracing/events.js";
 import { inTransaction, withClient } from "./with-client.js";
@@ -104,8 +104,9 @@ interface IdentitySyncDbRow {
   key: string;
   kind: IdentitySyncKind;
   target: string;
-  // bigint: pg hands it over as a string.
+  // bigint: pg hands them over as strings.
   version: string;
+  lease_token: string;
   attempts: number;
 }
 
@@ -114,6 +115,7 @@ const toIdentitySyncItem = (row: IdentitySyncDbRow): IdentitySyncItem => ({
   kind: row.kind,
   target: row.target,
   version: Number(row.version),
+  leaseToken: Number(row.lease_token),
   attempts: row.attempts,
 });
 
@@ -392,6 +394,7 @@ export class PostgresStore implements Store {
 
   async claimIdentitySync(limit: number, leaseUntil: Date, now: Date): Promise<IdentitySyncItem[]> {
     // SKIP LOCKED in the subquery: two workers claiming at once take different rows instead of waiting for each other.
+    // A trigger puts the new lease token into the row (migrations/008_identity_sync_fencing.sql).
     const { rows } = await this.pool.query<IdentitySyncDbRow>(
       `UPDATE shared.identity_sync
           SET lease_until = $3
@@ -400,31 +403,31 @@ export class PostgresStore implements Store {
                        ORDER BY due_at, key
                        LIMIT $1
                        FOR UPDATE SKIP LOCKED)
-       RETURNING key, kind, target, version, attempts`,
+       RETURNING key, kind, target, version, lease_token, attempts`,
       [limit, now, leaseUntil],
     );
     return rows.map(toIdentitySyncItem);
   }
 
-  async completeIdentitySync(key: string, version: number): Promise<void> {
+  async completeIdentitySync({ key, version, leaseToken }: IdentitySyncClaim): Promise<void> {
     // The row goes only with the version that was worked on. A newer version stays and loses the lease, so the next
     // poll takes it at once rather than after the lease. (Both parts of the statement see the row as it was before.)
     await this.pool.query(
-      `WITH finished AS (DELETE FROM shared.identity_sync WHERE key = $1 AND version = $2 RETURNING key)
-       UPDATE shared.identity_sync SET lease_until = NULL WHERE key = $1 AND version <> $2`,
-      [key, version],
+      `WITH finished AS (DELETE FROM shared.identity_sync WHERE key = $1 AND lease_token = $3 AND version = $2 RETURNING key)
+       UPDATE shared.identity_sync SET lease_until = NULL WHERE key = $1 AND lease_token = $3 AND version <> $2`,
+      [key, version, leaseToken],
     );
   }
 
-  async failIdentitySync(key: string, version: number, error: string, retryAt: Date): Promise<void> {
+  async failIdentitySync({ key, version, leaseToken }: IdentitySyncClaim, error: string, retryAt: Date): Promise<void> {
     await this.pool.query(
       `UPDATE shared.identity_sync
           SET attempts = CASE WHEN version = $2 THEN attempts + 1 ELSE attempts END,
               last_error = CASE WHEN version = $2 THEN $3::text ELSE last_error END,
               due_at = CASE WHEN version = $2 THEN $4::timestamptz ELSE due_at END,
               lease_until = NULL
-        WHERE key = $1`,
-      [key, version, error, retryAt],
+        WHERE key = $1 AND lease_token = $5`,
+      [key, version, error, retryAt, leaseToken],
     );
   }
 

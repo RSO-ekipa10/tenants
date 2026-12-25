@@ -30,7 +30,7 @@ export interface IdentitySyncWorkerOptions {
 
 export interface RunResult {
   claimed: number;
-  /** Reconciled and taken off the queue (or left for a newer version). */
+  /** Reconciled and taken off the queue (or left for a newer version, or for the worker that has it by now). */
   done: number;
   /** Put back for a later attempt. */
   failed: number;
@@ -45,7 +45,7 @@ export interface RunResult {
  * The claim leases the items, so two instances never work on one, and the items of a crashed instance come back when
  * the lease ends. The lease has to outlast a batch; the worker also starts no further item of a batch once the lease
  * has passed, since another instance may have it by then. Doing an item twice is harmless: every provider call is
- * idempotent. A late completion of an old claim is too: versions are never reused, so it matches no newer row.
+ * idempotent. So is ending it late: the lease token of the old claim changes nothing any more.
  */
 export class IdentitySyncWorker {
   private readonly batchSize: number;
@@ -81,7 +81,7 @@ export class IdentitySyncWorker {
       }
       try {
         await reconcile.execute(item);
-        await queue.completeIdentitySync(item.key, item.version);
+        await queue.completeIdentitySync(item);
         result.done += 1;
       } catch (error) {
         result.failed += 1;
@@ -120,7 +120,7 @@ export class IdentitySyncWorker {
       logger.error(fields, "Reconciling the item failed; it is tried again slowly");
     }
     const message = error instanceof Error ? error.message : String(error);
-    await queue.failIdentitySync(item.key, item.version, message, new Date(clock.now().getTime() + delayMs));
+    await queue.failIdentitySync(item, message, new Date(clock.now().getTime() + delayMs));
   }
 
   private async poll(): Promise<void> {

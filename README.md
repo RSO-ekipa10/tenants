@@ -172,7 +172,11 @@ membership.
 
 The claim leases an item for two minutes, so with several replicas only one works on a key, and the items of an
 instance that died come back when the lease ends. A change that arrives while its key is being worked on gets a new
-version: finishing the old run does not remove it, so it is done next.
+version: finishing the old run does not remove it, so it is done next. Each claim also gets a new fencing token
+(`lease_token`), and an item is finished or failed only with the token of its last claim, so an instance that was too
+slow for its lease can neither remove the item nor end the lease of the one that took it over. A trigger issues the
+token (`migrations/008_identity_sync_fencing.sql`), so the claims of an earlier version get one too while an update runs
+both; what that version itself ends late is not checked until its last instance is gone.
 
 ## Outgoing calls
 

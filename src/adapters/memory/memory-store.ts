@@ -2,14 +2,16 @@ import type { InviteCode } from "../../domain/invite.js";
 import type { Membership } from "../../domain/membership.js";
 import type { Tenant } from "../../domain/tenant.js";
 import { Conflict, NotFound } from "../../usecases/errors.js";
-import type { IdentitySyncItem, Keyset, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
+import type { IdentitySyncClaim, IdentitySyncItem, Keyset, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
 import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/support.js";
 import { currentTraceparent } from "../tracing/events.js";
 
 /** A row of the identity-sync queue, as the table holds it. */
-export interface IdentitySyncRow extends IdentitySyncItem {
+export interface IdentitySyncRow extends Omit<IdentitySyncItem, "leaseToken"> {
   dueAt: Date;
   leaseUntil: Date | null;
+  /** Null until the first claim. */
+  leaseToken: number | null;
   lastError: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -185,19 +187,24 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         const current = rows[index];
         // The lease of a queued row stays: the new version waits for the work in progress.
         if (current) rows[index] = { ...current, ...fresh };
-        else rows.push({ key, kind, target, ...fresh, leaseUntil: null, createdAt: now });
+        else rows.push({ key, kind, target, ...fresh, leaseUntil: null, leaseToken: null, createdAt: now });
         return done(undefined);
       },
     },
   };
 }
 
-const asItem = ({ key, kind, target, version, attempts }: IdentitySyncRow): IdentitySyncItem => ({ key, kind, target, version, attempts });
+/** The claim's own row, as long as nobody has claimed it since. */
+const claimedAs =
+  ({ key, leaseToken }: IdentitySyncClaim) =>
+  (row: IdentitySyncRow): boolean =>
+    row.key === key && row.leaseToken === leaseToken;
 
 /** The store of the unit tests and of local runs without a database. */
 export class MemoryStore implements Store {
   private state = emptyState();
   private lastVersion = 0;
+  private lastLeaseToken = 0;
   private readonly nextVersion = (): number => (this.lastVersion += 1);
   // One transaction or queue call at a time; a transaction works on a copy that replaces the state only when it
   // succeeds, so a queue call in between would otherwise be overwritten by its commit.
@@ -219,26 +226,30 @@ export class MemoryStore implements Store {
         .filter((row) => row.dueAt <= now && (row.leaseUntil === null || row.leaseUntil <= now))
         .sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime() || a.key.localeCompare(b.key))
         .slice(0, limit);
-      for (const row of claimable) row.leaseUntil = leaseUntil;
-      return claimable.map(asItem);
+      return claimable.map((row) => {
+        const leaseToken = (this.lastLeaseToken += 1);
+        Object.assign(row, { leaseUntil, leaseToken });
+        const { key, kind, target, version, attempts } = row;
+        return { key, kind, target, version, leaseToken, attempts };
+      });
     });
   }
 
-  completeIdentitySync(key: string, version: number): Promise<void> {
+  completeIdentitySync(claim: IdentitySyncClaim): Promise<void> {
     return this.inTurn(() => {
       const rows = this.state.identitySync;
-      const row = rows.find((candidate) => candidate.key === key);
-      if (row?.version === version) rows.splice(rows.indexOf(row), 1);
+      const row = rows.find(claimedAs(claim));
+      if (row?.version === claim.version) rows.splice(rows.indexOf(row), 1);
       else if (row) row.leaseUntil = null;
     });
   }
 
-  failIdentitySync(key: string, version: number, error: string, retryAt: Date): Promise<void> {
+  failIdentitySync(claim: IdentitySyncClaim, error: string, retryAt: Date): Promise<void> {
     return this.inTurn(() => {
-      const row = this.state.identitySync.find((candidate) => candidate.key === key);
+      const row = this.state.identitySync.find(claimedAs(claim));
       if (!row) return;
       row.leaseUntil = null;
-      if (row.version !== version) return;
+      if (row.version !== claim.version) return;
       row.attempts += 1;
       row.lastError = error;
       row.dueAt = retryAt;
