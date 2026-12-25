@@ -361,6 +361,18 @@ describe("a store for the traces that fails", () => {
     ]);
   });
 
+  it("is reported outside the trace of whichever request started the batch", async () => {
+    const traces = await store();
+    traces.behave("refuse");
+    const active: unknown[] = [];
+    const note = () => active.push(trace.getActiveSpan());
+    const { ask } = await traced(traces.url, undefined, { logger: { info: note, warn: note } });
+
+    await ask("/v1/things/1");
+
+    await vi.waitFor(() => expect(active).toEqual([undefined]), 3000);
+  });
+
   it("holds up neither a request nor the end of the service when it takes everything and says nothing", async () => {
     const traces = await store();
     const { ask, stop } = await traced(traces.url);

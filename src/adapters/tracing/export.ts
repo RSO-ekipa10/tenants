@@ -1,4 +1,6 @@
+import { ROOT_CONTEXT, context } from "@opentelemetry/api";
 import { ExportResultCode } from "@opentelemetry/core";
+import type { ExportResult } from "@opentelemetry/core";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { defaultResource, resourceFromAttributes } from "@opentelemetry/resources";
 import { BatchSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
@@ -27,16 +29,20 @@ const QUEUE_MAX = 2048;
 /** Logs when the traces can no longer be sent and when they can again, not each batch that fails in between. */
 function reportingOutages(exporter: SpanExporter, logger: TracingLogger): SpanExporter {
   let lost = 0;
+  const report = ({ code, error }: ExportResult, count: number): void => {
+    if (code !== ExportResultCode.SUCCESS) {
+      if (lost === 0) logger.warn({ err: error }, "The traces cannot be sent; until they can, they are dropped");
+      lost += count;
+    } else if (lost > 0) {
+      logger.info({ lostSpans: lost }, "The traces are sent again");
+      lost = 0;
+    }
+  };
   return {
     export: (spans, done) =>
       exporter.export(spans, (result) => {
-        if (result.code !== ExportResultCode.SUCCESS) {
-          if (lost === 0) logger.warn({ err: result.error }, "The traces cannot be sent; until they can, they are dropped");
-          lost += spans.length;
-        } else if (lost > 0) {
-          logger.info({ lostSpans: lost }, "The traces are sent again");
-          lost = 0;
-        }
+        // A batch goes out in the context of the request that started it, whose trace has nothing to do with this.
+        context.with(ROOT_CONTEXT, report, undefined, result, spans.length);
         done(result);
       }),
     shutdown: () => exporter.shutdown(),

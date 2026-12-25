@@ -1,3 +1,4 @@
+import { trace } from "@opentelemetry/api";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
@@ -109,6 +110,19 @@ describe("the database work of a request", () => {
       const children = spans.filter(({ parentSpanId }) => parentSpanId === request.spanId);
       expect(children.map(({ name }) => name)).toEqual(["SELECT pg_sleep", "pool.connect", "SELECT pg_sleep", "SELECT shared.tenants"]);
       expect(children.every(({ traceId }) => traceId === request.traceId)).toBe(true);
+    }
+  });
+
+  it("is not where a connection reports its end, although the request opened it", async () => {
+    const pool = createPool(database.superuserUrl, 1);
+    traceDatabase(pool);
+    try {
+      const reported = new Promise((resolve) => pool.on("error", () => resolve(trace.getActiveSpan())));
+      await inSpan("request", {}, () => pool.query("SELECT 1"));
+      await database.admin.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1 AND query = 'SELECT 1' AND pid <> pg_backend_pid()", [new URL(database.superuserUrl).username]);
+      expect(await reported).toBeUndefined();
+    } finally {
+      await pool.end();
     }
   });
 

@@ -311,6 +311,8 @@ service of the platform.
 - **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
   Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
   goes on to Keycloak and markets, so the service leaves no hole between two others.
+- **From the log to the trace.** Every log line of a request has `trace_id` and `span_id`; the logger adds them, not the
+  code that logs. So has a line written while an item of the identity sync is worked on.
 - **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag).
 - **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
   the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over, with the number of

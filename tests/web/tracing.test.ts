@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { connect } from "node:net";
 import type { AddressInfo } from "node:net";
+import type { InjectOptions } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startTracing } from "../../src/adapters/tracing/tracing.js";
 import type { Tracing } from "../../src/adapters/tracing/tracing.js";
@@ -53,6 +54,32 @@ describe("the traces of the application", () => {
     ]);
   });
 
+  it("are named once in every log line of their request, the first and the last one included", async () => {
+    const lines = async (request: InjectOptions) => {
+      const from = h.logLines.length;
+      await h.app.inject(request);
+      return h.logLines.slice(from);
+    };
+    const created = await lines({ method: "POST", url: "/v1/tenants", headers: await h.bearer(creator), payload: { name: "Acme", slug: "acme" } });
+    const refused = await lines({ method: "GET", url: "/v1/me", headers: { authorization: "Bearer forged" } });
+    const unmatched = await lines({ method: "GET", url: "/nowhere" });
+    await tracing.stop();
+
+    const messages = (of: string[]) => of.map((line) => (JSON.parse(line) as { msg: string }).msg);
+    expect([messages(created), messages(refused), messages(unmatched)]).toEqual([
+      ["incoming request", "request completed"],
+      ["incoming request", "A token was rejected", "request completed"],
+      ["incoming request", "request completed"],
+    ]);
+    const spans = store.spans();
+    [created, refused, unmatched].forEach((of, index) => {
+      for (const line of of) {
+        expect(JSON.parse(line)).toMatchObject({ trace_id: spans[index]?.traceId, span_id: spans[index]?.spanId });
+        expect(line.match(/"trace_id"/g)).toHaveLength(1);
+      }
+    });
+  });
+
   // Fastify runs no hook for these.
   it.each([
     ["a URL that does not decode", "/v1/tenants/%zz", 400],
@@ -62,7 +89,10 @@ describe("the traces of the application", () => {
     await tracing.stop();
 
     expect(answer.statusCode).toBe(status);
-    expect(store.spans()).toEqual([expect.objectContaining({ ...REFUSED, attributes: { "http.request.method": "POST", "http.response.status_code": status }, failed: false })]);
+    const [span, ...others] = store.spans();
+    expect(span).toMatchObject({ ...REFUSED, attributes: { "http.request.method": "POST", "http.response.status_code": status }, failed: false });
+    expect(others).toEqual([]);
+    expect(h.logLines.map((line) => JSON.parse(line) as object)).toEqual([expect.objectContaining({ msg: "incoming request", trace_id: TRACE, span_id: span?.spanId })]);
   });
 
   it("have a finished span for a request that comes in while the service closes", async () => {
@@ -87,10 +117,11 @@ describe("the traces of the application", () => {
     await tracing.stop();
 
     expect(answers.match(/HTTP\/1\.1 \d+/g)).toEqual(["HTTP/1.1 500", "HTTP/1.1 503"]);
-    const refused = store.spans().filter(({ traceId }) => traceId === TRACE);
-    expect(refused).toEqual([
-      expect.objectContaining({ ...REFUSED, name: "DELETE", attributes: { "http.request.method": "DELETE", "http.response.status_code": 503, "error.type": "503" }, failed: true }),
-    ]);
+    const [span, ...others] = store.spans().filter(({ traceId }) => traceId === TRACE);
+    expect(span).toMatchObject({ ...REFUSED, name: "DELETE", attributes: { "http.request.method": "DELETE", "http.response.status_code": 503, "error.type": "503" }, failed: true });
+    expect(others).toEqual([]);
+    const line = h.logLines.find((written) => written.includes("server is closing"));
+    expect(JSON.parse(line ?? "")).toMatchObject({ trace_id: TRACE, span_id: span?.spanId });
   });
 
   it("hold no token, invite code, e-mail address, user id or query string", async () => {

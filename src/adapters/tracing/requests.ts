@@ -3,6 +3,7 @@ import { ROOT_CONTEXT, SpanKind, context, propagation, trace } from "@openteleme
 import type { Context, Span } from "@opentelemetry/api";
 import { LogController } from "fastify";
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from "fastify";
+import { idsBound, traceIds } from "./log.js";
 import { markFailed, tracer } from "./span.js";
 
 /** The probes, which come every few seconds and say nothing about a user's request. */
@@ -74,12 +75,14 @@ export function traceRequests(tenantOf: (request: FastifyRequest) => string | nu
     fastifyOptions: {
       logController: new SpanEnds(),
       childLoggerFactory: (logger, bindings, options, raw) => {
-        const child = logger.child(bindings, options);
-        if (raw.url?.startsWith(UNTRACED)) return child;
+        if (raw.url?.startsWith(UNTRACED)) return logger.child(bindings, options);
         const method = raw.method ?? "HTTP";
         const parent = propagation.extract(ROOT_CONTEXT, raw.headers);
         const span = tracer().startSpan(method, { kind: SpanKind.SERVER, attributes: { "http.request.method": method } }, parent);
         const started = { span, own: trace.setSpan(parent, span) };
+        // Bound, for the lines written outside the request's context: "incoming request" before any hook, "request
+        // completed" after the answer.
+        const child = idsBound(logger.child({ ...bindings, ...traceIds(span) }, options));
         traced.set(raw, started).set(child, started);
         return child;
       },

@@ -1,4 +1,4 @@
-import { SpanKind } from "@opentelemetry/api";
+import { ROOT_CONTEXT, SpanKind, context } from "@opentelemetry/api";
 import type { Attributes } from "@opentelemetry/api";
 import type pg from "pg";
 import { inSpan, inTrace } from "./span.js";
@@ -54,7 +54,10 @@ function traceQueries(target: { query: unknown }): void {
 export function traceDatabase(pool: pg.Pool): void {
   traceQueries(pool);
   pool.on("connect", (client) => traceQueries(client));
-  const connect = pool.connect.bind(pool) as (...args: unknown[]) => Promise<pg.PoolClient>;
+  const open = pool.connect.bind(pool) as (...args: unknown[]) => Promise<pg.PoolClient>;
+  // A connection keeps the context it was opened in, and outlives the request that needed it first by hours: what it
+  // reports later must not carry that request's trace.
+  const connect = (...args: unknown[]) => context.with(ROOT_CONTEXT, () => open(...args));
   const traced = (...args: unknown[]) =>
     args.length > 0 || !inTrace() ? connect(...args) : inSpan("pool.connect", { kind: SpanKind.CLIENT, attributes: SYSTEM }, () => connect());
   pool.connect = traced as typeof pool.connect;
