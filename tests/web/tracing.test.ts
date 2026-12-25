@@ -84,7 +84,7 @@ describe("the traces of the application", () => {
   // Fastify runs no hook for these.
   it.each([
     ["a URL that does not decode", "/v1/tenants/%zz", 400],
-    ["a path parameter that is too long", `/v1/invites/${"x".repeat(5000)}/accept`, 414],
+    ["a path parameter that is too long", `/v1/tenants/${"x".repeat(5000)}/invites`, 414],
   ])("have a finished span for %s", async (_case, url, status) => {
     const answer = await h.app.inject({ method: "POST", url, headers: { traceparent: TRACEPARENT } });
     await tracing.stop();
@@ -185,7 +185,7 @@ describe("the traces of the application", () => {
     const invite = await h.app.inject({ method: "POST", url: `/v1/tenants/${id}/invites`, headers: admin, payload: { role: "trader", maxUses: 1, expiresInHours: 1 } });
     const { code } = invite.json<{ code: string }>();
     const joining = await h.bearer({ sub: "private-user", claims: { email: "bor@example.com" } });
-    expect((await h.app.inject({ method: "POST", url: `/v1/invites/${code}/accept?from=mail`, headers: joining })).statusCode).toBeLessThan(300);
+    expect((await h.app.inject({ method: "POST", url: "/v1/invites/accept?from=mail", headers: joining, payload: { code } })).statusCode).toBeLessThan(300);
     await h.app.inject({ method: "PUT", url: `/v1/tenants/${id}/members/private-user/role`, headers: admin, payload: { role: "tenant-admin" } });
     await h.app.inject({ method: "GET", url: `/v1/tenants/${id}/members?cursor=forged-cursor`, headers: admin });
     await tracing.stop();
@@ -193,7 +193,7 @@ describe("the traces of the application", () => {
     expect(store.spans().map(({ name }) => name)).toEqual([
       "POST /v1/tenants",
       "POST /v1/tenants/:id/invites",
-      "POST /v1/invites/:code/accept",
+      "POST /v1/invites/accept",
       "PUT /v1/tenants/:id/members/:userId/role",
       "GET /v1/tenants/:id/members",
     ]);

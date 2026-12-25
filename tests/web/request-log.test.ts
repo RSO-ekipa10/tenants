@@ -55,12 +55,12 @@ function leaks(line: string): boolean {
 
 describe("the request log", () => {
   it.each([
-    ["the deprecated route", `/v1/invites/${CODE}/accept`, 200, "/v1/invites/:code/accept"],
-    ["a query string", `/v1/invites/${CODE}/accept?from=${CODE}`, 200, "/v1/invites/:code/accept"],
-    ["a code that is partly encoded", `/v1/invites/${encoded(CODE.slice(0, 5))}${CODE.slice(5)}/accept`, 200, "/v1/invites/:code/accept"],
-    ["a code that is encoded as a whole", `/v1/invites/${encoded(CODE)}/accept`, 200, "/v1/invites/:code/accept"],
-    ["an encoded route", `/v1/${encoded("invites")}/${CODE}/accept`, 200, `/v1/:hidden/:hidden/accept`],
-    ["an absolute URL", `http://localhost/v1/invites/${CODE}/accept`, 200, "http://localhost/v1/invites/:code/accept"],
+    ["the code in the path", `/v1/invites/${CODE}/accept`, 404, "/v1/invites/:code/accept"],
+    ["a query string", `/v1/invites/${CODE}/accept?from=${CODE}`, 404, "/v1/invites/:code/accept"],
+    ["a code that is partly encoded", `/v1/invites/${encoded(CODE.slice(0, 5))}${CODE.slice(5)}/accept`, 404, "/v1/invites/:code/accept"],
+    ["a code that is encoded as a whole", `/v1/invites/${encoded(CODE)}/accept`, 404, "/v1/invites/:code/accept"],
+    ["an encoded route", `/v1/${encoded("invites")}/${CODE}/accept`, 404, `/v1/:hidden/:hidden/accept`],
+    ["an absolute URL", `http://localhost/v1/invites/${CODE}/accept`, 404, "http://localhost/v1/invites/:code/accept"],
     ["upper case", `/V1/INVITES/${CODE}/ACCEPT`, 404, "/V1/INVITES/:hidden/ACCEPT"],
     ["a trailing slash", `/v1/invites/${CODE}/accept/`, 404, "/v1/invites/:code/accept/"],
     ["doubled slashes", `/v1//invites//${CODE}/accept`, 404, "/v1//invites/:code/:hidden/accept"],
@@ -73,7 +73,7 @@ describe("the request log", () => {
     ["the code instead of a tenant id", `/v1/tenants/${CODE}/invites`, 404, "/v1/tenants/:hidden/invites"],
     ["a query on the route with a body", `/v1/invites/accept?code=${CODE}`, 400, "/v1/invites/accept"],
     ["a broken escape", `/v1/invites/${CODE}%zz/accept`, 400, "/v1/invites/:code/accept"],
-    ["a parameter that is far too long", `/v1/invites/${CODE.repeat(100)}/accept`, 414, "/v1/invites/:code/accept"],
+    ["a parameter that is far too long", `/v1/tenants/${CODE.repeat(100)}/invites`, 414, "/v1/tenants/:hidden/invites"],
   ])("holds no code: %s", async (_case, url, status, logged) => {
     const answer = await post(url);
 

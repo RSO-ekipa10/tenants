@@ -11,7 +11,6 @@ const METHODS = new Set(["get", "post", "put", "patch", "delete"]);
 interface Operation {
   operationId?: string;
   security?: unknown[];
-  deprecated?: boolean;
   responses: Record<string, { $ref?: string; content?: Record<string, unknown> }>;
 }
 
@@ -51,12 +50,9 @@ describe("contracts/openapi.yaml", () => {
     expect(danglingRefs(openapi)).toEqual([]);
   });
 
-  it("takes an invite code in the body and deprecates the route with the code in its path", () => {
+  it("takes an invite code in the body and never in a path", () => {
     const accepting = operations().filter(([, path]) => path.startsWith("/v1/invites/"));
-    expect(accepting.map(([method, path, { deprecated }]) => [method, path, deprecated ?? false])).toEqual([
-      ["POST", "/v1/invites/accept", false],
-      ["POST", "/v1/invites/{code}/accept", true],
-    ]);
+    expect(accepting.map(([method, path]) => `${method} ${path}`)).toEqual(["POST /v1/invites/accept"]);
   });
 
   it("asks for a token everywhere except on the health probes", () => {
