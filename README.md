@@ -211,7 +211,7 @@ Secret `tenants-env`, which the pipeline makes from the organization secret `TEN
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP. Without it none are sent (see "Traces") |
 | `DATABASE_URL` | required | yes | `postgres://` connection string of the service's own database; without it (local only) the data stays in memory |
 | `DATABASE_POOL_MAX` | `5` | no | Connections in the pool (1 to 50) |
-| `DATABASE_STATEMENT_TIMEOUT_MS` | `5000` | no | The longest one statement may take, waits for a row lock included (100 to 60000); migrations have no limit |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | `5000` | no | The longest one statement may take, waits for a row lock included (100 to 60000); migrations have none, but wait no longer than 2 s for a table in use, and the start tries again |
 | `MAX_REQUESTS_IN_FLIGHT` | `100` | no | Requests in progress at the same time; one more is refused (1 to 10000) |
 | `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` | half of `MAX_REQUESTS_IN_FLIGHT` | no | How many of those may belong to one organization; one more is answered 429 (1 to `MAX_REQUESTS_IN_FLIGHT`) |
 | `MAX_EVENT_LOOP_DELAY_MS` | `500` | no | The mean event-loop delay of the last second above which every request but a probe is refused (20 to 10000) |
@@ -264,7 +264,7 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
 | Series | Type | Labels |
 |---|---|---|
 | `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
-| `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
+| `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | `method`, `route`, `status_code`; no `tenant`, since each combination is 14 series and anybody can create a tenant |
 | `db_pool_connections` | gauge | `state`: `total` (all the pool holds, at most `DATABASE_POOL_MAX`) or `idle` (not in use) |
 | `db_pool_waiting_clients` | gauge | none |
 | `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |

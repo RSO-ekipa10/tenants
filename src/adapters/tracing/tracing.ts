@@ -26,6 +26,8 @@ export interface TracingOptions {
   endpoint: string | null;
   /** The tenant of the request's verified token, as for the metrics. */
   tenantOf: (request: FastifyRequest) => string | null | undefined;
+  /** Whether a 5xx was meant, because somebody has switched off what the request asks for: its span has not failed then. */
+  refusedOnPurpose?: (request: FastifyRequest) => boolean;
   logger: TracingLogger;
   /** How long a finished span waits for others to go with; 2 s when not given. */
   sendEveryMs?: number;
@@ -40,7 +42,7 @@ export interface Tracing extends RequestTracing {
 const STOP_WAIT_MS = 2000;
 
 /** One at a time in a process: the API keeps the context, the propagator and the provider globally. */
-export async function startTracing({ service, version, endpoint, tenantOf, logger, sendEveryMs = 2000 }: TracingOptions): Promise<Tracing> {
+export async function startTracing({ service, version, endpoint, tenantOf, refusedOnPurpose, logger, sendEveryMs = 2000 }: TracingOptions): Promise<Tracing> {
   context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   propagation.setGlobalPropagator(new W3CTraceContextPropagator());
   // Without an address the SDK is not even loaded; the API alone then hands the caller's context on.
@@ -49,7 +51,7 @@ export async function startTracing({ service, version, endpoint, tenantOf, logge
   const stopFetch = traceFetch();
 
   return {
-    ...traceRequests(tenantOf),
+    ...traceRequests(tenantOf, refusedOnPurpose),
     async stop() {
       stopFetch();
       let limit: NodeJS.Timeout | undefined;

@@ -124,7 +124,7 @@ describe("migrations", () => {
     await pool.query("CREATE DATABASE upgrade_probe");
     const url = new URL(database.superuserUrl);
     url.pathname = "/upgrade_probe";
-    const probe = createPool(url.toString(), 2);
+    const probe = createPool(url.toString(), 3);
     const directory = await mkdtemp(join(tmpdir(), "tenants-upgrade-"));
     try {
       await work(probe, async (files) => {
@@ -133,7 +133,9 @@ describe("migrations", () => {
       });
     } finally {
       await probe.end();
-      await pool.query("DROP DATABASE IF EXISTS upgrade_probe WITH (FORCE)");
+      // Not by force: a connection may still be closing after end(), and nobody listens for its error any more.
+      // PostgreSQL waits up to 5 s for it.
+      await pool.query("DROP DATABASE upgrade_probe");
       await rm(directory, { recursive: true, force: true });
     }
   }
@@ -184,6 +186,26 @@ describe("migrations", () => {
       } finally {
         await rm(older, { recursive: true, force: true });
       }
+    }));
+
+  it("leave a table alone that is in use for more than two seconds, let its writers through, and change it at the next try", () =>
+    upgrading(async (busy, migrateWith) => {
+      await migrateWith(MIGRATIONS.slice(0, MIGRATIONS.indexOf("007_outbox_traceparent.sql")));
+      const user = await busy.connect();
+      try {
+        // The version before, in the middle of its work.
+        await user.query("BEGIN");
+        await user.query("LOCK TABLE shared.outbox IN ROW EXCLUSIVE MODE");
+        const refused = expect(migrateWith(["007_outbox_traceparent.sql"])).rejects.toMatchObject({ code: "55P03" });
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        // Behind the ALTER, and still within the limit of its statement.
+        await busy.query("INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at) VALUES ('00000000-0000-7000-8000-000000000001', 'a', 'chance.tenants.Probe', 'probe', '{}', now())");
+        await refused;
+        await user.query("COMMIT");
+      } finally {
+        user.release();
+      }
+      await expect(migrateWith(["007_outbox_traceparent.sql"])).resolves.toEqual(["007_outbox_traceparent.sql"]);
     }));
 
   it("roll a failing file back completely and record nothing of it", async () => {
