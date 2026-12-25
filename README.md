@@ -274,8 +274,10 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
 - **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
   The API port never serves `/metrics`, so the gateway cannot route to it. The listener starts with the service and
   closes with it. Every service has the same default, so two of them started on one machine need different ports.
-- **`route`** is the route's template (`/v1/tenants/:id/members`), or `unmatched` for a path no route matches. An id
-  or a raw URL never becomes a label value, so the number of series stays bounded.
+- **`route`** is the route's template (`/v1/tenants/:id/members`), or `unmatched` for a path no route matches and for
+  the `400` and `414` that Fastify answers before it looks for a route (a URL that does not decode, a path parameter
+  that is too long; counted with a duration of 0). An id or a raw URL never becomes a label value, so the number of
+  series stays bounded.
 - **`tenant`** is the tenant of the token the service verified, or `none`: no token, a token that was turned down, or
   one that names no organization. It is never read from a header or the body.
 - **Errors** are the `status_code` values from 400 up. The duration runs from the arrival of the request to the end
