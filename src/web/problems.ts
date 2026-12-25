@@ -81,6 +81,8 @@ export function frameworkErrorHandler(error: FastifyError, request: FastifyReque
     request.log.error({ err: error }, "Fastify failed before a route matched");
     send(reply, problem(request, 500, "internal_error", "The service failed to handle the request"));
   }
+  // No hook runs for this answer, so nothing else would count it.
+  request.server.recordFrameworkError?.(request, reply);
 }
 
 /** `isUnavailable` tells the errors of a store that is out of reach or too busy from those of the service itself. */

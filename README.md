@@ -255,8 +255,7 @@ body.
 
 ## Metrics
 
-The service counts and times every request it answers: rate, errors and duration of the HTTP API in the Prometheus
-text format. The names, the labels and the port are the same in every Node service of the platform, so one dashboard
+The service counts and times its requests: rate, errors and duration of the HTTP API in the Prometheus text format. The names, the labels and the port are the same in every Node service of the platform, so one dashboard
 reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts)
 (prom-client 15).
 
@@ -274,12 +273,19 @@ reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](s
 - **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
   The API port never serves `/metrics`, so the gateway cannot route to it. The listener starts with the service and
   closes with it. Every service has the same default, so two of them started on one machine need different ports.
-- **`route`** is the route's template (`/v1/tenants/:id/members`), or `unmatched` for a path no route matches. An id
-  or a raw URL never becomes a label value, so the number of series stays bounded.
+- **`route`** is the route's template (`/v1/tenants/:id/members`), or `unmatched` for a path no route matches and for
+  the `400` and `414` that Fastify answers before it looks for a route (a URL that does not decode, a path parameter
+  that is too long; counted with a duration of 0). An id or a raw URL never becomes a label value, so the number of
+  series stays bounded.
 - **`tenant`** is the tenant of the token the service verified, or `none`: no token, a token that was turned down, or
   one that names no organization. It is never read from a header or the body.
 - **Errors** are the `status_code` values from 400 up. The duration runs from the arrival of the request to the end
   of its answer, the token check included.
+- **`499`** is a request whose connection closed before its answer was complete: a closed browser, or the gateway that
+  gave up after its 30 s. Its duration ends there, so the slowest requests are in the histogram too. Its span has no
+  status but the error `aborted`.
+- **Not counted** is the bare `503` that Fastify sends to a request which still arrives over an open connection while the
+  service closes; only the traces have it.
 - **The database pool** is read at every scrape, so the three series show it as it is at that moment. Waiting clients
   above 0 mean that requests queue for a connection: the pool is the bottleneck, too small or its connections held
   too long. Without a database (`APP_ENV=local` and no `DATABASE_URL`) the series are absent.
