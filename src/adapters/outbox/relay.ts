@@ -1,6 +1,7 @@
 import { INVITE_KEPT_AFTER_EXPIRY_MS } from "../../domain/invite.js";
 import type { Clock, EventPublisher, Logger, Store } from "../../usecases/ports.js";
 import { PUBLISHED_RETENTION_MS } from "../retention.js";
+import { publishInTrace } from "../tracing/events.js";
 
 export interface RelayOptions {
   store: Store;
@@ -77,7 +78,7 @@ export class OutboxRelay {
       let published = 0;
       for (const row of await outbox.claimBatch(this.batchSize)) {
         try {
-          await publisher.publish(row.subject, row.payload, row.id);
+          await publishInTrace(row, (headers) => publisher.publish(row.subject, row.payload, row.id, headers));
         } catch (error) {
           await outbox.markFailed(row.id, error instanceof Error ? error.message : String(error));
           logger.warn({ eventId: row.id, subject: row.subject, attempts: row.attempts + 1, err: error }, "Could not publish an event");

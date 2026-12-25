@@ -305,12 +305,17 @@ service of the platform.
 | `POST /v1/invites/:code/accept` | each request, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, a path parameter that is too long, a request while the service closes) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of the checked token) |
 | `POST markets` | each attempt of a call to Keycloak or markets | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
 | `INSERT shared.outbox`, `SELECT set_config`, `COMMIT` | each statement: what it does and to which table, or which function it calls | `db.system.name`, `db.operation.name`, `db.collection.name` |
+| `publish si.chance.tenants.TenantCreated.v1` | each attempt to publish an event, in the trace of the request that wrote it | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (the subject), `messaging.message.id` (the event's) |
 | `pool.connect` | the wait for a connection of the pool before a transaction; long ones mean that the pool is the bottleneck | `db.system.name` |
 | `identity-sync tenant`, `identity-sync member` | each item of the identity sync, a trace of its own | none |
 
 - **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
   Without it nothing is sent and the SDK is not loaded, but the trace of a caller (the W3C header `traceparent`) still
   goes on to Keycloak and markets, so the service leaves no hole between two others.
+- **Through the outbox.** The table keeps the `traceparent` of the request that wrote the event (column `traceparent`), and
+  the relay publishes the event in that trace, whenever it gets to it. The message has a `traceparent` of its own as a
+  header beside `Nats-Msg-Id`, never in the event, so a consumer can go on with the trace and none has to. An event
+  written without a trace, or by a version before the column, goes out without the header.
 - **From the log to the trace.** Every log line of a request has `trace_id` and `span_id`; the logger adds them, not the
   code that logs. So has a line written while an item of the identity sync is worked on.
 - **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag).
@@ -365,7 +370,7 @@ APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants NAT
 npm run lint                     # ESLint, including the layer rules below
 npm run typecheck
 npm test                         # unit, web, contract and chart tests; npm test -- --coverage for the coverage report
-npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races, the identity-sync queue, the traces
+npm run test:integration         # PostgreSQL 18 and NATS in Testcontainers (needs Docker): migrations, constraints, races, the identity-sync queue, the traces
 ```
 
 The pipeline runs the integration tests on every pull request too, except for the next one.

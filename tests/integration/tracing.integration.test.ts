@@ -1,5 +1,7 @@
 import { trace } from "@opentelemetry/api";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { MemoryEventPublisher } from "../../src/adapters/memory/memory-publisher.js";
+import { OutboxRelay } from "../../src/adapters/outbox/relay.js";
 import { runMigrations } from "../../src/adapters/postgres/migrate.js";
 import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { traceDatabase } from "../../src/adapters/tracing/database.js";
@@ -72,6 +74,22 @@ describe("the database work of a request", () => {
       failed: false,
       attributes: { "db.system.name": "postgresql", "db.operation.name": "INSERT", "db.collection.name": "shared.tenants" },
     });
+  });
+
+  it("leaves the request's span with each event, for the relay to publish it in the same trace", async () => {
+    await inSpan("request", {}, createTenant);
+    const publisher = new MemoryEventPublisher();
+    const relay = new OutboxRelay({ store: new PostgresStore(database.service), publisher, clock: new TestClock(), logger, pollMs: 10 });
+    await expect(relay.runOnce()).resolves.toEqual({ published: 2, failed: false });
+    await tracing.stop();
+
+    const spans = traces.spans();
+    const request = spans.find(({ name }) => name === "request");
+    const { rows } = await database.admin.query<{ traceparent: string }>("SELECT traceparent FROM shared.outbox");
+    expect(rows).toEqual([1, 2].map(() => ({ traceparent: `00-${request?.traceId}-${request?.spanId}-01` })));
+    const publishing = spans.filter(({ kind }) => kind === "producer");
+    expect(publishing.map(({ traceId, parentSpanId }) => [traceId, parentSpanId])).toEqual([1, 2].map(() => [request?.traceId, request?.spanId]));
+    expect(publisher.published.map(({ headers }) => headers["traceparent"])).toEqual(publishing.map(({ traceId, spanId }) => `00-${traceId}-${spanId}-01`));
   });
 
   it("shows no value, no statement and no message of the server, also when a statement fails", async () => {

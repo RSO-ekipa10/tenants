@@ -4,6 +4,7 @@ import type { Tenant } from "../../domain/tenant.js";
 import { Conflict, NotFound } from "../../usecases/errors.js";
 import type { IdentitySyncItem, Keyset, OutboxRow, Repositories, Store } from "../../usecases/ports.js";
 import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/support.js";
+import { currentTraceparent } from "../tracing/events.js";
 
 /** A row of the identity-sync queue, as the table holds it. */
 export interface IdentitySyncRow extends IdentitySyncItem {
@@ -157,7 +158,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
     },
     outbox: {
       add(message) {
-        state().outbox.push({ ...message, publishedAt: null, attempts: 0, lastError: null });
+        state().outbox.push({ ...message, traceparent: currentTraceparent(), publishedAt: null, attempts: 0, lastError: null });
         return done(undefined);
       },
       claimBatch(limit) {

@@ -3,10 +3,11 @@ import { connect } from "node:net";
 import type { AddressInfo } from "node:net";
 import type { InjectOptions } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { inSpan } from "../../src/adapters/tracing/span.js";
 import { startTracing } from "../../src/adapters/tracing/tracing.js";
 import type { Tracing } from "../../src/adapters/tracing/tracing.js";
 import { tenantOfRequest } from "../../src/web/auth.js";
-import { RecordingLogger, TEST_LIMITS, createHarness } from "../support/harness.js";
+import { RecordingLogger, TEST_LIMITS, caller, createHarness } from "../support/harness.js";
 import { startTraceStore } from "../support/traces.js";
 
 // The traces of the whole application, wired the way src/main.ts wires them.
@@ -122,6 +123,60 @@ describe("the traces of the application", () => {
     expect(others).toEqual([]);
     const line = h.logLines.find((written) => written.includes("server is closing"));
     expect(JSON.parse(line ?? "")).toMatchObject({ trace_id: TRACE, span_id: span?.spanId });
+  });
+
+  it("go on with the events of the request, published later by the relay, and through the message's header to whoever reads it", async () => {
+    await acme();
+    // The relay's own work belongs to some other trace, to show that it does not count.
+    await inSpan("elsewhere", {}, () => h.relay.runOnce());
+    await tracing.stop();
+
+    const [request, created, joined, elsewhere] = store.spans();
+    expect(elsewhere).toMatchObject({ name: "elsewhere", parentSpanId: null });
+    expect(created).toEqual({
+      name: "publish si.chance.tenants.TenantCreated.v1",
+      kind: "producer",
+      traceId: request?.traceId,
+      spanId: expect.any(String),
+      parentSpanId: request?.spanId,
+      attributes: {
+        "messaging.system": "nats",
+        "messaging.operation.name": "publish",
+        "messaging.operation.type": "send",
+        "messaging.destination.name": h.publisher.published[0]?.subject,
+        "messaging.message.id": h.publisher.published[0]?.messageId,
+      },
+      failed: false,
+    });
+    expect(joined).toMatchObject({ name: "publish si.chance.tenants.MemberJoined.v1", traceId: request?.traceId, parentSpanId: request?.spanId });
+    expect(h.publisher.published.map(({ headers }) => headers)).toEqual([created, joined].map((span) => ({ traceparent: `00-${request?.traceId}-${span?.spanId}-01` })));
+    // The contract of the event stays as it is.
+    expect(JSON.stringify(h.publisher.published.map(({ event }) => event))).not.toContain("traceparent");
+  });
+
+  it("show a publish that failed, and the one that then passed", async () => {
+    await acme();
+    h.publisher.failNext = 1;
+    await h.relay.runOnce();
+    await h.relay.runOnce();
+    await tracing.stop();
+
+    const publishing = store.spans().filter(({ kind }) => kind === "producer");
+    expect(publishing.map(({ name, failed }) => [name.split(".").at(-2), failed])).toEqual([
+      ["TenantCreated", true],
+      ["TenantCreated", false],
+      ["MemberJoined", false],
+    ]);
+    expect(new Set(publishing.map(({ traceId }) => traceId)).size).toBe(1);
+  });
+
+  it("leave an event without a trace as it is: no span, no header", async () => {
+    await h.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller() });
+    await expect(h.relay.runOnce()).resolves.toEqual({ published: 2, failed: false });
+    await tracing.stop();
+
+    expect(h.publisher.published.map(({ headers }) => headers)).toEqual([{}, {}]);
+    expect(store.spans()).toEqual([]);
   });
 
   it("hold no token, invite code, e-mail address, user id or query string", async () => {

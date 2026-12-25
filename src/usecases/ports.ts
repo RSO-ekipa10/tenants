@@ -91,6 +91,8 @@ export interface OutboxMessage {
 }
 
 export interface OutboxRow extends OutboxMessage {
+  /** The trace of the request that wrote the row, which the store notes by itself; null when there was none. */
+  traceparent: string | null;
   publishedAt: Date | null;
   attempts: number;
   lastError: string | null;
@@ -198,9 +200,12 @@ export interface IdentityProvider {
   setRole(tenantId: string, userId: string, role: Role): Promise<void>;
 }
 
-/** The message broker. The message id lets the broker drop a repeated publish of the same event. */
+/**
+ * The message broker. The message id lets the broker drop a repeated publish of the same event; `headers` go with the
+ * message, beside the event.
+ */
 export interface EventPublisher {
-  publish(subject: string, event: CloudEvent<unknown>, messageId: string): Promise<void>;
+  publish(subject: string, event: CloudEvent<unknown>, messageId: string, headers?: Readonly<Record<string, string>>): Promise<void>;
 }
 
 /** The kinds of share link markets knows (contracts/markets-admission.openapi.yaml). */
