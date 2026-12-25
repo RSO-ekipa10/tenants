@@ -14,6 +14,7 @@ import { PostgresStore, createMigrationPool, createPool } from "./adapters/postg
 import { databaseUnavailable } from "./adapters/postgres/unavailable.js";
 import { DAY_MS } from "./adapters/retention.js";
 import { randomIds, systemClock } from "./adapters/system.js";
+import { traceDatabase } from "./adapters/tracing/database.js";
 import { inSpan } from "./adapters/tracing/span.js";
 import { startTracing } from "./adapters/tracing/tracing.js";
 import { ConfigError, loadConfig } from "./config.js";
@@ -81,6 +82,7 @@ async function main(): Promise<void> {
   if (config.databaseUrl !== null) {
     pool = createPool(config.databaseUrl, config.databasePoolMax, config.databaseStatementTimeoutMs);
     pool.on("error", (error) => logger.error({ err: error }, "An idle database connection failed"));
+    traceDatabase(pool);
     await migrate(config.databaseUrl, logger);
     store = new PostgresStore(pool);
   } else {

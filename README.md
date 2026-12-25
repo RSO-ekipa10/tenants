@@ -304,6 +304,8 @@ service of the platform.
 |---|---|---|
 | `POST /v1/invites/:code/accept` | each request, from its arrival to the end of its answer; one that Fastify refuses before it looks for a route (a URL that does not decode, a path parameter that is too long, a request while the service closes) is named `POST` alone | `http.request.method`, `http.route`, `http.response.status_code`, `tenant.id` (of the checked token) |
 | `POST markets` | each attempt of a call to Keycloak or markets | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
+| `INSERT shared.outbox`, `SELECT set_config`, `COMMIT` | each statement: what it does and to which table, or which function it calls | `db.system.name`, `db.operation.name`, `db.collection.name` |
+| `pool.connect` | the wait for a connection of the pool before a transaction; long ones mean that the pool is the bottleneck | `db.system.name` |
 | `identity-sync tenant`, `identity-sync member` | each item of the identity sync, a trace of its own | none |
 
 - **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
@@ -313,9 +315,11 @@ service of the platform.
 - **A store that is slow or gone** costs no request anything: at most 2048 spans wait, a batch is given up after 5 s and
   the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over, with the number of
   spans in the batches that were lost.
-- **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message. No span
-  has a URL, a header, a user id or anything else a caller wrote: the paths hold invite codes and user ids. The ready-made
-  instrumentations record all of these by themselves, which is why the few hooks here are the service's own.
+- **What is left out.** A failed span has the code or the class of the error (`error.type`), never its message: PostgreSQL
+  repeats the value it could not read. No span has a statement or its values, a URL, a header, a user id or anything else a
+  caller wrote: the paths hold invite codes and user ids. The ready-made instrumentations record most of these by
+  themselves, and the one for `pg` needs a loader hook in an ES module, which is why the few hooks here are the service's
+  own.
 - **No span** for the probes, for `/metrics` and for the polls of the background loops.
 
 ## Shutdown
@@ -359,7 +363,7 @@ APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants NAT
 npm run lint                     # ESLint, including the layer rules below
 npm run typecheck
 npm test                         # unit, web, contract and chart tests; npm test -- --coverage for the coverage report
-npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races, the identity-sync queue
+npm run test:integration         # PostgreSQL 18 in Testcontainers (needs Docker): migrations, constraints, races, the identity-sync queue, the traces
 ```
 
 The pipeline runs the integration tests on every pull request too, except for the next one.
