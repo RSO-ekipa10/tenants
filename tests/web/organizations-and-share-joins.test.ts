@@ -132,6 +132,19 @@ describe("POST /v1/share-joins", () => {
     }
   });
 
+  it("answers 403 share_links_not_enabled where the organization has no share links yet, and a member as before", async () => {
+    h.flags.turn("share-links", "off", tenantIds[0]);
+    try {
+      const refused = await join(shareToken(1), { sub: "late" });
+      expect(refused).toMatchObject({ status: 403, body: { code: "share_links_not_enabled", detail: "This organization does not use share links yet", instance: "/v1/share-joins" } });
+      expect(refused.headers).not.toHaveProperty("retry-after");
+      expectContract(refused);
+      expect((await join(shareToken(1))).body).toMatchObject({ tenantId: tenantIds[0], role: "trader", joined: false });
+    } finally {
+      h.flags.turn("share-links", "on", tenantIds[0]);
+    }
+  });
+
   it("answers 503 identity_provider_unavailable with Retry-After when no service token for markets can be had", async () => {
     h.markets.failWith = { kind: "no_service_token", reason: "Keycloak gave no answer in time" };
     try {

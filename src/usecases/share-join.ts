@@ -3,7 +3,7 @@ import { newMembership } from "../domain/membership.js";
 import type { Role } from "../domain/role.js";
 import type { Tenant } from "../domain/tenant.js";
 import { DependencyUnavailable, Forbidden, NotFound } from "./errors.js";
-import type { Caller, ShareAdmission, UseCaseDeps } from "./ports.js";
+import type { Caller, FeatureFlags, ShareAdmission, UseCaseDeps } from "./ports.js";
 import { eventContext, outboxMessage } from "./support.js";
 import { assertJoinable } from "./tenant-status.js";
 
@@ -41,11 +41,14 @@ const linkNotFound = (): NotFound => new NotFound("share_link_not_found", "No va
  * Repeating it is safe: a member of the market's organization gets the membership back and nothing is written (also
  * for a link meant for members only). A new membership is stored like an invite's, with MemberJoined (via
  * "share_link" and the market) and the identity-sync item in one transaction.
+ *
+ * While the flag "share-links" is off for the market's organization, nobody new joins it this way.
  */
 export class ShareJoin {
   constructor(
     private readonly deps: UseCaseDeps,
     private readonly admission: ShareAdmission,
+    private readonly flags: FeatureFlags,
   ) {}
 
   async execute(input: ShareJoinInput): Promise<ShareJoinResult> {
@@ -76,6 +79,10 @@ export class ShareJoin {
     assertJoinable(tenant);
     if (answer.decision === "members_only") throw new Forbidden("share_link_members_only", "This link is for members of the organization only");
     if (answer.decision === "denied") throw new Forbidden("share_link_not_permitted", "This link is not meant for this account");
+    // Last: the reasons above stay true once the flag is on. The organization is the link's, never the token's.
+    if (!(await this.flags.isOn("share-links", { tenantId: tenant.id, userId: input.caller.userId }))) {
+      throw new Forbidden("share_links_not_enabled", "This organization does not use share links yet");
+    }
 
     return this.join(tenant, answer.marketId, input.caller).then(
       () => result(SHARE_JOIN_ROLE, true),

@@ -42,6 +42,8 @@ describe("loadConfig", () => {
       databaseUrl: production.DATABASE_URL,
       databasePoolMax: 5,
       natsUrl: production.NATS_URL,
+      runtimeConfigDir: null,
+      runtimeConfigPollMs: 10_000,
       outboxPollMs: 300,
       streamMaxAgeDays: 30,
       identitySyncPollMs: 500,
@@ -77,6 +79,8 @@ describe("loadConfig", () => {
       MAX_EVENT_LOOP_DELAY_MS: "250",
       AUTH_ROLES_CLAIM: "resource_access.chance.roles",
       AUTH_TENANT_CLAIM: "org",
+      RUNTIME_CONFIG_DIR: "/etc/tenants/runtime",
+      RUNTIME_CONFIG_POLL_MS: "5000",
       OUTBOX_POLL_MS: "1000",
       STREAM_MAX_AGE_DAYS: "45",
       IDENTITY_SYNC_POLL_MS: "250",
@@ -102,6 +106,8 @@ describe("loadConfig", () => {
       databasePoolMax: 12,
       databaseStatementTimeoutMs: 900,
       load: { maxInFlight: 40, maxInFlightPerTenant: 10, maxEventLoopDelayMs: 250 },
+      runtimeConfigDir: "/etc/tenants/runtime",
+      runtimeConfigPollMs: 5000,
       outboxPollMs: 1000,
       streamMaxAgeDays: 45,
       identitySyncPollMs: 250,
@@ -245,6 +251,10 @@ describe("loadConfig", () => {
 
   it.each(["49", "60001", "1.5", "soon"])("refuses OUTBOX_POLL_MS=%s", (ms) => {
     expect(problemsOf({ ...production, OUTBOX_POLL_MS: ms })).toEqual([expect.stringContaining("OUTBOX_POLL_MS")]);
+  });
+
+  it.each(["999", "3600001", "often"])("refuses RUNTIME_CONFIG_POLL_MS=%s", (ms) => {
+    expect(problemsOf({ ...production, RUNTIME_CONFIG_POLL_MS: ms })).toEqual([expect.stringContaining("RUNTIME_CONFIG_POLL_MS")]);
   });
 
   it("keeps the stream 1 to 365 days", () => {

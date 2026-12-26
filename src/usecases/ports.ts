@@ -3,6 +3,7 @@ import type { InviteCode } from "../domain/invite.js";
 import type { Membership } from "../domain/membership.js";
 import type { Role } from "../domain/role.js";
 import type { Tenant, TenantStatus } from "../domain/tenant.js";
+import type { FlagName } from "./flags.js";
 
 // What the use cases need from outside; the adapters implement it (ADR-001).
 
@@ -241,6 +242,18 @@ export type ShareAdmissionOutcome =
 /** Markets' admission check of share links. It never throws: a failure is an outcome too. */
 export interface ShareAdmission {
   admit(request: ShareAdmissionRequest): Promise<ShareAdmissionOutcome>;
+}
+
+/** Whom a flag is asked for: the organization the request is about, which need not be the token's, and the token's user. */
+export interface FlagSubject {
+  tenantId: string;
+  userId: string;
+}
+
+/** The switches of the service (ADR-073), asked anew each time they are needed. */
+export interface FeatureFlags {
+  /** Is it on for this user in this organization? Never rejects: what cannot be decided is the flag's default. */
+  isOn(flag: FlagName, subject: FlagSubject): Promise<boolean>;
 }
 
 export interface Clock {

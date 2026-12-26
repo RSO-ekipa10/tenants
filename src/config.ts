@@ -6,6 +6,9 @@ import type { ResilienceSettings } from "./adapters/http/resilience.js";
 import { DEFAULT_STREAM_MAX_AGE_DAYS } from "./adapters/retention.js";
 import { SecretFilesError, withSecretFiles } from "./secret-files.js";
 
+/** The feature flags (ADR-073) in RUNTIME_CONFIG_DIR, in flagd's format. */
+export const FLAGS_FILE_NAME = "flags.json";
+
 const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
 
 export interface AuthConfig {
@@ -71,6 +74,10 @@ export interface Config {
   outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent">>;
   /** How many tenants may be created (ADR-065): per user, per hour across the platform, and whether at all. */
   tenantCreation: { perUserMax: number; perHourMax: number; open: boolean };
+  /** The mounted directory of flags.json; null: no file is read, and the flags keep their defaults. */
+  runtimeConfigDir: string | null;
+  /** The file is also read this often, since a ConfigMap update swaps a link that a watch can miss. */
+  runtimeConfigPollMs: number;
   /** The relay's pause between two looks at an empty outbox. */
   outboxPollMs: number;
   /** The TENANTS stream's max age, and how long the outbox keeps a published row. */
@@ -236,6 +243,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       perHourMax: integer("TENANT_CREATIONS_PER_HOUR_MAX", 20, 1, 10_000),
       open: creation !== "closed",
     },
+    runtimeConfigDir: text("RUNTIME_CONFIG_DIR") ?? null,
+    runtimeConfigPollMs: integer("RUNTIME_CONFIG_POLL_MS", 10_000, 1000, 3_600_000),
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
     streamMaxAgeDays: integer("STREAM_MAX_AGE_DAYS", DEFAULT_STREAM_MAX_AGE_DAYS, 1, 365),
     identitySyncPollMs: integer("IDENTITY_SYNC_POLL_MS", 500, 50, 60_000),

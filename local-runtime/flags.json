@@ -1,0 +1,11 @@
+{
+  "$schema": "https://flagd.dev/schema/v0/flags.json",
+  "flags": {
+    "share-links": {
+      "state": "ENABLED",
+      "variants": { "on": true, "off": false },
+      "defaultVariant": "on",
+      "metadata": { "kind": "release", "owner": "radov02", "expires": "2027-03-31" }
+    }
+  }
+}

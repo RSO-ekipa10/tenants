@@ -106,7 +106,7 @@ describe("ShareJoin", () => {
       release = resolve;
     });
     // Both requests find no membership before either transaction runs.
-    const racing = new ShareJoin({ ...core.deps, store: storeWaitingBeforeTransactions(core.store, turn) }, core.markets);
+    const racing = new ShareJoin({ ...core.deps, store: storeWaitingBeforeTransactions(core.store, turn) }, core.markets, core.flags);
     const both = Promise.all(
       [1, 2].map((request) => racing.execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("ana", request) })),
     );
@@ -121,9 +121,76 @@ describe("ShareJoin", () => {
 
   it("fails as the store fails when it is no repeat, with nothing written", async () => {
     const core = await acmeWithLink();
-    const failing = new ShareJoin({ ...core.deps, store: storeFailingAtCommit(core.store) }, core.markets);
+    const failing = new ShareJoin({ ...core.deps, store: storeFailingAtCommit(core.store) }, core.markets, core.flags);
 
     await expect(failing.execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("ana") })).rejects.toThrow("database is down");
     expect(membershipsOf(core.store.snapshot(), "ana")).toEqual([]);
+  });
+});
+
+describe("ShareJoin where the organization does not use share links yet", () => {
+  const notEnabled = { kind: "forbidden", code: "share_links_not_enabled", message: "This organization does not use share links yet" };
+
+  /** As above, with the flag off for everybody. */
+  async function acmeWithoutShareLinks(link: Partial<FakeLink> = {}) {
+    const core = await acmeWithLink(link);
+    core.flags.turn("share-links", "off");
+    return core;
+  }
+
+  it("refuses whoever would join, asks markets once and writes nothing", async () => {
+    const { join, store, markets, logger } = await acmeWithoutShareLinks();
+    const before = store.snapshot();
+
+    await expect(join("ana")).rejects.toMatchObject(notEnabled);
+
+    expect(store.snapshot()).toEqual(before);
+    expect(markets.requests).toHaveLength(1);
+    expect(logger.lines).toEqual([]);
+  });
+
+  it("asks about the organization of the link and the user of the token", async () => {
+    const { join, flags, tenant } = await acmeWithoutShareLinks();
+    await join("ana").catch(() => undefined);
+    expect(flags.asked).toEqual([{ flag: "share-links", tenantId: tenant.id, userId: "ana" }]);
+  });
+
+  it("lets people into the organization that has them, and into no other", async () => {
+    const { join, flags, tenant, useCases, markets, store } = await acmeWithLink();
+    const { tenant: globex } = await useCases.createTenant.execute({ name: "Globex", slug: "globex", emailVerified: true, caller: caller("hank") });
+    markets.links.set(shareToken(2), { linkType: "everyone", tenantId: globex.id, marketId: MARKET });
+    flags.turn("share-links", "off", globex.id);
+
+    await expect(join("ana")).resolves.toMatchObject({ tenantId: tenant.id, joined: true });
+    await expect(join("ana", {}, shareToken(2))).rejects.toMatchObject(notEnabled);
+    expect(membershipsOf(store.snapshot(), "ana")).toEqual([expect.objectContaining({ tenantId: tenant.id })]);
+  });
+
+  it("still gives a member the membership back, also one who came through a link before", async () => {
+    const { join, flags, store } = await acmeWithLink();
+    await join("ana");
+    flags.turn("share-links", "off");
+    const before = store.snapshot();
+
+    await expect(join("ana")).resolves.toMatchObject({ role: "trader", joined: false });
+    await expect(join("founder")).resolves.toMatchObject({ role: "tenant-admin", joined: false });
+    expect(store.snapshot()).toEqual(before);
+  });
+
+  it.each<[string, Partial<FakeLink>]>([
+    ["share_link_members_only", { linkType: "members" }],
+    ["share_link_not_permitted", { linkType: "profiles", emails: ["bo@example.com"] }],
+  ])("comes after %s, which would stay true with the flag on", async (code, link) => {
+    const { join, flags } = await acmeWithoutShareLinks(link);
+    await expect(join("ana")).rejects.toMatchObject({ kind: "forbidden", code });
+    expect(flags.asked).toEqual([]);
+  });
+
+  it("comes after tenant_suspended, and after a link nobody knows", async () => {
+    const { join, tenant, useCases } = await acmeWithoutShareLinks();
+    await useCases.suspendTenant.execute({ tenantId: tenant.id, reason: "Spam", caller: caller("platform-1") });
+
+    await expect(join("ana")).rejects.toMatchObject({ kind: "forbidden", code: "tenant_suspended" });
+    await expect(join("ana", {}, shareToken(99))).rejects.toMatchObject({ kind: "not_found", code: "share_link_not_found" });
   });
 });

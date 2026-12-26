@@ -20,7 +20,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor; `role` narrows it (the web app asks `role=tenant-admin&limit=2` to know whether the caller is the only admin) |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
 | `POST /v1/invites/accept` | any valid token | Join the invite's tenant with the code in the body, also as a member of other tenants (one membership per user and tenant, each with its own role); accepting again as a member gives the same membership back |
-| `POST /v1/share-joins` | any valid token | Join the organization of a shared market with the link's token (in the body): markets says what the link allows, tenants adds a `trader` membership; a member gets the membership back, a link for members only or for other addresses answers 403, an unknown one 404, markets or the service token for it out of reach 503 |
+| `POST /v1/share-joins` | any valid token | Join the organization of a shared market with the link's token (in the body): markets says what the link allows, tenants adds a `trader` membership; a member gets the membership back, a link for members only or for other addresses answers 403, and so does one of an organization that does not use share links yet; an unknown one 404, markets or the service token for it out of reach 503 |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only and answers `503 shutting_down` from the start of a shutdown |
 
 The tenant always comes from the token, never from the request: a path `{id}` that is not the token's tenant is
@@ -58,6 +58,9 @@ Status codes worth knowing:
 - `429 tenant_busy` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` requests of the token's organization are in
   progress. Half of the places stay free for the others, so one busy organization cannot shut them out. Requests without
   an organization in the token count only towards the limit above.
+- `403 share_links_not_enabled` on a share join: the flag `share-links` is off for the market's organization. It is the
+  last question before the join, so a link that would not let the caller in anyway says why instead. Who is a member
+  already gets the membership back whatever the flag says.
 - `410 invite_expired` or `410 invite_used_up` when accepting an invite: the code was right but is of no use any more, so
   ask for a new one. 30 days after its expiry an invite is deleted, and its code answers `404 invite_not_found` like one
   that never existed, also to a member who accepts again.
@@ -237,6 +240,8 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 | `TENANTS_PER_USER_MAX` | `3` | no | Tenants one user may create, whatever their status (1 to 100) |
 | `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
 | `TENANT_CREATION` | `open` | no | `closed` pauses creating tenants |
+| `RUNTIME_CONFIG_DIR` | none | no | The mounted directory of `flags.json` (see "Feature flags"); the chart sets it. Without it every flag keeps its default |
+| `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the file is read besides the watch (1000 to 3600000) |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
 | `STREAM_MAX_AGE_DAYS` | `30` | no | Max age of the `TENANTS` stream and how long the outbox keeps a published row (1 to 365 days); the same in every service |
 | `IDENTITY_SYNC_POLL_MS` | `500` | no | How long the identity-sync worker waits before it looks at a queue with nothing due again (50 to 60000) |
@@ -263,6 +268,46 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 
 With `APP_ENV=local` the three `AUTH_` settings default to a Keycloak on `http://localhost:8081` (realm `chance`,
 audience `chance`); tokens are verified there too.
+
+## Feature flags
+
+| Flag | Kind | Off means | Default | Gone by |
+|---|---|---|---|---|
+| `share-links` | release | A share link brings nobody new into the organization: `403` `share_links_not_enabled`. Members stay, and get their membership back as before | off | 2027-03-31 |
+
+The use case asks one port, "is this on for this user in this organization?", with the organization of the link and the user
+of the verified token. Behind it is [OpenFeature](https://openfeature.dev) with a file in
+[flagd's format](https://flagd.dev/reference/flag-definitions/), read and decided inside the process (ADR-073), so a share
+join still waits for nobody but markets.
+
+**Switching it on.** In the cluster that is one line for tenants in `apps/values.yaml` of
+[`deployments`](https://github.com/RSO-ekipa10/deployments), through a pull request:
+
+```yaml
+  tenants:
+    flags:
+      share-links: { onFor: [0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11] }   # these organizations only
+```
+
+The next organization goes into the same list, `share-links: on` is for all, and without the line it is off for all. The chart
+renders its value `flags` into a ConfigMap of its own, so no Pod restarts:
+
+- **When it counts:** Kubernetes brings the change into the Pod within about a minute; the service reads the file at once, or
+  after `RUNTIME_CONFIG_POLL_MS` when the watch misses it. One log line says what the flag was and what it is now (`A feature
+  flag changed`).
+- **When the file is broken, missing or lacks the flag,** the last valid one stays, with one line in the log. A service that
+  starts without a valid file takes the default above.
+- **What the chart refuses:** a flag, variant, rule or id it does not know, a flag without a `kind` and an `owner`, and a
+  release flag without the day it `expires`. Without quotes, YAML reads `off` as `false`, which is refused as well.
+  `state: DISABLED` is flagd's word for "the default in the code", so it is not taken either.
+
+**When it goes.** Once share links are on for all organizations and nobody wants them back, the question leaves
+`src/usecases/share-join.ts`, and with it the flag and the `403`. After the day in the table every pull request in `deployments`
+fails its check. The chart takes no flag it does not know, so the order is: `defaultVariant: "on"` here, then the line out of
+`deployments`, and only then the flag out of this repository.
+
+**A new flag** is a line in `src/usecases/flags.ts`, the question in its use case, and its definition in `helm/values.yaml`,
+`helm/values.schema.json` and `local-runtime/flags.json`; `tests/chart-flags.test.ts` holds them together.
 
 ## Logs
 
@@ -388,8 +433,12 @@ PostgreSQL 18 and the NATS of `compose.yaml` the data survives a restart and the
 
 ```bash
 docker compose up -d
-APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants NATS_URL=nats://localhost:4222 npm start
+APP_ENV=local DATABASE_URL=postgres://tenants:tenants@localhost:5432/tenants NATS_URL=nats://localhost:4222 \
+  RUNTIME_CONFIG_DIR=local-runtime npm start
 ```
+
+The feature flags of this run are in `local-runtime/flags.json`, where share links are on for everybody. The file can be edited
+while the service runs. Without `RUNTIME_CONFIG_DIR` they are off, as in the first example.
 
 ## Tests
 
@@ -429,7 +478,7 @@ traces go nowhere or that the secrets are back in the environment.
 |---|---|---|
 | `src/domain` | Entities, rules and event builders, no I/O | nothing outside the domain |
 | `src/usecases` | One class per use case, the ports (interfaces); `ReconcileIdentity` runs in the worker, never in a request | the domain |
-| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the markets client, the metrics and the tracing module, the clock and the id generator | use cases and domain |
+| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the markets client, the watcher of a mounted file and the feature flags in it, the metrics and the tracing module, the clock and the id generator | use cases and domain |
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |

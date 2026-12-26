@@ -3,6 +3,7 @@ import { DEFAULT_LEASE_MS, IdentitySyncWorker } from "../../src/adapters/identit
 import type { IdentitySyncWorkerOptions, ItemReconciler } from "../../src/adapters/identity-sync/worker.js";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
 import type { IdentitySyncClaim, IdentitySyncItem, IdentitySyncQueue } from "../../src/usecases/ports.js";
+import { eventually } from "../support/eventually.js";
 import { RecordingLogger, TestClock, createCore, insertBareTenant, queueOf } from "../support/harness.js";
 
 /** `count` tenants, one millisecond apart, each with a queued item; nothing reconciled yet. */
@@ -40,15 +41,6 @@ function oneItemQueue(item: IdentitySyncItem) {
 }
 
 const failing = (error: Error): ItemReconciler => ({ execute: () => Promise.reject(error) });
-
-/** Polls the condition until it holds; fails after `ms`. */
-async function eventually(condition: () => boolean, ms = 2000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!condition()) {
-    if (Date.now() > deadline) throw new Error("the condition did not come true in time");
-    await new Promise((resolve) => setTimeout(resolve, 2));
-  }
-}
 
 describe("IdentitySyncWorker", () => {
   it("reconciles the due items and takes them off the queue", async () => {

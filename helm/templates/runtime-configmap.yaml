@@ -1,0 +1,11 @@
+# What changes while the Pods run: the feature flags (ADR-073). A ConfigMap of its own, which the Pods' config checksum
+# leaves out: the service watches the mounted file, so a switch needs no restart.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tenants.fullname" . }}-runtime
+  labels:
+    {{- include "tenants.labels" . | nindent 4 }}
+data:
+  flags.json: |
+    {{- dict "$schema" "https://flagd.dev/schema/v0/flags.json" "flags" .Values.flags | toPrettyJson | nindent 4 }}
