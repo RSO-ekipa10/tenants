@@ -51,17 +51,17 @@
     },
     "existingSecret": {
       "type": "string",
-      "description": "The Secret with the secret settings; the pipeline makes it from TENANTS_ENV.",
+      "description": "The Secret with the secret settings, mounted as files; the repository deployments makes it from TENANTS_ENV.",
       "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
       "maxLength": 253
     },
     "env": {
       "type": "object",
-      "description": "Non-secret settings only, rendered into the ConfigMap. Secrets belong in the Secret of existingSecret, the two ports and the address of the traces have values of their own, and the image itself says which version it is.",
+      "description": "Non-secret settings only, rendered into the ConfigMap. Secrets belong in the Secret of existingSecret, and the Deployment itself says where it is mounted (SECRETS_DIR). The two ports and the address of the traces have values of their own, and the image itself says which version it is.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
         "not": {
-          "enum": ["DATABASE_URL", "KEYCLOAK_CLIENT_SECRET", "MARKETS_ADMISSION_CLIENT_SECRET", "PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION"]
+          "enum": ["DATABASE_URL", "KEYCLOAK_CLIENT_SECRET", "MARKETS_ADMISSION_CLIENT_SECRET", "SECRETS_DIR", "PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION"]
         }
       },
       "additionalProperties": { "type": "string" }

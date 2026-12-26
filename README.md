@@ -200,18 +200,26 @@ reads what is there. The gateway never repeats a request, so attempts do not mul
 
 ## Configuration
 
-Settings come from environment variables; the service refuses to start with a message naming every one that is
-missing or invalid. In Kubernetes the non-secret ones come from the chart's ConfigMap and the secret ones from the
-Secret `tenants-env`, which the pipeline makes from the organization secret `TENANTS_ENV`.
+Settings come from environment variables, in Kubernetes from the chart's ConfigMap; the service refuses to start with a
+message naming every one that is missing or invalid.
 
-The settings marked secret can come from files instead (ADR-064): with `SECRETS_DIR` set, every file in that directory
-is a setting, its name the variable and its content the value, without a line break at the end. A file wins over a
-variable of the same name. The files are read at start only. A directory or a file that cannot be read stops the start.
-[`src/secret-files.ts`](src/secret-files.ts) does this and is the same in every Node service of the platform.
+The settings marked secret come from files (ADR-064): with `SECRETS_DIR` set, every file in that directory is a setting,
+its name the variable and its content the value, without a line break at the end. A file wins over a variable of the
+same name, and without `SECRETS_DIR` everything comes from the environment, as in a local run and in the tests. A
+directory or a file that cannot be read stops the start. [`src/secret-files.ts`](src/secret-files.ts) does this and is
+the same in every Node service of the platform.
+
+In Kubernetes these files are the Secret `tenants-env`, which the chart mounts read-only at `/run/secrets/app`, open to
+root and the service's group only. So no secret is in the environment of the process, where child processes and
+anything that prints the environment would get it. The workflow `cluster` of
+[`deployments`](https://github.com/RSO-ekipa10/deployments) makes the Secret from the organization secret `TENANTS_ENV`.
+Kubernetes brings a changed value into the files of a running Pod, but the service reads them only at start: the same
+workflow restarts the Deployment when a value has changed, and whoever changes the Secret by hand restarts it with
+`kubectl rollout restart deployment/tenants -n prod`.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
-| `SECRETS_DIR` | none | no | The directory with the secret settings as files, one per key; without it all settings come from the environment, as in a local run |
+| `SECRETS_DIR` | none | no | The directory with the secret settings as files, one per key; the chart sets it to where it mounts the Secret |
 | `APP_ENV` | `production` | no | `local` allows in-memory replacements for the database, NATS and the identity provider |
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
@@ -265,9 +273,9 @@ body.
 
 ## Metrics
 
-The service counts and times its requests: rate, errors and duration of the HTTP API in the Prometheus text format. The names, the labels and the port are the same in every Node service of the platform, so one dashboard
-reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts)
-(prom-client 15).
+The service counts and times its requests: rate, errors and duration of the HTTP API in the Prometheus text format.
+The names, the labels and the port are the same in every Node service of the platform, so one dashboard reads them
+all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts) (prom-client 15).
 
 | Series | Type | Labels |
 |---|---|---|
@@ -409,9 +417,10 @@ registered that `contracts/openapi.yaml` does not list (or the other way round),
 schema the contract gives it, or when an event that the use cases write does not match `contracts/asyncapi.yaml`.
 
 Two things that no test runs are checked by their text. `tests/web/metrics-wiring.test.ts` reads the metrics lines of
-`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart's files for the metrics port and the
-address of the traces: the chart lints and renders without the scrape annotations, the port name, the NetworkPolicy rule
-or the variable, and nothing else would notice that Prometheus has stopped scraping or that the traces go nowhere.
+`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart's files for the metrics port, the
+address of the traces and the mounted Secret: the chart lints and renders without the scrape annotations, the port name,
+the NetworkPolicy rule or the variable, and nothing else would notice that Prometheus has stopped scraping, that the
+traces go nowhere or that the secrets are back in the environment.
 
 ## Layout (Clean Architecture)
 
