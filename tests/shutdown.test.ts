@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SHUTDOWN_TIMEOUT_MS, createShutdown, registerShutdownSignals } from "../src/shutdown.js";
+import { SHUTDOWN_TIMEOUT_MS, createShutdown, exitWhileStarting, registerShutdownSignals } from "../src/shutdown.js";
 import type { ShutdownStep } from "../src/shutdown.js";
 import { RecordingLogger, createHarness } from "./support/harness.js";
 
@@ -157,5 +157,32 @@ describe("the shutdown of the application", () => {
     expect((await h.app.inject({ method: "GET", url: "/v1/me", headers: await h.bearer({ sub: "late-caller" }) })).statusCode).toBe(200);
     await vi.advanceTimersByTimeAsync(1000);
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
+  });
+});
+
+describe("exitWhileStarting", () => {
+  it.each(["SIGTERM", "SIGINT"])("ends the process at once on %s", (signal) => {
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    exitWhileStarting(signals, new RecordingLogger(), exit);
+
+    signals.emit(signal);
+
+    expect(exit.mock.calls).toEqual([[0]]);
+  });
+
+  it("leaves the signals to the shutdown once the service has started", () => {
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    const shutdown = vi.fn(() => Promise.resolve());
+
+    const started = exitWhileStarting(signals, new RecordingLogger(), exit);
+    registerShutdownSignals(signals, shutdown);
+    started();
+    signals.emit("SIGTERM");
+
+    expect(exit).not.toHaveBeenCalled();
+    expect(shutdown.mock.calls).toEqual([["SIGTERM"]]);
+    expect([signals.listenerCount("SIGTERM"), signals.listenerCount("SIGINT")]).toEqual([1, 1]);
   });
 });
