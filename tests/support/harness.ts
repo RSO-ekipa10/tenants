@@ -13,13 +13,14 @@ import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
 import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import type { TenantCreationLimits } from "../../src/usecases/create-tenant.js";
+import type { FlagName } from "../../src/usecases/flags.js";
 import { GetMe } from "../../src/usecases/get-me.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
 import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-status.js";
-import type { Caller, Clock, IdGenerator, IdentitySyncQueue, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
+import type { Caller, Clock, FeatureFlags, FlagSubject, IdGenerator, IdentitySyncQueue, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { buildApp } from "../../src/web/app.js";
 import type { WebDeps } from "../../src/web/app.js";
@@ -77,6 +78,23 @@ export class RecordingLogger implements Logger {
 
   error(fields: object, message?: string): void {
     this.lines.push({ level: "error", fields, message });
+  }
+}
+
+/** The feature flags, on until a test turns one off, for everybody or for one organization. */
+export class TestFlags implements FeatureFlags {
+  /** Whom each question was about. */
+  readonly asked: (FlagSubject & { flag: FlagName })[] = [];
+  private readonly off = new Set<string>();
+
+  turn(flag: FlagName, state: "on" | "off", tenantId = "everybody"): void {
+    if (state === "off") this.off.add(`${flag} ${tenantId}`);
+    else this.off.delete(`${flag} ${tenantId}`);
+  }
+
+  isOn(flag: FlagName, { tenantId, userId }: FlagSubject): Promise<boolean> {
+    this.asked.push({ flag, tenantId, userId });
+    return Promise.resolve(!this.off.has(`${flag} everybody`) && !this.off.has(`${flag} ${tenantId}`));
   }
 }
 
@@ -149,6 +167,7 @@ export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
   const reconcile = new ReconcileIdentity({ store, identity });
   const identitySync = new IdentitySyncWorker({ queue: store, reconcile, clock, logger, pollMs: 1000 });
   const markets = new FakeMarkets();
+  const flags = new TestFlags();
   const useCases = {
     createTenant: new CreateTenant(deps, limits),
     listTenants: new ListTenants(store),
@@ -160,9 +179,9 @@ export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
     acceptInvite: new AcceptInvite(deps),
     listMembers: new ListMembers(store),
     changeMemberRole: new ChangeMemberRole(deps),
-    shareJoin: new ShareJoin(deps, markets),
+    shareJoin: new ShareJoin(deps, markets, flags),
   };
-  return { store, clock, ids, logger, deps, useCases, identity, reconcile, identitySync, markets };
+  return { store, clock, ids, logger, deps, useCases, identity, reconcile, identitySync, markets, flags };
 }
 
 /** For the tests of anything else: on a busy machine the test itself makes the event loop lag. */

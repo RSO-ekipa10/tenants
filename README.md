@@ -20,7 +20,7 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor; `role` narrows it (the web app asks `role=tenant-admin&limit=2` to know whether the caller is the only admin) |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
 | `POST /v1/invites/accept` | any valid token | Join the invite's tenant with the code in the body, also as a member of other tenants (one membership per user and tenant, each with its own role); accepting again as a member gives the same membership back |
-| `POST /v1/share-joins` | any valid token | Join the organization of a shared market with the link's token (in the body): markets says what the link allows, tenants adds a `trader` membership; a member gets the membership back, a link for members only or for other addresses answers 403, an unknown one 404, markets or the service token for it out of reach 503 |
+| `POST /v1/share-joins` | any valid token | Join the organization of a shared market with the link's token (in the body): markets says what the link allows, tenants adds a `trader` membership; a member gets the membership back, a link for members only or for other addresses answers 403, and so does one of an organization that does not use share links yet; an unknown one 404, markets or the service token for it out of reach 503 |
 | `GET /health/startup`, `/health/ready`, `/health/live` | Kubernetes | Probes; ready pings the store only and answers `503 shutting_down` from the start of a shutdown |
 
 The tenant always comes from the token, never from the request: a path `{id}` that is not the token's tenant is
@@ -58,6 +58,9 @@ Status codes worth knowing:
 - `429 tenant_busy` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT_PER_TENANT` requests of the token's organization are in
   progress. Half of the places stay free for the others, so one busy organization cannot shut them out. Requests without
   an organization in the token count only towards the limit above.
+- `403 share_links_not_enabled` on a share join: the flag `share-links` is off for the market's organization. It is the
+  last question before the join, so a link that would not let the caller in anyway says why instead. Who is a member
+  already gets the membership back whatever the flag says.
 - `410 invite_expired` or `410 invite_used_up` when accepting an invite: the code was right but is of no use any more, so
   ask for a new one. 30 days after its expiry an invite is deleted, and its code answers `404 invite_not_found` like one
   that never existed, also to a member who accepts again.

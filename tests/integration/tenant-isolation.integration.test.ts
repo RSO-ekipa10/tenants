@@ -18,7 +18,7 @@ import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-statu
 import { buildApp } from "../../src/web/app.js";
 import { openapi } from "../support/contracts.js";
 import { FakeMarkets, shareToken } from "../support/fake-markets.js";
-import { NEVER_BUSY, RecordingLogger, SequentialIds, TEST_LIMITS, TestClock } from "../support/harness.js";
+import { NEVER_BUSY, RecordingLogger, SequentialIds, TEST_LIMITS, TestClock, TestFlags } from "../support/harness.js";
 import { startPostgres } from "../support/postgres.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "../support/tokens.js";
 import type { TokenOptions } from "../support/tokens.js";
@@ -43,6 +43,7 @@ let pool: pg.Pool;
 let app: FastifyInstance;
 let keys: Awaited<ReturnType<typeof createTestKeys>>;
 const markets = new FakeMarkets();
+const flags = new TestFlags();
 /** The ids of two tenants, founded by "admin-a" and "admin-b". */
 let A: string;
 let B: string;
@@ -70,7 +71,7 @@ beforeAll(async () => {
       acceptInvite: new AcceptInvite(deps),
       listMembers: new ListMembers(store),
       changeMemberRole: new ChangeMemberRole(deps),
-      shareJoin: new ShareJoin(deps, markets),
+      shareJoin: new ShareJoin(deps, markets, flags),
     },
     load: NEVER_BUSY,
   });
@@ -213,6 +214,8 @@ const cases: Record<string, () => Promise<void>> = {
   async joinByShareLink() {
     markets.links.set(shareToken(1), { linkType: "everyone", tenantId: A, marketId: MARKET });
     markets.links.set(shareToken(2), { linkType: "members", tenantId: A, marketId: MARKET });
+    // The visitor's token names B, whose flag says nothing about joining A.
+    flags.turn("share-links", "off", B);
     const before = await rowsOf(B);
 
     const joined = await call({ sub: "visitor", roles: ["tenant-admin"], organization: [B] }, "POST", "/v1/share-joins", { token: shareToken(1) });

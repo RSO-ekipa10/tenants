@@ -660,6 +660,8 @@ paths:
         - a link for members only, and the caller is none: `403` `share_link_members_only`;
         - a link for chosen profiles, and the caller's address is not listed or not verified: `403`
           `share_link_not_permitted`;
+        - the market's organization does not use share links yet: `403` `share_links_not_enabled`, but only to a caller
+          whom the link would let in; share links come to one organization after the other;
         - a token that is unknown, expired or revoked: `404` `share_link_not_found`, the same for all of them;
         - markets cannot be asked: `503` `market_service_unavailable` with `Retry-After`; nothing changed;
         - the identity provider gives no service token for markets: `503` `identity_provider_unavailable` with
@@ -698,7 +700,8 @@ paths:
           description: |
             The link does not let this caller in: `share_link_members_only` (members only, the caller is none) or
             `share_link_not_permitted` (chosen profiles, the address is not listed or not verified); or the market's
-            organization is suspended (`tenant_suspended`)
+            organization is suspended (`tenant_suspended`) or does not use share links yet (`share_links_not_enabled`).
+            When several are true, the answer names the first of: suspended, the link's own reason, not enabled
           content:
             application/problem+json:
               schema:
@@ -728,6 +731,14 @@ paths:
                     detail: The organization is suspended by the platform operator and takes no new members until it is reactivated
                     instance: /v1/share-joins
                     code: tenant_suspended
+                share_links_not_enabled:
+                  value:
+                    type: urn:chance:problem:share-links-not-enabled
+                    title: Forbidden
+                    status: 403
+                    detail: This organization does not use share links yet
+                    instance: /v1/share-joins
+                    code: share_links_not_enabled
         '404':
           description: No valid link has this token (`share_link_not_found`)
           content:

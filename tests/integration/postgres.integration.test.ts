@@ -26,7 +26,7 @@ import type { OutboxMessage, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
 import { FakeMarkets, shareToken } from "../support/fake-markets.js";
-import { RecordingLogger, SequentialIds, TEST_LIMITS, TestClock, caller } from "../support/harness.js";
+import { RecordingLogger, SequentialIds, TEST_LIMITS, TestClock, TestFlags, caller } from "../support/harness.js";
 import { parseSamples } from "../support/metrics.js";
 import { startPostgres } from "../support/postgres.js";
 
@@ -548,7 +548,7 @@ describe("use cases over PostgreSQL", () => {
     markets.links.set(shareToken(1), { linkType: "everyone", tenantId: tenant.id, marketId: "018f3c1e-7a00-7000-8000-0000000000bb" });
 
     const [shared, invited] = await Promise.all([
-      new ShareJoin(deps, markets).execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("user-1", 1) }),
+      new ShareJoin(deps, markets, new TestFlags()).execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("user-1", 1) }),
       new AcceptInvite(deps).execute({ code: invite.code, caller: caller("user-1", 2) }),
     ]);
 

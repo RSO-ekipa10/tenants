@@ -148,7 +148,7 @@ async function main(): Promise<void> {
       acceptInvite: new AcceptInvite(deps),
       listMembers: new ListMembers(store),
       changeMemberRole: new ChangeMemberRole(deps),
-      shareJoin: new ShareJoin(deps, admission),
+      shareJoin: new ShareJoin(deps, admission, flags),
     },
     auth: {
       issuer: config.auth.issuer,

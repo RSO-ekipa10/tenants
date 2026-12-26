@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer as createTcpServer } from "node:net";
@@ -7,6 +8,8 @@ import pg from "pg";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as KeycloakModule from "../src/adapters/keycloak/keycloak-identity-provider.js";
 import { shareToken } from "./support/fake-markets.js";
+import { flagsFile, onFor } from "./support/flags.js";
+import { mountedDirectory } from "./support/mounted-directory.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "./support/tokens.js";
 import { startTraceStore } from "./support/traces.js";
 
@@ -112,7 +115,7 @@ async function freePort(): Promise<string> {
 const json = (response: ServerResponse, body: unknown) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
 const hang: Answer = () => undefined;
 
-const EVERY_SETTING = ["DATABASE_URL", "NATS_URL", "KEYCLOAK_URL", "KEYCLOAK_REALM", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET", "MARKETS_BASE_URL", "MARKETS_ADMISSION_CLIENT_ID", "MARKETS_ADMISSION_CLIENT_SECRET", "OTEL_EXPORTER_OTLP_ENDPOINT"];
+const EVERY_SETTING = ["DATABASE_URL", "NATS_URL", "KEYCLOAK_URL", "KEYCLOAK_REALM", "KEYCLOAK_CLIENT_ID", "KEYCLOAK_CLIENT_SECRET", "MARKETS_BASE_URL", "MARKETS_ADMISSION_CLIENT_ID", "MARKETS_ADMISSION_CLIENT_SECRET", "RUNTIME_CONFIG_DIR", "OTEL_EXPORTER_OTLP_ENDPOINT"];
 
 describe("the running service while its neighbours fail", () => {
   let keys: Awaited<ReturnType<typeof createTestKeys>>;
@@ -158,14 +161,15 @@ describe("the running service while its neighbours fail", () => {
     await vi.waitFor(async () => expect((await fetch(`${base}/health/startup`)).status).toBe(200), PATIENT);
     cleanups.push(stop);
 
-    const token = await keys.sign({ sub: "ana", expiresIn: 3600, claims: { email: "ana@example.com", email_verified: true } });
-    return async (path: string, body?: unknown) => {
+    const tokenOf = (user: string) => keys.sign({ sub: user, expiresIn: 3600, claims: { email: `${user}@example.com`, email_verified: true } });
+    const tokens = { ana: await tokenOf("ana"), bo: await tokenOf("bo") };
+    return async (path: string, body?: unknown, user: keyof typeof tokens = "ana") => {
       const response = await fetch(`${base}${path}`, {
-        headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        headers: { authorization: `Bearer ${tokens[user]}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
         ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
       });
-      const answer = (await response.json()) as { code?: string };
-      return { status: response.status, code: answer.code, retryAfter: response.headers.get("retry-after") };
+      const answer = (await response.json()) as { code?: string; tenant?: { id: string }; joined?: boolean };
+      return { status: response.status, code: answer.code, retryAfter: response.headers.get("retry-after"), tenantId: answer.tenant?.id, joined: answer.joined };
     };
   }
 
@@ -227,9 +231,7 @@ describe("the running service while its neighbours fail", () => {
     const ask = await start({
       AUTH_JWKS_URL: `${identity.url}/certs`,
       ...keycloakAt(identity.url),
-      MARKETS_BASE_URL: markets.url,
-      MARKETS_ADMISSION_CLIENT_ID: "tenants-markets",
-      MARKETS_ADMISSION_CLIENT_SECRET: "local",
+      ...marketsAt(markets.url),
       MARKETS_TIMEOUT_MS: "1000",
       ...FAST_RETRIES,
       OUTGOING_ATTEMPTS: "2",
@@ -246,6 +248,24 @@ describe("the running service while its neighbours fail", () => {
     expect(await first).toMatchObject({ status: 503, code: "market_service_unavailable" });
     expect(markets.asked).toHaveLength(2);
     await vi.waitFor(() => expect(markets.asked.every(leftSoon)).toBe(true), PATIENT);
+  });
+
+  it("lets people join by a share link as soon as the mounted file says so for that organization, without a restart", async () => {
+    const mounted = await mountedDirectory();
+    cleanups.push(() => rm(mounted.dir, { recursive: true, force: true }));
+    await mounted.swap({ "flags.json": flagsFile() });
+    const link = { decision: "join", linkType: "everyone", tenantId: "", marketId: "018f3c1e-7a00-7000-8000-0000000000bb" };
+    const markets = await neighbour((_request, response) => json(response, link));
+    const identity = await identityProvider();
+    const ask = await start({ AUTH_JWKS_URL: `${identity.url}/certs`, ...keycloakAt(identity.url), ...marketsAt(markets.url), RUNTIME_CONFIG_DIR: mounted.dir });
+    link.tenantId = (await ask("/v1/tenants", { name: "Acme", slug: "acme" })).tenantId ?? "";
+    const join = (user: "ana" | "bo") => ask("/v1/share-joins", { token: shareToken(1) }, user);
+
+    expect(await join("bo")).toMatchObject({ status: 403, code: "share_links_not_enabled", retryAfter: null });
+    expect(await join("ana")).toMatchObject({ status: 200, joined: false });
+
+    await mounted.swap({ "flags.json": flagsFile(onFor(link.tenantId)) });
+    await vi.waitFor(async () => expect(await join("bo")).toMatchObject({ status: 200, joined: true }), PATIENT);
   });
 
   it("calls Keycloak as OUTGOING_* and KEYCLOAK_TIMEOUT_MS say, and creates a tenant although it does not answer", async () => {
@@ -292,4 +312,5 @@ describe("the running service while its neighbours fail", () => {
 });
 
 const FAST_RETRIES = { OUTGOING_RETRY_INITIAL_MS: "1", OUTGOING_RETRY_MAX_MS: "2" };
+const marketsAt = (url: string) => ({ MARKETS_BASE_URL: url, MARKETS_ADMISSION_CLIENT_ID: "tenants-markets", MARKETS_ADMISSION_CLIENT_SECRET: "local" });
 const keycloakAt = (url: string) => ({ KEYCLOAK_URL: url, KEYCLOAK_REALM: "chance", KEYCLOAK_CLIENT_ID: "tenants", KEYCLOAK_CLIENT_SECRET: "local" });
