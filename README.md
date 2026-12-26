@@ -237,6 +237,8 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 | `TENANTS_PER_USER_MAX` | `3` | no | Tenants one user may create, whatever their status (1 to 100) |
 | `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
 | `TENANT_CREATION` | `open` | no | `closed` pauses creating tenants |
+| `RUNTIME_CONFIG_DIR` | none | no | The mounted directory with the feature flags in `flags.json` (ADR-073), in [flagd's format](https://flagd.dev/reference/flag-definitions/). The file is watched, so a change counts without a restart; without the directory every flag keeps its default (`src/usecases/flags.ts`) |
+| `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the file is read besides the watch (1000 to 3600000) |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
 | `STREAM_MAX_AGE_DAYS` | `30` | no | Max age of the `TENANTS` stream and how long the outbox keeps a published row (1 to 365 days); the same in every service |
 | `IDENTITY_SYNC_POLL_MS` | `500` | no | How long the identity-sync worker waits before it looks at a queue with nothing due again (50 to 60000) |
@@ -429,7 +431,7 @@ traces go nowhere or that the secrets are back in the environment.
 |---|---|---|
 | `src/domain` | Entities, rules and event builders, no I/O | nothing outside the domain |
 | `src/usecases` | One class per use case, the ports (interfaces); `ReconcileIdentity` runs in the worker, never in a request | the domain |
-| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the markets client, the metrics and the tracing module, the clock and the id generator | use cases and domain |
+| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the markets client, the watcher of a mounted file and the feature flags in it, the metrics and the tracing module, the clock and the id generator | use cases and domain |
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |

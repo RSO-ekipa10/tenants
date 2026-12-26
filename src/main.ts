@@ -1,4 +1,6 @@
+import { join } from "node:path";
 import type pg from "pg";
+import { startFeatureFlags } from "./adapters/flags/feature-flags.js";
 import { IdentitySyncWorker } from "./adapters/identity-sync/worker.js";
 import { KeycloakIdentityProvider } from "./adapters/keycloak/keycloak-identity-provider.js";
 import { buildShareAdmission, unconfiguredShareAdmission } from "./adapters/markets/wiring.js";
@@ -17,7 +19,7 @@ import { randomIds, systemClock } from "./adapters/system.js";
 import { traceDatabase } from "./adapters/tracing/database.js";
 import { inSpan } from "./adapters/tracing/span.js";
 import { startTracing } from "./adapters/tracing/tracing.js";
-import { ConfigError, loadConfig } from "./config.js";
+import { ConfigError, FLAGS_FILE_NAME, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, exitWhileStarting, registerShutdownSignals } from "./shutdown.js";
 import { AcceptInvite } from "./usecases/accept-invite.js";
@@ -25,6 +27,7 @@ import { ChangeMemberRole } from "./usecases/change-member-role.js";
 import { CreateInvite } from "./usecases/create-invite.js";
 import { CreateTenant } from "./usecases/create-tenant.js";
 import { ReactivateTenant, SuspendTenant } from "./usecases/tenant-status.js";
+import { FLAG_DEFAULTS } from "./usecases/flags.js";
 import { GetMe } from "./usecases/get-me.js";
 import { ListMembers } from "./usecases/list-members.js";
 import { ListMyOrganizations } from "./usecases/list-my-organizations.js";
@@ -77,6 +80,10 @@ async function main(): Promise<void> {
   const started = exitWhileStarting(process, logger, (code) => process.exit(code));
   logger.info({ appEnv: config.appEnv }, "Starting tenants");
   const tracing = await startTracing({ service: "tenants", version: config.version, endpoint: config.tracesEndpoint, tenantOf: tenantOfRequest, logger });
+
+  const { runtimeConfigDir, runtimeConfigPollMs: pollMs } = config;
+  const flagsFile = runtimeConfigDir === null ? null : join(runtimeConfigDir, FLAGS_FILE_NAME);
+  const flags = await startFeatureFlags({ path: flagsFile, pollMs, logger, defaults: FLAG_DEFAULTS });
 
   let store: Store;
   let pool: pg.Pool | null = null;
@@ -182,6 +189,7 @@ async function main(): Promise<void> {
         { name: "metrics listener", run: () => metricsServer.close() },
         { name: "outbox relay", run: () => relay.stop() },
         { name: "identity sync", run: () => identitySync.stop() },
+        { name: "feature flags", run: () => flags.stop() },
         { name: "NATS", run: async () => nats?.close() },
         { name: "database pool", run: async () => pool?.end() },
         // Last, with the spans of all of the above.
