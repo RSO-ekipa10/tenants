@@ -8,6 +8,7 @@ helm
 tests
 contracts
 compose.yaml
+local-runtime
 Dockerfile
 .dockerignore
 .gitignore

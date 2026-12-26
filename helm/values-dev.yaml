@@ -1,4 +1,8 @@
-# Dev overrides for a local cluster: more logging, the rest as in values.yaml.
+# Dev overrides for a local cluster: more logging and what is not released yet, the rest as in values.yaml.
 env:
   APP_ENV: dev
   LOG_LEVEL: debug
+
+flags:
+  share-links:
+    defaultVariant: "on"

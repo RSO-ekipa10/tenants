@@ -79,9 +79,25 @@ env:
   TENANTS_PER_USER_MAX: "3"
   TENANT_CREATIONS_PER_HOUR_MAX: "20"
   TENANT_CREATION: open
+  # The mounted file of the feature flags is also read this often: a ConfigMap update swaps a link, which a watch can miss.
+  RUNTIME_CONFIG_POLL_MS: "10000"
   # After SIGTERM readiness answers 503 and the service keeps serving this long, until the Service has stopped sending
   # it requests; at most 15000, so the shutdown ends inside terminationGracePeriodSeconds.
   SHUTDOWN_DELAY_MS: "5000"
+
+# Feature flags (ADR-073) in flagd's format, rendered as flags.json into a second ConfigMap and mounted as a directory: a
+# change needs no restart. While share-links is off, a share link brings nobody new into the organization; members stay.
+#   for everybody:                     flags.share-links.defaultVariant: "on"
+#   for one organization after the other:
+#     flags.share-links.targeting: { if: [{ in: [{ var: tenant }, ["<its id>"]] }, "on"] }
+# Quote "on" and "off", in keys too: YAML reads them as true and false. A release flag is gone from the code by the day in
+# "expires"; the pull requests of the repository deployments fail after it.
+flags:
+  share-links:
+    state: ENABLED
+    variants: { "on": true, "off": false }
+    defaultVariant: "off"
+    metadata: { kind: release, owner: radov02, expires: "2027-03-31" }
 
 resources:
   requests:

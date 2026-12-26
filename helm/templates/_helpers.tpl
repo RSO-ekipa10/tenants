@@ -24,3 +24,8 @@ readOnlyRootFilesystem: true
 capabilities:
   drop: ["ALL"]
 {{- end -}}
+
+{{/* Where the ConfigMap with the feature flags is mounted; the service gets it as RUNTIME_CONFIG_DIR. */}}
+{{- define "tenants.runtimeDir" -}}
+/etc/tenants/runtime
+{{- end -}}
