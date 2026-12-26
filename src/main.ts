@@ -19,7 +19,7 @@ import { inSpan } from "./adapters/tracing/span.js";
 import { startTracing } from "./adapters/tracing/tracing.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
-import { createShutdown, registerShutdownSignals } from "./shutdown.js";
+import { createShutdown, exitWhileStarting, registerShutdownSignals } from "./shutdown.js";
 import { AcceptInvite } from "./usecases/accept-invite.js";
 import { ChangeMemberRole } from "./usecases/change-member-role.js";
 import { CreateInvite } from "./usecases/create-invite.js";
@@ -74,6 +74,7 @@ async function main(): Promise<void> {
     throw error;
   }
   const logger = createLogger(config.logLevel, config.version);
+  const started = exitWhileStarting(process, logger, (code) => process.exit(code));
   logger.info({ appEnv: config.appEnv }, "Starting tenants");
   const tracing = await startTracing({ service: "tenants", version: config.version, endpoint: config.tracesEndpoint, tenantOf: tenantOfRequest, logger });
 
@@ -190,6 +191,7 @@ async function main(): Promise<void> {
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );
   registerShutdownSignals(process, shutdown);
+  started();
 
   await app.listen({ host: "0.0.0.0", port: config.port });
   relay.start();
