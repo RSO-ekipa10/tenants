@@ -1,8 +1,10 @@
-// Typed configuration from environment variables, checked once at start. A bad or missing setting stops the start
-// with one message naming every problem; values are never printed (they may hold passwords).
+// Typed configuration, checked once at start: environment variables, and for the secrets the files of SECRETS_DIR, which
+// a local run does without. A bad or missing setting stops the start with one message naming every problem; values are
+// never printed (they may hold passwords).
 
 import type { ResilienceSettings } from "./adapters/http/resilience.js";
 import { DEFAULT_STREAM_MAX_AGE_DAYS } from "./adapters/retention.js";
+import { SecretFilesError, withSecretFiles } from "./secret-files.js";
 
 const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
 
@@ -98,8 +100,15 @@ const LOCAL_AUTH: Readonly<Pick<AuthConfig, "jwksUrl" | "issuer" | "audience">> 
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const problems: string[] = [];
+  let settings = env;
+  try {
+    settings = withSecretFiles(env);
+  } catch (error) {
+    if (!(error instanceof SecretFilesError)) throw error;
+    problems.push(error.message);
+  }
   const text = (name: string): string | undefined => {
-    const value = env[name]?.trim();
+    const value = settings[name]?.trim();
     return value ? value : undefined;
   };
   const integer = (name: string, fallback: number, min: number, max: number): number => {

@@ -164,7 +164,7 @@ tenant's name is its description. The attributes `displayName` (the tenant's nam
 `suspended`) are for the sign-in page's organization picker, which does not see the description. The worker talks to
 Keycloak's admin API as the realm's `tenants` service account, under the policy of "Outgoing calls".
 
-Every call is idempotent, so running an item twice, or late, does no harm. A Keycloak outage therefore never fails a
+Every call is idempotent, so running an item twice does no harm. A Keycloak outage therefore never fails a
 change: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
 every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself).
 `GET /v1/me` answers `identityPending: true` while the user's item is queued; until then a new token may lack the
@@ -172,7 +172,12 @@ membership.
 
 The claim leases an item for two minutes, so with several replicas only one works on a key, and the items of an
 instance that died come back when the lease ends. A change that arrives while its key is being worked on gets a new
-version: finishing the old run does not remove it, so it is done next.
+version: finishing the old run does not remove it, so it is done next. Each claim also gets a new fencing token
+(`lease_token`), and an item is finished or failed only with the token of its last claim, so an instance that was too
+slow for its lease can neither remove the item nor end the lease of the one that took it over. It queues the key once
+more instead: its last calls may have put what it read minutes ago over the newer role in Keycloak. A trigger issues the
+token (`migrations/008_identity_sync_fencing.sql`), so the claims of an earlier version get one too while an update runs
+both; what that version itself ends late is not checked until its last instance is gone.
 
 ## Outgoing calls
 
@@ -196,12 +201,26 @@ reads what is there. The gateway never repeats a request, so attempts do not mul
 
 ## Configuration
 
-Settings come from environment variables; the service refuses to start with a message naming every one that is
-missing or invalid. In Kubernetes the non-secret ones come from the chart's ConfigMap and the secret ones from the
-Secret `tenants-env`, which the pipeline makes from the organization secret `TENANTS_ENV`.
+Settings come from environment variables, in Kubernetes from the chart's ConfigMap; the service refuses to start with a
+message naming every one that is missing or invalid.
+
+The settings marked secret come from files (ADR-064): with `SECRETS_DIR` set, every file in that directory is a setting,
+its name the variable and its content the value, without a line break at the end. A file wins over a variable of the
+same name, and without `SECRETS_DIR` everything comes from the environment, as in a local run and in the tests. A
+directory or a file that cannot be read stops the start. [`src/secret-files.ts`](src/secret-files.ts) does this and is
+the same in every Node service of the platform.
+
+In Kubernetes these files are the Secret `tenants-env`, which the chart mounts read-only at `/run/secrets/app`, open to
+root and the service's group only. So no secret is in the environment of the process, where child processes and
+anything that prints the environment would get it. The workflow `cluster` of
+[`deployments`](https://github.com/RSO-ekipa10/deployments) makes the Secret from the organization secret `TENANTS_ENV`.
+Kubernetes brings a changed value into the files of a running Pod, but the service reads them only at start: the same
+workflow restarts the Deployment when a value has changed, and whoever changes the Secret by hand restarts it with
+`kubectl rollout restart deployment/tenants -n prod`.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
+| `SECRETS_DIR` | none | no | The directory with the secret settings as files, one per key; the chart sets it to where it mounts the Secret |
 | `APP_ENV` | `production` | no | `local` allows in-memory replacements for the database, NATS and the identity provider |
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
@@ -255,9 +274,9 @@ body.
 
 ## Metrics
 
-The service counts and times its requests: rate, errors and duration of the HTTP API in the Prometheus text format. The names, the labels and the port are the same in every Node service of the platform, so one dashboard
-reads them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts)
-(prom-client 15).
+The service counts and times its requests: rate, errors and duration of the HTTP API in the Prometheus text format.
+The names, the labels and the port are the same in every Node service of the platform, so one dashboard reads them
+all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts) (prom-client 15).
 
 | Series | Type | Labels |
 |---|---|---|
@@ -399,9 +418,10 @@ registered that `contracts/openapi.yaml` does not list (or the other way round),
 schema the contract gives it, or when an event that the use cases write does not match `contracts/asyncapi.yaml`.
 
 Two things that no test runs are checked by their text. `tests/web/metrics-wiring.test.ts` reads the metrics lines of
-`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart's files for the metrics port and the
-address of the traces: the chart lints and renders without the scrape annotations, the port name, the NetworkPolicy rule
-or the variable, and nothing else would notice that Prometheus has stopped scraping or that the traces go nowhere.
+`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart's files for the metrics port, the
+address of the traces and the mounted Secret: the chart lints and renders without the scrape annotations, the port name,
+the NetworkPolicy rule or the variable, and nothing else would notice that Prometheus has stopped scraping, that the
+traces go nowhere or that the secrets are back in the environment.
 
 ## Layout (Clean Architecture)
 
@@ -413,6 +433,7 @@ or the variable, and nothing else would notice that Prometheus has stopped scrap
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |
+| `src/config.ts`, `src/secret-files.ts` | The settings: read and checked once at start | the defaults that adapters define |
 | `src/shutdown.ts` | The shutdown: drain, delay, the closing steps in order, the hard limit; its steps come in from `main.ts`, so it is tested with fake timers | the logger port |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 

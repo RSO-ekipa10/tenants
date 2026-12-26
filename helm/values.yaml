@@ -27,9 +27,9 @@ metrics:
 tracing:
   endpoint: ""
 
-# The secret settings (DATABASE_URL, KEYCLOAK_CLIENT_SECRET, MARKETS_ADMISSION_CLIENT_SECRET) as environment variables.
-# The pipeline makes this Secret from the organization secret TENANTS_ENV; it is optional, so the chart also renders
-# and starts without it.
+# The Secret with the secret settings (DATABASE_URL, KEYCLOAK_CLIENT_SECRET, MARKETS_ADMISSION_CLIENT_SECRET), mounted as
+# one file per key at /run/secrets/app, never passed as environment variables. The repository deployments makes it from
+# the organization secret TENANTS_ENV. It is optional: without it the Pod starts, and the service names what it lacks.
 existingSecret: tenants-env
 
 # Non-secret settings, rendered into a ConfigMap (every value a string). README.md describes each key.

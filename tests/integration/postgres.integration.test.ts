@@ -92,6 +92,7 @@ const MIGRATIONS = [
   "005_tenant_suspension.sql",
   "006_row_level_security.sql",
   "007_outbox_traceparent.sql",
+  "008_identity_sync_fencing.sql",
 ];
 
 describe("migrations", () => {
@@ -186,6 +187,52 @@ describe("migrations", () => {
       } finally {
         await rm(older, { recursive: true, force: true });
       }
+    }));
+
+  it("let the version before 008 go on working off the queue, and give its claims a token too", () =>
+    upgrading(async (probe, migrateWith) => {
+      await migrateWith(MIGRATIONS.slice(0, MIGRATIONS.indexOf("008_identity_sync_fencing.sql")));
+      // The statements of that version.
+      const before = {
+        claim: (leaseUntil: Date, now: Date) =>
+          probe.query(
+            `UPDATE shared.identity_sync SET lease_until = $3
+              WHERE key IN (SELECT key FROM shared.identity_sync WHERE due_at <= $2 AND (lease_until IS NULL OR lease_until <= $2) ORDER BY due_at, key LIMIT $1 FOR UPDATE SKIP LOCKED)
+             RETURNING key, kind, target, version, attempts`,
+            [5, now, leaseUntil],
+          ),
+        complete: (key: string, version: number) =>
+          probe.query(
+            `WITH finished AS (DELETE FROM shared.identity_sync WHERE key = $1 AND version = $2 RETURNING key)
+             UPDATE shared.identity_sync SET lease_until = NULL WHERE key = $1 AND version <> $2`,
+            [key, version],
+          ),
+      };
+      const after = new PostgresStore(probe);
+      const enqueue = (user: string) => after.transaction((r) => r.identitySync.enqueue("member", user, NOW));
+      const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+      const row = async (user: string) => (await probe.query("SELECT version, lease_until, lease_token, attempts FROM shared.identity_sync WHERE target = $1", [user])).rows[0] as unknown;
+
+      await enqueue("claimed-before");
+      await before.claim(at(2), NOW);
+      await expect(migrateWith(["008_identity_sync_fencing.sql"])).resolves.toEqual(["008_identity_sync_fencing.sql"]);
+      expect(await row("claimed-before")).toEqual({ version: "1", lease_until: at(2), lease_token: null, attempts: 0 });
+      await before.complete("member/claimed-before", 1);
+      expect(await row("claimed-before")).toBeUndefined();
+
+      // Claimed by the new version, which is slow, and then by the one before.
+      await enqueue("user-1");
+      const [late] = await after.claimIdentitySync(5, at(2), NOW);
+      if (late === undefined) throw new Error("nothing was due");
+      expect((await before.claim(at(4), at(2))).rows).toEqual([{ key: "member/user-1", kind: "member", target: "user-1", version: "2", attempts: 0 }]);
+      const taken = { version: "2", lease_until: at(4), lease_token: "2", attempts: 0 };
+      expect(await row("user-1")).toEqual(taken);
+      await after.failIdentitySync(late, "late", at(9));
+      await after.completeIdentitySync(late);
+      expect(await row("user-1")).toEqual(taken);
+
+      await before.complete("member/user-1", 2);
+      expect(await row("user-1")).toBeUndefined();
     }));
 
   it("leave a table alone that is in use for more than two seconds, let its writers through, and change it at the next try", () =>
@@ -798,6 +845,11 @@ describe("identity-sync queue", () => {
         [key],
       )
     ).rows[0];
+  const claimOne = async (leaseUntil = LEASE, now = NOW) => {
+    const [item] = await store.claimIdentitySync(1, leaseUntil, now);
+    if (item === undefined) throw new Error("nothing was due");
+    return item;
+  };
 
   it("gets an item with the change that queued it, or not at all", async () => {
     const deps = depsOver(store);
@@ -818,8 +870,7 @@ describe("identity-sync queue", () => {
 
   it("gives a queued key a new version, due again, with its attempts reset", async () => {
     await enqueue("user-1");
-    await store.claimIdentitySync(1, LEASE, NOW);
-    await store.failIdentitySync("member/user-1", 1, "down", new Date(NOW.getTime() + 5000));
+    await store.failIdentitySync(await claimOne(), "down", new Date(NOW.getTime() + 5000));
 
     const later = new Date(NOW.getTime() + 10);
     await enqueue("user-1", later);
@@ -833,8 +884,9 @@ describe("identity-sync queue", () => {
 
     const [first, second] = await Promise.all([store.claimIdentitySync(2, LEASE, NOW), store.claimIdentitySync(2, LEASE, NOW)]);
 
-    const keys = [...(first ?? []), ...(second ?? [])].map((item) => item.key).sort();
-    expect(keys).toEqual(["member/u-1", "member/u-2", "member/u-3", "member/u-4"]);
+    const claimed = [...(first ?? []), ...(second ?? [])];
+    expect(claimed.map((item) => item.key).sort()).toEqual(["member/u-1", "member/u-2", "member/u-3", "member/u-4"]);
+    expect(claimed.map((item) => item.leaseToken).sort()).toEqual([1, 2, 3, 4]);
     await expect(store.claimIdentitySync(10, LEASE, NOW)).resolves.toEqual([]);
     // Once the lease is over the items are free again.
     await expect(store.claimIdentitySync(10, new Date(LEASE.getTime() + 60_000), LEASE)).resolves.toHaveLength(4);
@@ -842,36 +894,71 @@ describe("identity-sync queue", () => {
 
   it("finish only the version that was worked on, and free a newer one at once", async () => {
     await enqueue("user-1");
-    const [claimed] = await store.claimIdentitySync(1, LEASE, NOW);
-    expect(claimed).toEqual({ key: "member/user-1", kind: "member", target: "user-1", version: 1, attempts: 0 });
+    const claimed = await claimOne();
+    expect(claimed).toEqual({ key: "member/user-1", kind: "member", target: "user-1", version: 1, leaseToken: 1, attempts: 0 });
     await enqueue("user-1");
     expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: LEASE });
 
-    await store.completeIdentitySync("member/user-1", 1);
+    await store.completeIdentitySync(claimed);
     expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: null });
     await expect(store.isIdentitySyncPending("member/user-1")).resolves.toBe(true);
 
-    await store.completeIdentitySync("member/user-1", 2);
+    await store.completeIdentitySync(await claimOne());
     await expect(store.isIdentitySyncPending("member/user-1")).resolves.toBe(false);
   });
 
-  it("put a failed version back for later, and let a late failure of an old version only drop the lease", async () => {
+  it("leave the item to whoever claimed it last: a worker that lost its lease can neither finish nor fail it", async () => {
     await enqueue("user-1");
-    await store.claimIdentitySync(1, LEASE, NOW);
+    const late = await claimOne();
+    const current = await claimOne(new Date(LEASE.getTime() + 60_000), LEASE);
+    expect([late.leaseToken, current.leaseToken]).toEqual([1, 2]);
+    const taken = await rowOf("member/user-1");
+    expect(taken).toMatchObject({ version: "1", lease_until: new Date(LEASE.getTime() + 60_000), attempts: 0 });
+
+    await expect(store.failIdentitySync(late, "late", new Date(LEASE.getTime() + 500_000))).resolves.toBe(false);
+    await expect(store.completeIdentitySync(late)).resolves.toBe(false);
+    expect(await rowOf("member/user-1")).toEqual(taken);
+
+    // Nor can it end the lease when a change came in as well.
+    await enqueue("user-1", LEASE);
+    await store.failIdentitySync(late, "late", new Date(LEASE.getTime() + 500_000));
+    await store.completeIdentitySync(late);
+    expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: new Date(LEASE.getTime() + 60_000), attempts: 0 });
+
+    await expect(store.failIdentitySync(current, "of the old version", LEASE)).resolves.toBe(true);
+    expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: null, attempts: 0 });
+  });
+
+  it("say of an item that was finished whether the claim was still the last one, and queue its key once more", async () => {
+    await enqueue("user-1");
+    const late = await claimOne();
+    const current = await claimOne(new Date(LEASE.getTime() + 60_000), LEASE);
+    await enqueue("user-1", LEASE);
+    await expect(store.completeIdentitySync(current)).resolves.toBe(true);
+    await expect(store.completeIdentitySync(await claimOne(LEASE, LEASE))).resolves.toBe(true);
+    await expect(store.completeIdentitySync(late)).resolves.toBe(false);
+    expect(await rowOf("member/user-1")).toBeUndefined();
+
+    await store.requeueIdentitySync(late, LEASE);
+    expect(await rowOf("member/user-1")).toMatchObject({ due_at: LEASE, lease_until: null, attempts: 0 });
+  });
+
+  it("put a failed version back for later, and let the failure of an old version only drop the lease", async () => {
+    await enqueue("user-1");
     const retryAt = new Date(NOW.getTime() + 5000);
 
-    await store.failIdentitySync("member/user-1", 1, "provider down", retryAt);
+    await store.failIdentitySync(await claimOne(), "provider down", retryAt);
     expect(await rowOf("member/user-1")).toEqual({ version: "1", due_at: retryAt, lease_until: null, attempts: 1, last_error: "provider down" });
 
-    await store.claimIdentitySync(1, LEASE, retryAt);
+    const again = await claimOne(LEASE, retryAt);
     await enqueue("user-1", retryAt);
-    await store.failIdentitySync("member/user-1", 1, "late", new Date(retryAt.getTime() + 9000));
+    await store.failIdentitySync(again, "of the old version", new Date(retryAt.getTime() + 9000));
     expect(await rowOf("member/user-1")).toEqual({ version: "2", due_at: retryAt, lease_until: null, attempts: 0, last_error: null });
   });
 
   it("never issue a version twice, not even after the key was finished", async () => {
     await enqueue("user-1");
-    await store.completeIdentitySync("member/user-1", 1);
+    await store.completeIdentitySync(await claimOne());
 
     await enqueue("user-1");
 

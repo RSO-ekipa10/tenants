@@ -262,28 +262,54 @@ describe("MemoryStore", () => {
     const enqueue = () => store.transaction((repositories) => repositories.identitySync.enqueue("member", "u-1", now));
     const lease = new Date(now.getTime() + 60_000);
     const row = () => store.snapshot().identitySync[0];
+    const claim = async (at = now) => {
+      const [item] = await store.claimIdentitySync(5, lease, at);
+      if (item === undefined) throw new Error("nothing was due");
+      return item;
+    };
 
     await enqueue();
-    await store.claimIdentitySync(5, lease, now);
+    const first = await claim();
     await enqueue();
     expect(row()).toMatchObject({ version: 2, leaseUntil: lease });
 
-    await store.completeIdentitySync("member/u-1", 1);
+    await store.completeIdentitySync(first);
     expect(row()).toMatchObject({ version: 2, leaseUntil: null });
-    await store.claimIdentitySync(5, lease, now);
-    await store.failIdentitySync("member/u-1", 1, "late", lease);
-    expect(row()).toMatchObject({ version: 2, leaseUntil: null, attempts: 0, lastError: null, dueAt: now });
+    const second = await claim();
+    await enqueue();
+    await store.failIdentitySync(second, "of an old version", lease);
+    expect(row()).toMatchObject({ version: 3, leaseUntil: null, attempts: 0, lastError: null, dueAt: now });
 
-    await store.failIdentitySync("member/u-1", 2, "down", lease);
+    await store.failIdentitySync(await claim(), "down", lease);
     expect(row()).toMatchObject({ attempts: 1, lastError: "down", dueAt: lease });
-    await store.completeIdentitySync("member/u-1", 2);
+    const last = await claim(lease);
+    await store.completeIdentitySync(last);
     expect(store.snapshot().identitySync).toEqual([]);
 
-    // Late calls for a key that is gone change nothing, and its next version is a new one.
-    await store.failIdentitySync("member/u-1", 2, "late", lease);
-    await store.completeIdentitySync("member/u-1", 2);
+    // Late calls for a key that is gone change nothing, also once it is back.
+    await store.failIdentitySync(last, "late", lease);
+    await store.completeIdentitySync(last);
     await enqueue();
-    expect(row()).toMatchObject({ version: 3, attempts: 0 });
+    await store.completeIdentitySync(last);
+    expect(row()).toMatchObject({ version: 4, leaseToken: null, attempts: 0 });
+  });
+
+  it("takes nothing from a worker whose item was claimed again", async () => {
+    const store = new MemoryStore();
+    await store.transaction((repositories) => repositories.identitySync.enqueue("member", "u-1", now));
+    const lease = (seconds: number) => new Date(now.getTime() + seconds * 1000);
+    const [late] = await store.claimIdentitySync(1, lease(60), now);
+    const [current] = await store.claimIdentitySync(1, lease(120), lease(60));
+    if (late === undefined || current === undefined) throw new Error("the item was not claimed twice");
+    expect([late.leaseToken, current.leaseToken]).toEqual([1, 2]);
+    const taken = store.snapshot();
+
+    await expect(store.failIdentitySync(late, "late", lease(500))).resolves.toBe(false);
+    await expect(store.completeIdentitySync(late)).resolves.toBe(false);
+
+    expect(store.snapshot()).toEqual(taken);
+    await expect(store.completeIdentitySync(current)).resolves.toBe(true);
+    expect(store.snapshot().identitySync).toEqual([]);
   });
 
   it("keeps a claim made while a transaction runs, instead of losing it to the commit", async () => {

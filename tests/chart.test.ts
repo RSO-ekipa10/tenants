@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-// The metrics port and the address of the traces as the chart's files have them. The chart lints and renders just as well
-// without the annotations, the port name, the NetworkPolicy rule or the variable, and then Prometheus silently scrapes
-// nothing and the traces go nowhere: these checks are what notices.
+// The metrics port, the address of the traces and the mounted Secret as the chart's files have them. The chart lints and
+// renders just as well without the annotations, the port name, the NetworkPolicy rule or the variable, and then Prometheus
+// silently scrapes nothing, the traces go nowhere, or the secrets are back in the environment: these checks are what
+// notices.
 
 const file = (path: string): string => readFileSync(new URL(`../helm/${path}`, import.meta.url), "utf8");
 
@@ -12,6 +13,7 @@ interface Values {
   service: { port: number };
   metrics: { port: number };
   tracing: { endpoint: string };
+  existingSecret: string;
   podAnnotations: Record<string, string>;
   env: Record<string, string>;
   networkPolicy: { enabled: boolean; metrics: { namespace: string } };
@@ -76,6 +78,42 @@ describe("the address of the traces", () => {
     const endpoint = new RegExp(schema.properties["tracing"]?.properties["endpoint"]?.pattern ?? "$^");
     for (const url of ["", "http://tempo.monitoring:4318", "https://traces.example/otlp"]) expect(endpoint.test(url), url).toBe(true);
     for (const url of ["tempo:4318", "grpc://tempo:4317", "https://user:password@traces.example", "http://tempo:4318 "]) expect(endpoint.test(url), url).toBe(false);
+  });
+});
+
+describe("the Secret as files", () => {
+  /** The indented lines under the first match of `head`, without the comments. */
+  const below = (head: RegExp): string => {
+    const lines = deployment.split("\n");
+    const start = lines.findIndex((line) => head.test(line));
+    const indent = (line: string): number => line.search(/\S/);
+    const rest = lines.slice(start + 1);
+    const end = rest.findIndex((line) => indent(line) <= indent(lines[start] ?? ""));
+    return start < 0 ? "" : (end < 0 ? rest : rest.slice(0, end)).filter((line) => !/^\s*#/.test(line)).map((line) => line.trim()).join("\n");
+  };
+  const mountPath = /mountPath: (\S+)/.exec(below(/^ {12}- name: app-secrets$/))?.[1];
+
+  it("is no part of the environment: only the ConfigMap is", () => {
+    expect(below(/^ {10}envFrom:$/)).toBe('- configMapRef:\nname: {{ include "tenants.fullname" . }}');
+    expect(deployment).not.toMatch(/secretRef|secretKeyRef/);
+  });
+
+  it("is a volume of the Secret that existingSecret names, and may be missing", () => {
+    expect(below(/^ {8}- name: app-secrets$/)).toBe("secret:\nsecretName: {{ .Values.existingSecret }}\noptional: true\ndefaultMode: 0400");
+    expect(values.existingSecret).toBe("tenants-env");
+  });
+
+  it("is mounted read-only where SECRETS_DIR says", () => {
+    expect(below(/^ {12}- name: app-secrets$/)).toBe("mountPath: /run/secrets/app\nreadOnly: true");
+    expect(below(/^ {12}- name: SECRETS_DIR$/)).toBe(`value: ${mountPath}`);
+    expect(schema.properties["env"]?.propertyNames?.not?.enum).toContain("SECRETS_DIR");
+  });
+
+  it("belongs to the group the service runs as: the files are root's and closed to everybody else", () => {
+    const [, user] = /^ {8}runAsUser: (\d+)$/m.exec(deployment) ?? [];
+    expect(user).toBe("1000");
+    expect(deployment).toMatch(/^ {8}runAsGroup: 1000$/m);
+    expect(deployment).toMatch(/^ {8}fsGroup: 1000$/m);
   });
 });
 
