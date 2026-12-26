@@ -164,7 +164,7 @@ tenant's name is its description. The attributes `displayName` (the tenant's nam
 `suspended`) are for the sign-in page's organization picker, which does not see the description. The worker talks to
 Keycloak's admin API as the realm's `tenants` service account, under the policy of "Outgoing calls".
 
-Every call is idempotent, so running an item twice, or late, does no harm. A Keycloak outage therefore never fails a
+Every call is idempotent, so running an item twice does no harm. A Keycloak outage therefore never fails a
 change: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
 every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself).
 `GET /v1/me` answers `identityPending: true` while the user's item is queued; until then a new token may lack the
@@ -174,7 +174,8 @@ The claim leases an item for two minutes, so with several replicas only one work
 instance that died come back when the lease ends. A change that arrives while its key is being worked on gets a new
 version: finishing the old run does not remove it, so it is done next. Each claim also gets a new fencing token
 (`lease_token`), and an item is finished or failed only with the token of its last claim, so an instance that was too
-slow for its lease can neither remove the item nor end the lease of the one that took it over. A trigger issues the
+slow for its lease can neither remove the item nor end the lease of the one that took it over. It queues the key once
+more instead: its last calls may have put what it read minutes ago over the newer role in Keycloak. A trigger issues the
 token (`migrations/008_identity_sync_fencing.sql`), so the claims of an earlier version get one too while an update runs
 both; what that version itself ends late is not checked until its last instance is gone.
 

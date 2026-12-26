@@ -409,18 +409,20 @@ export class PostgresStore implements Store {
     return rows.map(toIdentitySyncItem);
   }
 
-  async completeIdentitySync({ key, version, leaseToken }: IdentitySyncClaim): Promise<void> {
+  async completeIdentitySync({ key, version, leaseToken }: IdentitySyncClaim): Promise<boolean> {
     // The row goes only with the version that was worked on. A newer version stays and loses the lease, so the next
     // poll takes it at once rather than after the lease. (Both parts of the statement see the row as it was before.)
-    await this.pool.query(
-      `WITH finished AS (DELETE FROM shared.identity_sync WHERE key = $1 AND lease_token = $3 AND version = $2 RETURNING key)
-       UPDATE shared.identity_sync SET lease_until = NULL WHERE key = $1 AND lease_token = $3 AND version <> $2`,
+    const { rowCount } = await this.pool.query(
+      `WITH finished AS (DELETE FROM shared.identity_sync WHERE key = $1 AND lease_token = $3 AND version = $2 RETURNING key),
+            released AS (UPDATE shared.identity_sync SET lease_until = NULL WHERE key = $1 AND lease_token = $3 AND version <> $2 RETURNING key)
+       SELECT key FROM finished UNION ALL SELECT key FROM released`,
       [key, version, leaseToken],
     );
+    return (rowCount ?? 0) > 0;
   }
 
-  async failIdentitySync({ key, version, leaseToken }: IdentitySyncClaim, error: string, retryAt: Date): Promise<void> {
-    await this.pool.query(
+  async failIdentitySync({ key, version, leaseToken }: IdentitySyncClaim, error: string, retryAt: Date): Promise<boolean> {
+    const { rowCount } = await this.pool.query(
       `UPDATE shared.identity_sync
           SET attempts = CASE WHEN version = $2 THEN attempts + 1 ELSE attempts END,
               last_error = CASE WHEN version = $2 THEN $3::text ELSE last_error END,
@@ -429,6 +431,11 @@ export class PostgresStore implements Store {
         WHERE key = $1 AND lease_token = $5`,
       [key, version, error, retryAt, leaseToken],
     );
+    return (rowCount ?? 0) > 0;
+  }
+
+  requeueIdentitySync({ kind, target }: Pick<IdentitySyncItem, "kind" | "target">, now: Date): Promise<void> {
+    return this.repositories.identitySync.enqueue(kind, target, now);
   }
 
   async isIdentitySyncPending(key: string): Promise<boolean> {

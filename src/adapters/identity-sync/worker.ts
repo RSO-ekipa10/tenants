@@ -30,7 +30,7 @@ export interface IdentitySyncWorkerOptions {
 
 export interface RunResult {
   claimed: number;
-  /** Reconciled and taken off the queue (or left for a newer version, or for the worker that has it by now). */
+  /** Reconciled and taken off the queue (or left for a newer version, or queued again after a lost lease). */
   done: number;
   /** Put back for a later attempt. */
   failed: number;
@@ -44,8 +44,9 @@ export interface RunResult {
  *
  * The claim leases the items, so two instances never work on one, and the items of a crashed instance come back when
  * the lease ends. The lease has to outlast a batch; the worker also starts no further item of a batch once the lease
- * has passed, since another instance may have it by then. Doing an item twice is harmless: every provider call is
- * idempotent. So is ending it late: the lease token of the old claim changes nothing any more.
+ * has passed, since another instance may have it by then. Doing an item twice is harmless, as every provider call is
+ * idempotent, but not at the same time: a worker that is still at it after its lease may write what it read long ago
+ * over the newer rows of the one that took over. The lease token tells it so when it ends, and it queues the key once more.
  */
 export class IdentitySyncWorker {
   private readonly batchSize: number;
@@ -81,7 +82,7 @@ export class IdentitySyncWorker {
       }
       try {
         await reconcile.execute(item);
-        await queue.completeIdentitySync(item);
+        if (!(await queue.completeIdentitySync(item))) await this.queueAgain(item);
         result.done += 1;
       } catch (error) {
         result.failed += 1;
@@ -120,7 +121,13 @@ export class IdentitySyncWorker {
       logger.error(fields, "Reconciling the item failed; it is tried again slowly");
     }
     const message = error instanceof Error ? error.message : String(error);
-    await queue.failIdentitySync(item, message, new Date(clock.now().getTime() + delayMs));
+    if (!(await queue.failIdentitySync(item, message, new Date(clock.now().getTime() + delayMs)))) await this.queueAgain(item);
+  }
+
+  private async queueAgain(item: IdentitySyncItem): Promise<void> {
+    const { queue, clock, logger } = this.options;
+    logger.warn({ key: item.key }, "The item was claimed again before this worker was done with it; it is queued once more");
+    await queue.requeueIdentitySync(item, clock.now());
   }
 
   private async poll(): Promise<void> {

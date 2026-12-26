@@ -235,24 +235,31 @@ export class MemoryStore implements Store {
     });
   }
 
-  completeIdentitySync(claim: IdentitySyncClaim): Promise<void> {
+  completeIdentitySync(claim: IdentitySyncClaim): Promise<boolean> {
     return this.inTurn(() => {
       const rows = this.state.identitySync;
       const row = rows.find(claimedAs(claim));
-      if (row?.version === claim.version) rows.splice(rows.indexOf(row), 1);
-      else if (row) row.leaseUntil = null;
+      if (!row) return false;
+      if (row.version === claim.version) rows.splice(rows.indexOf(row), 1);
+      else row.leaseUntil = null;
+      return true;
     });
   }
 
-  failIdentitySync(claim: IdentitySyncClaim, error: string, retryAt: Date): Promise<void> {
+  requeueIdentitySync({ kind, target }: Pick<IdentitySyncItem, "kind" | "target">, now: Date): Promise<void> {
+    return this.transaction((repositories) => repositories.identitySync.enqueue(kind, target, now));
+  }
+
+  failIdentitySync(claim: IdentitySyncClaim, error: string, retryAt: Date): Promise<boolean> {
     return this.inTurn(() => {
       const row = this.state.identitySync.find(claimedAs(claim));
-      if (!row) return;
+      if (!row) return false;
       row.leaseUntil = null;
-      if (row.version !== claim.version) return;
+      if (row.version !== claim.version) return true;
       row.attempts += 1;
       row.lastError = error;
       row.dueAt = retryAt;
+      return true;
     });
   }
 

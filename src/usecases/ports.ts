@@ -155,7 +155,8 @@ export interface Repositories {
 
 /**
  * The identity-sync queue as the worker sees it. Every call stands on its own, outside a transaction. Completing and
- * failing change nothing with the lease token of an earlier claim: the item belongs to another worker by then.
+ * failing change nothing with the lease token of an earlier claim and answer false: another worker has had the item
+ * since, or has it now.
  */
 export interface IdentitySyncQueue {
   /**
@@ -168,12 +169,14 @@ export interface IdentitySyncQueue {
    * Deletes the item if it still has the version of the claim. A row with a newer version (a change came in during the
    * work) stays and loses its lease, so the next poll takes it.
    */
-  completeIdentitySync(claim: IdentitySyncClaim): Promise<void>;
+  completeIdentitySync(claim: IdentitySyncClaim): Promise<boolean>;
   /**
    * If the item still has the version of the claim: counts the failure, keeps the error and makes it due at `retryAt`.
    * Either way the lease ends; a newer version keeps its own state.
    */
-  failIdentitySync(claim: IdentitySyncClaim, error: string, retryAt: Date): Promise<void>;
+  failIdentitySync(claim: IdentitySyncClaim, error: string, retryAt: Date): Promise<boolean>;
+  /** Queues the item's key once more, as a change of it would (IdentitySyncRepository.enqueue). */
+  requeueIdentitySync(item: Pick<IdentitySyncItem, "kind" | "target">, now: Date): Promise<void>;
   /** True while the key is queued: the identity provider may not match the database yet. */
   isIdentitySyncPending(key: string): Promise<boolean>;
 }

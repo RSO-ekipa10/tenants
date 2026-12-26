@@ -85,6 +85,7 @@ export const queueOf = (store: MemoryStore): IdentitySyncQueue => ({
   claimIdentitySync: (limit, leaseUntil, now) => store.claimIdentitySync(limit, leaseUntil, now),
   completeIdentitySync: (claim) => store.completeIdentitySync(claim),
   failIdentitySync: (claim, error, retryAt) => store.failIdentitySync(claim, error, retryAt),
+  requeueIdentitySync: (item, now) => store.requeueIdentitySync(item, now),
   isIdentitySyncPending: (key) => store.isIdentitySyncPending(key),
 });
 

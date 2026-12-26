@@ -12,7 +12,8 @@ const PAGE_SIZE = 50;
  * Makes the identity provider match the database for one queued item (ADR-054). It reads the rows as they are now, not
  * as they were when the item was queued, and calls only idempotent provider methods: running an item twice, or an old
  * item after a newer change, comes out right. Two runs for one key at the same time would not (the one that read the
- * older rows could write last); the queue's lease keeps them apart.
+ * older rows could write last); the queue's lease keeps them apart, and a worker that outlived its lease queues the
+ * key again.
  *
  * - tenant: when the tenant exists, so does its organization, enabled, with the tenant's name and status and the
  *   groups "tenant-admin" and "trader".

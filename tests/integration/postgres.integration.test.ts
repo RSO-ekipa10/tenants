@@ -915,8 +915,8 @@ describe("identity-sync queue", () => {
     const taken = await rowOf("member/user-1");
     expect(taken).toMatchObject({ version: "1", lease_until: new Date(LEASE.getTime() + 60_000), attempts: 0 });
 
-    await store.failIdentitySync(late, "late", new Date(LEASE.getTime() + 500_000));
-    await store.completeIdentitySync(late);
+    await expect(store.failIdentitySync(late, "late", new Date(LEASE.getTime() + 500_000))).resolves.toBe(false);
+    await expect(store.completeIdentitySync(late)).resolves.toBe(false);
     expect(await rowOf("member/user-1")).toEqual(taken);
 
     // Nor can it end the lease when a change came in as well.
@@ -925,8 +925,22 @@ describe("identity-sync queue", () => {
     await store.completeIdentitySync(late);
     expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: new Date(LEASE.getTime() + 60_000), attempts: 0 });
 
-    await store.failIdentitySync(current, "of the old version", LEASE);
+    await expect(store.failIdentitySync(current, "of the old version", LEASE)).resolves.toBe(true);
     expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: null, attempts: 0 });
+  });
+
+  it("say of an item that was finished whether the claim was still the last one, and queue its key once more", async () => {
+    await enqueue("user-1");
+    const late = await claimOne();
+    const current = await claimOne(new Date(LEASE.getTime() + 60_000), LEASE);
+    await enqueue("user-1", LEASE);
+    await expect(store.completeIdentitySync(current)).resolves.toBe(true);
+    await expect(store.completeIdentitySync(await claimOne(LEASE, LEASE))).resolves.toBe(true);
+    await expect(store.completeIdentitySync(late)).resolves.toBe(false);
+    expect(await rowOf("member/user-1")).toBeUndefined();
+
+    await store.requeueIdentitySync(late, LEASE);
+    expect(await rowOf("member/user-1")).toMatchObject({ due_at: LEASE, lease_until: null, attempts: 0 });
   });
 
   it("put a failed version back for later, and let the failure of an old version only drop the lease", async () => {

@@ -304,11 +304,11 @@ describe("MemoryStore", () => {
     expect([late.leaseToken, current.leaseToken]).toEqual([1, 2]);
     const taken = store.snapshot();
 
-    await store.failIdentitySync(late, "late", lease(500));
-    await store.completeIdentitySync(late);
+    await expect(store.failIdentitySync(late, "late", lease(500))).resolves.toBe(false);
+    await expect(store.completeIdentitySync(late)).resolves.toBe(false);
 
     expect(store.snapshot()).toEqual(taken);
-    await store.completeIdentitySync(current);
+    await expect(store.completeIdentitySync(current)).resolves.toBe(true);
     expect(store.snapshot().identitySync).toEqual([]);
   });
 

@@ -28,10 +28,11 @@ function oneItemQueue(item: IdentitySyncItem) {
   const failed: (IdentitySyncClaim & { error: string; retryAt: Date })[] = [];
   const queue: IdentitySyncQueue = {
     claimIdentitySync: () => Promise.resolve([item]),
-    completeIdentitySync: () => Promise.resolve(),
+    completeIdentitySync: () => Promise.resolve(true),
+    requeueIdentitySync: () => Promise.reject(new Error("nobody else claimed the item")),
     failIdentitySync: ({ key, version, leaseToken }, error, retryAt) => {
       failed.push({ key, version, leaseToken, error, retryAt });
-      return Promise.resolve();
+      return Promise.resolve(true);
     },
     isIdentitySyncPending: () => Promise.resolve(true),
   };
@@ -138,7 +139,7 @@ describe("IdentitySyncWorker", () => {
   it.each([
     ["finishes", () => Promise.resolve()],
     ["fails", () => Promise.reject(new IdentityProviderUnavailable("down"))],
-  ])("leaves an item to the worker that took it over when it %s after its lease", async (_how, end) => {
+  ])("leaves an item to the worker that took it over when it %s after its lease, and queues a further run", async (_how, end) => {
     const core = await withTenants(1);
     const [id = ""] = core.ids;
     const slow = core.workerWith({
@@ -154,10 +155,34 @@ describe("IdentitySyncWorker", () => {
 
     await slow.runOnce();
 
-    const taken = rowOf(core, id);
-    expect(taken).toMatchObject({ leaseToken: 2, leaseUntil: new Date(core.clock.now().getTime() + DEFAULT_LEASE_MS), attempts: 0, lastError: null });
-    await core.store.completeIdentitySync({ key: `tenant/${id}`, version: taken?.version ?? 0, leaseToken: 2 });
-    expect(rowOf(core, id)).toBeUndefined();
+    const now = core.clock.now();
+    expect(rowOf(core, id)).toMatchObject({ version: 2, leaseToken: 2, leaseUntil: new Date(now.getTime() + DEFAULT_LEASE_MS), dueAt: now, attempts: 0, lastError: null });
+    expect(core.logger.lines).toContainEqual(expect.objectContaining({ level: "warn", fields: { key: `tenant/${id}` } }));
+    // The other worker finishes the version it claimed; the new one is left, and free.
+    await expect(core.store.completeIdentitySync({ key: `tenant/${id}`, version: 1, leaseToken: 2 })).resolves.toBe(true);
+    expect(rowOf(core, id)).toMatchObject({ version: 2, leaseUntil: null });
+  });
+
+  it("puts right what a worker wrote from old rows after another one had finished the item", async () => {
+    const core = await withTenants(1);
+    const [id = ""] = core.ids;
+    const slow = core.workerWith({
+      reconcile: {
+        execute: async () => {
+          // It has read the tenant and stands still past its lease, while another worker does the item and is done.
+          core.clock.advanceMs(DEFAULT_LEASE_MS);
+          await expect(core.identitySync.runOnce()).resolves.toEqual({ claimed: 1, done: 1, failed: 0 });
+          await core.identity.ensureOrganization(id, "the name of long ago", "suspended");
+        },
+      },
+    });
+
+    await slow.runOnce();
+    expect(core.identity.statuses.get(id)).toBe("suspended");
+    await expect(core.identitySync.runOnce()).resolves.toEqual({ claimed: 1, done: 1, failed: 0 });
+
+    expect([core.identity.organizations.get(id), core.identity.statuses.get(id)]).toEqual(["TENANT-1", "active"]);
+    expect(core.store.snapshot().identitySync).toEqual([]);
   });
 
   it("still finishes an item after its lease when nobody else took it", async () => {
