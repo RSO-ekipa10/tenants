@@ -215,8 +215,7 @@ root and the service's group only. So no secret is in the environment of the pro
 anything that prints the environment would get it. The workflow `cluster` of
 [`deployments`](https://github.com/RSO-ekipa10/deployments) makes the Secret from the organization secret `TENANTS_ENV`.
 Kubernetes brings a changed value into the files of a running Pod, but the service reads them only at start: the same
-workflow restarts the Deployment when a value has changed, and whoever changes the Secret by hand restarts it with
-`kubectl rollout restart deployment/tenants -n prod`.
+workflow starts new Pods when a value has changed. With blue/green the new value is tried first, like a new version.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
@@ -447,6 +446,12 @@ and pushes it to Docker Hub. The steps live in the organization's shared workflo
 [`deployments`](https://github.com/RSO-ekipa10/deployments), from where Argo CD brings them into the namespace `prod`, runs
 the smoke test and has a failed version taken back. The image is pinned by digest (`image.digest`): the Pods run
 exactly the image that was built and tested, whatever happens to the tag.
+
+In prod an update is blue/green (`blueGreen` in the chart, ADR-074; needs [Argo Rollouts](https://argoproj.github.io/rollouts/) in
+the cluster): the new version starts beside the old one, the smoke test asks it through the Service `tenants-preview`, and
+only when it passes does `tenants` move to it. The test wants the service ready, its database included, and a request without a
+token refused. A version that fails has had no users. For the minute after the switch both run and work through events and jobs,
+as in a rolling update, so a change of the schema or of an event still has to fit the version before.
 
 `AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>/realms/chance`
 from the organization variable `PUBLIC_HOST`, the one public host name all services share. A version without it stops
