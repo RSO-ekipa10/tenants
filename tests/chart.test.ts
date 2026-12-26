@@ -165,3 +165,37 @@ describe("values.schema.json", () => {
     expect(schema.properties["env"]?.propertyNames?.not?.enum).toEqual(expect.arrayContaining(["PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION"]));
   });
 });
+
+describe("the canary", () => {
+  const canary = file("templates/canary.yaml");
+  const helpers = file("templates/_helpers.tpl");
+  const helper = (called: string): string => helpers.split(`{{- define "tenants.${called}" -}}\n`)[1]?.split("\n{{- end -}}")[0] ?? "";
+
+  it("is off unless the repository deployments turns it on, since only Argo CD removes it again", () => {
+    expect(parse(file("values.yaml"))).toMatchObject({ canary: { enabled: false, seconds: 60 } });
+    expect(parse(file("values-prod.yaml"))).not.toHaveProperty("canary");
+  });
+
+  it("comes before everything else of the version, its ConfigMaps first, and goes when the version is in", () => {
+    expect(helper("canaryHook")).toContain("argocd.argoproj.io/hook: Sync\n");
+    expect(helper("canaryHook")).toContain("argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded");
+    expect(canary).toContain('set $map.metadata "annotations" (include "tenants.canaryHook" "-2" | fromYaml)');
+    expect(canary).toContain('set $deployment.metadata "annotations" (include "tenants.canaryHook" "-1" | fromYaml)');
+  });
+
+  it("gets requests through the Service, but is no Pod of the Deployment", () => {
+    expect(canary).toContain('set $deployment.spec.selector.matchLabels "track" "canary"');
+    expect(canary).toContain('set $deployment.spec.template.metadata.labels "track" "canary"');
+    expect(helper("selectorLabels")).not.toBe("");
+    expect(helper("selectorLabels")).not.toContain("track");
+  });
+
+  it("is judged by what the smoke test after the deploy asks", () => {
+    expect(helper("smokeTest")).toContain("HTTP/1.1 401");
+    for (const template of [canary, file("templates/tests/smoke-test.yaml")]) expect(template).toContain('include "tenants.smokeTest" .');
+  });
+
+  it("leaves the Pod beside it its database connections", () => {
+    expect(canary).toContain('set $map.data "DATABASE_POOL_MAX" "2"');
+  });
+});

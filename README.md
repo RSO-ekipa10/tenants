@@ -497,6 +497,11 @@ and pushes it to Docker Hub. The steps live in the organization's shared workflo
 the smoke test and has a failed version taken back. The image is pinned by digest (`image.digest`): the Pods run
 exactly the image that was built and tested, whatever happens to the tag.
 
+An update begins with a canary (`templates/canary.yaml`, ADR-075; `deployments` turns it on): one Pod of the new version gets a
+share of the real requests for a minute. A judge beside the service repeats the smoke test and counts the answers with 5xx.
+Only then does the Deployment get the version; when the canary fails, it stays as it was. A Pod whose smoke test fails from
+the start gets no request at all, since the Service sends them only to Pods whose containers are all ready.
+
 `AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>/realms/chance`
 from the organization variable `PUBLIC_HOST`, the one public host name all services share. A version without it stops
 at start with "AUTH_ISSUER is required", so the old Pods go on serving and the version is taken back, instead of
