@@ -5,7 +5,7 @@ import { Ajv } from "ajv";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { startFeatureFlags } from "../src/adapters/flags/feature-flags.js";
-import { FLAGS_FILE_NAME } from "../src/config.js";
+import { FLAGS_FILE_NAME, RUNTIME_CONFIG_FILE_NAME } from "../src/config.js";
 import { FLAG_DEFAULTS } from "../src/usecases/flags.js";
 import { ON, onFor } from "./support/flags.js";
 import { RecordingLogger } from "./support/harness.js";
@@ -93,8 +93,8 @@ describe("the mounted file", () => {
     for (const cleanup of cleanups.splice(0)) await cleanup();
   });
 
-  it("holds the values under the name the service reads, in a ConfigMap of its own", () => {
-    expect([...runtime.matchAll(/^ {2}(\S+): \|$/gm)].map((match) => match[1])).toEqual([FLAGS_FILE_NAME]);
+  it("holds the values under the name the service reads, beside the log level in a ConfigMap of its own", () => {
+    expect([...runtime.matchAll(/^ {2}(\S+): \|$/gm)].map((match) => match[1])).toEqual([RUNTIME_CONFIG_FILE_NAME, FLAGS_FILE_NAME]);
     expect(runtime).toContain(`{{- dict "$schema" "${SCHEMA}" "flags" .Values.flags | toPrettyJson | nindent 4 }}`);
     expect(runtime).toContain('  name: {{ include "tenants.fullname" . }}-runtime\n');
   });

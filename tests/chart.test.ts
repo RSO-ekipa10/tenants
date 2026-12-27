@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { LOG_LEVELS } from "../src/config.js";
 
 // The metrics port, the address of the traces and the mounted Secret as the chart's files have them. The chart lints and
 // renders just as well without the annotations, the port name, the NetworkPolicy rule or the variable, and then Prometheus
@@ -16,6 +17,7 @@ interface Values {
   existingSecret: string;
   podAnnotations: Record<string, string>;
   env: Record<string, string>;
+  runtime: { LOG_LEVEL: string };
   networkPolicy: { enabled: boolean; metrics: { namespace: string } };
 }
 
@@ -163,6 +165,28 @@ describe("values.schema.json", () => {
 
   it("refuses among env what has a value of its own, and the version, which the image sets", () => {
     expect(schema.properties["env"]?.propertyNames?.not?.enum).toEqual(expect.arrayContaining(["PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION"]));
+  });
+});
+
+describe("the runtime key", () => {
+  it("is the log level alone, one the service knows, as a text", () => {
+    expect(values.runtime).toEqual({ LOG_LEVEL: "info" });
+    expect(LOG_LEVELS).toContain((parse(file("values-dev.yaml")) as Values).runtime.LOG_LEVEL);
+    expect(schema.properties["runtime"]).toMatchObject({ additionalProperties: false, properties: { LOG_LEVEL: { enum: LOG_LEVELS } } });
+  });
+
+  it("is never set through env, which would win over the file and hold it for good", () => {
+    expect(schema.properties["env"]?.propertyNames?.not?.enum).toEqual(expect.arrayContaining(["LOG_LEVEL", "RUNTIME_CONFIG_DIR"]));
+    for (const name of ["values.yaml", "values-dev.yaml", "values-prod.yaml"]) expect((parse(file(name)) as Values).env, name).not.toHaveProperty("LOG_LEVEL");
+  });
+
+  it("reaches the service as a file of a mounted directory, whose change restarts no Pod", () => {
+    const template = file("templates/runtime-configmap.yaml");
+    expect(template).toContain(`  runtime.json: |\n    {{- toPrettyJson .Values.runtime | nindent 4 }}`);
+    expect(configmap).toContain('RUNTIME_CONFIG_DIR: {{ include "tenants.runtimeDir" . | quote }}');
+    expect(deployment).toContain('- name: runtime\n              mountPath: {{ include "tenants.runtimeDir" . }}\n              readOnly: true\n');
+    expect(deployment).not.toMatch(/^\s+subPath:/m);
+    expect([...deployment.matchAll(/checksum\/.*/g)].join()).not.toContain("runtime");
   });
 });
 

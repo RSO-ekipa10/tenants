@@ -15,7 +15,7 @@ spec:
         {{- include "tenants.selectorLabels" . | nindent 8 }}
       annotations:
         # Environment is read at start only, so a change of this ConfigMap has to restart the Pods. Not of the one with the
-        # feature flags, which the service reads while it runs.
+        # runtime keys and the feature flags, which the service reads while it runs.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         # Prometheus scrapes the Pod itself on its metrics port; the Service has no such port.
         prometheus.io/scrape: "true"

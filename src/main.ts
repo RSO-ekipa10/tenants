@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type pg from "pg";
+import { logLevelFile } from "./adapters/config/log-level-file.js";
 import { startFeatureFlags } from "./adapters/flags/feature-flags.js";
 import { IdentitySyncWorker } from "./adapters/identity-sync/worker.js";
 import { KeycloakIdentityProvider } from "./adapters/keycloak/keycloak-identity-provider.js";
@@ -19,7 +20,7 @@ import { randomIds, systemClock } from "./adapters/system.js";
 import { traceDatabase } from "./adapters/tracing/database.js";
 import { inSpan } from "./adapters/tracing/span.js";
 import { startTracing } from "./adapters/tracing/tracing.js";
-import { ConfigError, FLAGS_FILE_NAME, loadConfig } from "./config.js";
+import { ConfigError, FLAGS_FILE_NAME, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, exitWhileStarting, registerShutdownSignals } from "./shutdown.js";
 import { AcceptInvite } from "./usecases/accept-invite.js";
@@ -81,9 +82,12 @@ async function main(): Promise<void> {
   logger.info({ appEnv: config.appEnv }, "Starting tenants");
   const tracing = await startTracing({ service: "tenants", version: config.version, endpoint: config.tracesEndpoint, tenantOf: tenantOfRequest, logger });
 
+  // Two files of one mounted directory, followed while the service runs.
   const { runtimeConfigDir, runtimeConfigPollMs: pollMs } = config;
-  const flagsFile = runtimeConfigDir === null ? null : join(runtimeConfigDir, FLAGS_FILE_NAME);
-  const flags = await startFeatureFlags({ path: flagsFile, pollMs, logger, defaults: FLAG_DEFAULTS });
+  const mounted = (file: string): string | null => (runtimeConfigDir === null ? null : join(runtimeConfigDir, file));
+  const levelFile = logLevelFile({ path: config.logLevelFixed ? null : mounted(RUNTIME_CONFIG_FILE_NAME), pollMs, logger, levels: LOG_LEVELS });
+  await levelFile.start();
+  const flags = await startFeatureFlags({ path: mounted(FLAGS_FILE_NAME), pollMs, logger, defaults: FLAG_DEFAULTS });
 
   let store: Store;
   let pool: pg.Pool | null = null;
@@ -189,7 +193,13 @@ async function main(): Promise<void> {
         { name: "metrics listener", run: () => metricsServer.close() },
         { name: "outbox relay", run: () => relay.stop() },
         { name: "identity sync", run: () => identitySync.stop() },
-        { name: "feature flags", run: () => flags.stop() },
+        {
+          name: "runtime files",
+          run: () => {
+            levelFile.stop();
+            return flags.stop();
+          },
+        },
         { name: "NATS", run: async () => nats?.close() },
         { name: "database pool", run: async () => pool?.end() },
         // Last, with the spans of all of the above.
