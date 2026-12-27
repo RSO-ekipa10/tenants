@@ -227,7 +227,7 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 | `APP_ENV` | `production` | no | `local` allows in-memory replacements for the database, NATS and the identity provider |
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
-| `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug` or `trace` |
+| `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. Set here it stays; the chart leaves it to `runtime.json`, which can change it at any time |
 | `SERVICE_VERSION` | `unknown` | no | The running version, in every log line (`version`), in the metric `service_info` and in the traces. The image sets it itself, from its build argument `VERSION` (the commit) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP. Without it none are sent (see "Traces") |
 | `DATABASE_URL` | required | yes | `postgres://` connection string of the service's own database; without it (local only) the data stays in memory |
@@ -240,8 +240,8 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 | `TENANTS_PER_USER_MAX` | `3` | no | Tenants one user may create, whatever their status (1 to 100) |
 | `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
 | `TENANT_CREATION` | `open` | no | `closed` pauses creating tenants |
-| `RUNTIME_CONFIG_DIR` | none | no | The mounted directory of `flags.json` (see "Feature flags"); the chart sets it. Without it every flag keeps its default |
-| `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the file is read besides the watch (1000 to 3600000) |
+| `RUNTIME_CONFIG_DIR` | none | no | The mounted directory of `runtime.json` (the log level) and `flags.json` (see "Feature flags"); the chart sets it. Without it the level stays that of the start and every flag keeps its default |
+| `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the files are read besides the watch (1000 to 3600000) |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
 | `STREAM_MAX_AGE_DAYS` | `30` | no | Max age of the `TENANTS` stream and how long the outbox keeps a published row (1 to 365 days); the same in every service |
 | `IDENTITY_SYNC_POLL_MS` | `500` | no | How long the identity-sync worker waits before it looks at a queue with nothing due again (50 to 60000) |
@@ -268,6 +268,13 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 
 With `APP_ENV=local` the three `AUTH_` settings default to a Keycloak on `http://localhost:8081` (realm `chance`,
 audience `chance`); tokens are verified there too.
+
+**Changing the log level** needs no restart in the cluster. `LOG_LEVEL` is a runtime key there (ADR-037): the chart
+renders its value `runtime` into `runtime.json` of a ConfigMap of its own, and the service follows the mounted file
+([`src/adapters/config/log-level-file.ts`](src/adapters/config/log-level-file.ts)). One line among the settings of tenants in
+`apps/values.yaml` of [`deployments`](https://github.com/RSO-ekipa10/deployments) does it, about a minute after Argo CD has
+seen it: `"runtime.LOG_LEVEL": debug`. A level that does not exist is refused by the chart, and in a file made by hand it
+changes nothing and gets a warning.
 
 ## Feature flags
 
@@ -478,7 +485,7 @@ traces go nowhere or that the secrets are back in the environment.
 |---|---|---|
 | `src/domain` | Entities, rules and event builders, no I/O | nothing outside the domain |
 | `src/usecases` | One class per use case, the ports (interfaces); `ReconcileIdentity` runs in the worker, never in a request | the domain |
-| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the markets client, the watcher of a mounted file and the feature flags in it, the metrics and the tracing module, the clock and the id generator | use cases and domain |
+| `src/adapters` | The PostgreSQL and in-memory stores, the migration runner, NATS, the outbox relay, the identity-sync worker, Keycloak and an in-memory identity provider, the markets client, the watcher of a mounted file with the log level and the feature flags in such files, the metrics and the tracing module, the clock and the id generator | use cases and domain |
 | `src/web` | Fastify routes, problem details | use cases and domain |
 | `migrations` | Versioned SQL files, applied once each at start; an applied file is never edited | |
 | `src/main.ts` | Composition root: configuration, adapters, use cases, server | everything |

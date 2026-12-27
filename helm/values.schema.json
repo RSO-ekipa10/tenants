@@ -3,7 +3,7 @@
   "title": "Values of the tenants chart",
   "type": "object",
   "additionalProperties": false,
-  "required": ["image", "replicaCount", "canary", "service", "metrics", "tracing", "existingSecret", "env", "flags", "resources", "probes", "networkPolicy", "smokeTest"],
+  "required": ["image", "replicaCount", "canary", "service", "metrics", "tracing", "existingSecret", "env", "runtime", "flags", "resources", "probes", "networkPolicy", "smokeTest"],
   "properties": {
     "image": {
       "type": "object",
@@ -71,18 +71,27 @@
     },
     "env": {
       "type": "object",
-      "description": "Non-secret settings only, rendered into the ConfigMap. Secrets belong in the Secret of existingSecret; where that and the feature flags are mounted (SECRETS_DIR, RUNTIME_CONFIG_DIR), the chart itself says. The two ports and the address of the traces have values of their own, and the image itself says which version it is.",
+      "description": "Non-secret settings only, rendered into the ConfigMap. Secrets belong in the Secret of existingSecret; where that and the runtime files are mounted (SECRETS_DIR, RUNTIME_CONFIG_DIR), the chart itself says. The two ports and the address of the traces have values of their own, and the image itself says which version it is. The log level belongs in runtime: set here, the environment would win over the watched file and freeze it.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
         "not": {
-          "enum": ["DATABASE_URL", "KEYCLOAK_CLIENT_SECRET", "MARKETS_ADMISSION_CLIENT_SECRET", "SECRETS_DIR", "RUNTIME_CONFIG_DIR", "PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION"]
+          "enum": ["DATABASE_URL", "KEYCLOAK_CLIENT_SECRET", "MARKETS_ADMISSION_CLIENT_SECRET", "SECRETS_DIR", "RUNTIME_CONFIG_DIR", "PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION", "LOG_LEVEL"]
         }
       },
       "additionalProperties": { "type": "string" }
     },
+    "runtime": {
+      "type": "object",
+      "description": "Runtime keys (ADR-037), rendered into runtime.json of a ConfigMap that is mounted as a directory and watched.",
+      "additionalProperties": false,
+      "required": ["LOG_LEVEL"],
+      "properties": {
+        "LOG_LEVEL": { "enum": ["fatal", "error", "warn", "info", "debug", "trace", "silent"] }
+      }
+    },
     "flags": {
       "type": "object",
-      "description": "Feature flags (ADR-073) in flagd's format, rendered into flags.json of a ConfigMap that is mounted as a directory and watched. The service asks for exactly these.",
+      "description": "Feature flags (ADR-073) in flagd's format, rendered into flags.json beside runtime.json. The service asks for exactly these.",
       "additionalProperties": false,
       "required": ["share-links"],
       "properties": {

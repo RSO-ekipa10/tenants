@@ -1,6 +1,8 @@
 # Dev overrides for a local cluster: more logging and what is not released yet, the rest as in values.yaml.
 env:
   APP_ENV: dev
+
+runtime:
   LOG_LEVEL: debug
 
 flags:
