@@ -6,10 +6,11 @@ import type { ResilienceSettings } from "./adapters/http/resilience.js";
 import { DEFAULT_STREAM_MAX_AGE_DAYS } from "./adapters/retention.js";
 import { SecretFilesError, withSecretFiles } from "./secret-files.js";
 
-/** The feature flags (ADR-073) in RUNTIME_CONFIG_DIR, in flagd's format. */
+/** The files in RUNTIME_CONFIG_DIR: the runtime key LOG_LEVEL (ADR-037), and the feature flags (ADR-073) in flagd's format. */
+export const RUNTIME_CONFIG_FILE_NAME = "runtime.json";
 export const FLAGS_FILE_NAME = "flags.json";
 
-const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
+export const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
 
 export interface AuthConfig {
   jwksUrl: string;
@@ -48,6 +49,8 @@ export interface Config {
   /** Where the listener of GET /metrics binds; never the API port. */
   metricsPort: number;
   logLevel: string;
+  /** The environment set LOG_LEVEL, so the mounted file does not change it. */
+  logLevelFixed: boolean;
   /** Where the traces go (OTLP over HTTP); null sends none. */
   tracesEndpoint: string | null;
   /** Null only with APP_ENV=local: the data then stays in memory. */
@@ -74,9 +77,9 @@ export interface Config {
   outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent">>;
   /** How many tenants may be created (ADR-065): per user, per hour across the platform, and whether at all. */
   tenantCreation: { perUserMax: number; perHourMax: number; open: boolean };
-  /** The mounted directory of flags.json; null: no file is read, and the flags keep their defaults. */
+  /** The mounted directory of runtime.json and flags.json; null: no file is read, and the flags keep their defaults. */
   runtimeConfigDir: string | null;
-  /** The file is also read this often, since a ConfigMap update swaps a link that a watch can miss. */
+  /** The files are also read this often, since a ConfigMap update swaps a link that a watch can miss. */
   runtimeConfigPollMs: number;
   /** The relay's pause between two looks at an empty outbox. */
   outboxPollMs: number;
@@ -214,6 +217,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port,
     metricsPort,
     logLevel,
+    logLevelFixed: text("LOG_LEVEL") !== undefined,
     tracesEndpoint,
     databaseUrl,
     databasePoolMax: integer("DATABASE_POOL_MAX", 5, 1, 50),
