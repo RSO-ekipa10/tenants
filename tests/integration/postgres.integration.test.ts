@@ -938,15 +938,20 @@ describe("outbox", () => {
   });
 
   it("deletes the rows published before the cutoff, and never an unpublished one", async () => {
+    const { outbox } = store.repositories;
+    await expect(outbox.oldestWaiting()).resolves.toBeNull();
     await addEvents(3);
+    await expect(outbox.oldestWaiting()).resolves.toEqual(message(1).createdAt);
     const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
     await store.transaction(async (r) => {
       await r.outbox.markPublished(message(1).id, at(1));
       await r.outbox.markPublished(message(2).id, at(10));
     });
 
-    await expect(store.repositories.outbox.purgePublished(at(5))).resolves.toBe(1);
-    await expect(store.repositories.outbox.purgePublished(at(60))).resolves.toBe(1);
+    await expect(outbox.oldestWaiting()).resolves.toEqual(message(3).createdAt);
+
+    await expect(outbox.purgePublished(at(5))).resolves.toBe(1);
+    await expect(outbox.purgePublished(at(60))).resolves.toBe(1);
 
     const { rows } = await pool.query<{ id: string; published_at: Date | null }>("SELECT id, published_at FROM shared.outbox");
     expect(rows).toEqual([{ id: message(3).id, published_at: null }]);

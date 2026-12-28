@@ -121,6 +121,8 @@ export interface OutboxRepository {
    * time well within the retention: older rows may be gone.
    */
   countSince(subject: string, since: Date): Promise<{ count: number; oldest: Date | null }>;
+  /** When the oldest unpublished event was written; null when none waits. */
+  oldestWaiting(): Promise<Date | null>;
   /** Deletes the rows published before `olderThan`, never an unpublished one; returns how many went. */
   purgePublished(olderThan: Date): Promise<number>;
 }

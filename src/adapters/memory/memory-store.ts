@@ -199,6 +199,12 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         return done(undefined);
       },
       countSince: (subject, since) => done(madeSince(since, state().outbox.filter((row) => row.subject === subject))),
+      oldestWaiting() {
+        const times = state()
+          .outbox.filter((row) => row.publishedAt === null)
+          .map((row) => row.createdAt.getTime());
+        return done(times.length === 0 ? null : new Date(Math.min(...times)));
+      },
       purgePublished: (olderThan) => done(keepOnly(state().outbox, (row) => row.publishedAt === null || row.publishedAt >= olderThan)),
     },
     identitySync: {

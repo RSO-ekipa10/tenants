@@ -384,6 +384,10 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
         );
         return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
       },
+      async oldestWaiting() {
+        const { rows } = await db.query<{ oldest: Date | null }>("SELECT min(created_at) AS oldest FROM shared.outbox WHERE published_at IS NULL");
+        return rows[0]?.oldest ?? null;
+      },
       async purgePublished(olderThan) {
         const { rowCount } = await db.query("DELETE FROM shared.outbox WHERE published_at < $1", [olderThan]);
         return rowCount ?? 0;

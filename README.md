@@ -376,6 +376,7 @@ all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters
 | `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |
 | `tenants_created_total` | counter | none |
 | `tenant_creation_refused_total` | counter | `reason`: `email_not_verified`, `tenant_creation_paused`, `tenant_creation_busy`, `tenant_limit_reached` or `slug_taken` |
+| `outbox_oldest_event_age_seconds` | gauge | none |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
 - **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
@@ -397,6 +398,9 @@ all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters
 - **The database pool** is read at every scrape, so the three series show it as it is at that moment. Waiting clients
   above 0 mean that requests queue for a connection: the pool is the bottleneck, too small or its connections held
   too long. Without a database (`APP_ENV=local` and no `DATABASE_URL`) the series are absent.
+- **The outbox age** says whether the events get out. It is 0 or below a second as a rule; while it grows, the other
+  services hear nothing of new organizations, members and roles. The database is asked at every scrape, so the age
+  also grows while the relay hangs, and the series is missing while the database does not answer.
 - **Created tenants and refusals** are this service's own two counters, counted by `POST /v1/tenants` once the use
   case has answered; the `reason` is the code of the refusal (see "Limits on creating tenants"). A request without a
   token or with a body the schema turns away is in neither. Every reason is there from the start with 0, so a rate
