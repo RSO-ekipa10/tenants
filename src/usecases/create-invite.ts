@@ -6,6 +6,7 @@ import { assertTenantAdmin, tenantNotFound } from "./support.js";
 import { assertActive } from "./tenant-status.js";
 
 export interface IssuedInvite {
+  id: string;
   /** Only in this answer: the store keeps the hash. */
   code: string;
   role: Role;
@@ -34,9 +35,9 @@ export class CreateInvite {
       await assertTenantAdmin(memberships, tenantId, caller.userId);
       assertActive(tenant);
       const code = ids.newInviteCode();
-      const invite = guardDomain(() => newInvite({ code, tenantId, role, maxUses, expiresInHours, createdBy: caller.userId, now: clock.now() }));
+      const invite = guardDomain(() => newInvite({ id: ids.newId(), code, tenantId, role, maxUses, expiresInHours, createdBy: caller.userId, now: clock.now() }));
       await invites.insert(invite);
-      return { code, role: invite.role, maxUses: invite.maxUses, expiresAt: invite.expiresAt };
+      return { id: invite.id, code, role: invite.role, maxUses: invite.maxUses, expiresAt: invite.expiresAt };
     });
   }
 }

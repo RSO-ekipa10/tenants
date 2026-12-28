@@ -75,6 +75,10 @@ export interface InviteRepository {
   /** With lock, the row stays locked to the end of the transaction (SELECT ... FOR UPDATE). */
   findByHash(codeHash: string, options?: { lock: boolean }): Promise<InviteCode | null>;
   incrementUses(codeHash: string): Promise<void>;
+  /** A tenant's invites that still let somebody in at `now`, oldest first, by (createdAt, id). */
+  listOpen(tenantId: string, now: Date, limit: number, after: Keyset | null): Promise<InviteCode[]>;
+  /** Deletes the tenant's invite with this id; does nothing when it has none. */
+  revoke(tenantId: string, id: string): Promise<void>;
   /** Deletes the tenant-admin invites of the tenant that this user made and that still let somebody in at `now`. */
   revokeAdminInvitesOf(tenantId: string, createdBy: string, now: Date): Promise<void>;
   /** Deletes the invites that expired before `olderThan`, used or not; returns how many went. */

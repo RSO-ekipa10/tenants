@@ -15,9 +15,11 @@ import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import type { TenantCreationLimits } from "../../src/usecases/create-tenant.js";
 import type { FlagName } from "../../src/usecases/flags.js";
 import { GetMe } from "../../src/usecases/get-me.js";
+import { ListInvites } from "../../src/usecases/list-invites.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
+import { RevokeInvite } from "../../src/usecases/revoke-invite.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
 import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-status.js";
 import type { Caller, Clock, FeatureFlags, FlagSubject, IdGenerator, IdentitySyncQueue, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
@@ -176,6 +178,8 @@ export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
     getMe: new GetMe(store),
     listMyOrganizations: new ListMyOrganizations(store),
     createInvite: new CreateInvite(deps),
+    listInvites: new ListInvites(deps),
+    revokeInvite: new RevokeInvite(deps),
     acceptInvite: new AcceptInvite(deps),
     listMembers: new ListMembers(store),
     changeMemberRole: new ChangeMemberRole(deps),

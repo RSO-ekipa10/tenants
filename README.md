@@ -17,6 +17,8 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `GET /v1/me` | any valid token | My membership in the token's organization and its `tenantStatus` (a token without one shows the only membership, if there is exactly one); `tokenNeedsRefresh` tells the web UI to renew the token after a change, `identityPending` that the identity provider has not caught up with it yet |
 | `GET /v1/me/organizations` | any valid token | The organizations I belong to with my role and their status in each, oldest membership first, in pages; the web app picks the one to sign in to (scope `chance-organization:<alias>`, the alias is the tenant id) |
 | `POST /v1/tenants/{id}/invites` | tenant admin of `{id}` | Create an invite code (role, uses, lifetime) |
+| `GET /v1/tenants/{id}/invites` | tenant admin of `{id}` | List the invites that still let somebody in, oldest first, with a cursor: id, role, uses left, expiry, who made it and when, never the code |
+| `DELETE /v1/tenants/{id}/invites/{inviteId}` | tenant admin of `{id}` | Revoke an invite; its code is of no use from then on. `204` also when it is gone already |
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor; `role` narrows it (the web app asks `role=tenant-admin&limit=2` to know whether the caller is the only admin) |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
 | `POST /v1/invites/accept` | any valid token | Join the invite's tenant with the code in the body, also as a member of other tenants (one membership per user and tenant, each with its own role); accepting again as a member gives the same membership back |
@@ -78,7 +80,8 @@ Status codes worth knowing:
 
 The platform admin suspends a tenant that misbehaves instead of deleting it: a suspension can be undone and keeps the
 ledger and the audit trail. A suspended tenant can be read but not changed: tenants answers `403 tenant_suspended` to
-creating an invite, accepting one, a share join and a role change. markets and trading learn it from `TenantSuspended`
+creating an invite, accepting one, a share join and a role change. Its admins can still revoke an invite, whose code would
+work again after a reactivation. markets and trading learn it from `TenantSuspended`
 and refuse their own changes; withdrawals stay possible so members can take their credits out. Its organization in the
 identity provider stays enabled, so the members' tokens keep naming it. Each status change counts up `statusVersion`,
 so a consumer that receives an older event after a newer one ignores it.

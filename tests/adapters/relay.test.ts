@@ -218,7 +218,7 @@ describe("OutboxRelay", () => {
       const tenant = await insertBareTenant({ store, clock, ids });
       const issue = async (expiresInHours: number) => {
         const code = ids.newInviteCode();
-        await store.repositories.invites.insert(newInvite({ code, tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours, createdBy: "admin-1", now: clock.now() }));
+        await store.repositories.invites.insert(newInvite({ id: `id-of-${code}`, code, tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours, createdBy: "admin-1", now: clock.now() }));
         return code;
       };
       const [used, unused, longer] = [await issue(1), await issue(1), await issue(720)];

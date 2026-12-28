@@ -9,14 +9,15 @@ const CODE_MIN_LENGTH = 16;
 /**
  * The path of a request as it is logged. Whoever reads an invite code can join its tenant, and codes also arrive where
  * no route expects them (a typo in the path, a wrong prefix), so every long segment that is no UUID is hidden, not only
- * the one after `invites`. The query string is left out.
+ * the one after `invites`. A UUID stays there too: it is an invite's id, and no code is one. The query string is left out.
  */
 export function loggedUrl(url: string): string {
   const segments = (url.split(/[?#]/, 1)[0] ?? "").split("/");
   return segments
     .map((segment, index) => {
+      if (UUID.test(segment)) return segment;
       if (segments[index - 1] === "invites" && segment !== "accept") return ":code";
-      return segment.length < CODE_MIN_LENGTH || UUID.test(segment) ? segment : ":hidden";
+      return segment.length < CODE_MIN_LENGTH ? segment : ":hidden";
     })
     .join("/");
 }

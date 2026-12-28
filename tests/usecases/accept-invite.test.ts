@@ -8,7 +8,7 @@ import { caller, createCore, insertBareTenant, queueOf, storeFailingAtCommit, st
 /** An invite row written directly, as "admin-1" would get it: the bare tenant has no admin who could issue it. */
 async function issueInvite(core: ReturnType<typeof createCore>, tenantId: string, role: Role, maxUses: number, hours: number) {
   const code = core.ids.newInviteCode();
-  const invite = newInvite({ code, tenantId, role, maxUses, expiresInHours: hours, createdBy: "admin-1", now: core.clock.now() });
+  const invite = newInvite({ id: core.ids.newId(), code, tenantId, role, maxUses, expiresInHours: hours, createdBy: "admin-1", now: core.clock.now() });
   await core.store.transaction((repositories) => repositories.invites.insert(invite));
   return { code };
 }

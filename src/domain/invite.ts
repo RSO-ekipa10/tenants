@@ -9,6 +9,8 @@ const HOUR_MS = 3_600_000;
 export const INVITE_KEPT_AFTER_EXPIRY_MS = 30 * 24 * HOUR_MS;
 
 export interface InviteCode {
+  /** What the tenant's admins call it by; it lets nobody in. */
+  readonly id: string;
   /** SHA-256 hex of the code. The code itself is shown once, when it is created, and never stored. */
   readonly codeHash: string;
   readonly tenantId: string;
@@ -28,6 +30,7 @@ function withinLimit(field: "maxUses" | "expiresInHours", value: number, max: nu
 }
 
 export function newInvite(input: {
+  id: string;
   code: string;
   tenantId: string;
   role: Role;
@@ -39,6 +42,7 @@ export function newInvite(input: {
   const maxUses = withinLimit("maxUses", input.maxUses, INVITE_MAX_USES);
   const hours = withinLimit("expiresInHours", input.expiresInHours, INVITE_MAX_TTL_HOURS);
   return {
+    id: input.id,
     codeHash: hashInviteCode(input.code),
     tenantId: input.tenantId,
     role: input.role,

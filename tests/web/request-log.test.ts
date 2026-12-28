@@ -18,7 +18,7 @@ let authorization: string;
 beforeAll(async () => {
   h = await createHarness(TEST_LIMITS, {}, "trace");
   const tenant = await insertBareTenant(h);
-  const invite = newInvite({ code: CODE, tenantId: tenant.id, role: "trader", maxUses: 100, expiresInHours: 1, createdBy: "admin-1", now: h.clock.now() });
+  const invite = newInvite({ id: h.ids.newId(), code: CODE, tenantId: tenant.id, role: "trader", maxUses: 100, expiresInHours: 1, createdBy: "admin-1", now: h.clock.now() });
   await h.store.transaction(({ invites }) => invites.insert(invite));
   await h.app.listen({ port: 0, host: "127.0.0.1" });
   port = (h.app.server.address() as AddressInfo).port;

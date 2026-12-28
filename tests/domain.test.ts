@@ -129,7 +129,7 @@ describe("role", () => {
 
 describe("invite", () => {
   const invite = (overrides: Partial<Parameters<typeof newInvite>[0]> = {}) =>
-    newInvite({ code: "plain-code-0000001", tenantId: "t-1", role: "trader", maxUses: 2, expiresInHours: 24, createdBy: "admin", now: NOW, ...overrides });
+    newInvite({ id: "i-1", code: "plain-code-0000001", tenantId: "t-1", role: "trader", maxUses: 2, expiresInHours: 24, createdBy: "admin", now: NOW, ...overrides });
 
   it("keeps the SHA-256 of the code and never the code", () => {
     const made = invite();

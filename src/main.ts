@@ -30,9 +30,11 @@ import { CreateTenant } from "./usecases/create-tenant.js";
 import { ReactivateTenant, SuspendTenant } from "./usecases/tenant-status.js";
 import { FLAG_DEFAULTS } from "./usecases/flags.js";
 import { GetMe } from "./usecases/get-me.js";
+import { ListInvites } from "./usecases/list-invites.js";
 import { ListMembers } from "./usecases/list-members.js";
 import { ListMyOrganizations } from "./usecases/list-my-organizations.js";
 import { ListTenants } from "./usecases/list-tenants.js";
+import { RevokeInvite } from "./usecases/revoke-invite.js";
 import { ShareJoin } from "./usecases/share-join.js";
 import type { EventPublisher, IdentityProvider, Store, UseCaseDeps } from "./usecases/ports.js";
 import { ReconcileIdentity } from "./usecases/reconcile-identity.js";
@@ -149,6 +151,8 @@ async function main(): Promise<void> {
       getMe: new GetMe(store),
       listMyOrganizations: new ListMyOrganizations(store),
       createInvite: new CreateInvite(deps),
+      listInvites: new ListInvites(deps),
+      revokeInvite: new RevokeInvite(deps),
       acceptInvite: new AcceptInvite(deps),
       listMembers: new ListMembers(store),
       changeMemberRole: new ChangeMemberRole(deps),

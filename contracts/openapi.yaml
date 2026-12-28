@@ -417,6 +417,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Invite'
               example:
+                id: 0193f1c6-0d2f-7b54-8e67-5a9c3d1b7f20
                 code: Zk3vQ8sT1nYw6RbXc0LdHp5GfMu2JaEi
                 role: trader
                 maxUses: 10
@@ -433,6 +434,72 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    get:
+      tags: [Members]
+      operationId: listInvites
+      summary: List the open invites of the tenant
+      description: |
+        Tenant admin of this tenant, also while it is suspended. The invites that still let somebody in, oldest first, with
+        cursor pagination; those used up or expired are left out. Never a code: whoever made the invite has it.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: One page of open invites
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitePage'
+              example:
+                items:
+                  - id: 0193f1c6-0d2f-7b54-8e67-5a9c3d1b7f20
+                    role: trader
+                    usesLeft: 7
+                    expiresAt: '2027-01-15T09:35:00.000Z'
+                    createdBy: 5b1f0c9e-3a52-4c1d-8f0a-6d2e7b9c1a34
+                    createdAt: '2027-01-12T09:35:00.000Z'
+                nextCursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/tenants/{id}/invites/{inviteId}:
+    delete:
+      tags: [Members]
+      operationId: revokeInvite
+      summary: Revoke an invite
+      description: |
+        Tenant admin of this tenant, also while it is suspended: the codes of a suspended tenant would work again after its
+        reactivation. The invite is deleted, and its code answers 404 from then on; whoever joined with it stays a member.
+        An invite that is gone already, or never was, answers 204 too, so repeating the call is harmless.
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/InviteId'
+      responses:
+        '204':
+          description: The tenant has no invite with this id any more
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -865,6 +932,14 @@ components:
         minLength: 1
         maxLength: 255
         pattern: '^[^\p{Cc}]+$'
+    InviteId:
+      name: inviteId
+      in: path
+      required: true
+      description: The id of the invite, from its creation or the list; never its code
+      schema:
+        type: string
+        format: uuid
     Limit:
       name: limit
       in: query
@@ -1170,8 +1245,12 @@ components:
           pattern: '^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$'
     Invite:
       type: object
-      required: [code, role, maxUses, expiresAt]
+      required: [id, code, role, maxUses, expiresAt]
       properties:
+        id:
+          type: string
+          format: uuid
+          description: Names the invite in the list and to revoke it; nobody can join with it
         code:
           type: string
           description: Shown this once; the service keeps only its SHA-256 hash
@@ -1183,6 +1262,38 @@ components:
         expiresAt:
           type: string
           format: date-time
+    OpenInvite:
+      type: object
+      required: [id, role, usesLeft, expiresAt, createdBy, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        role:
+          $ref: '#/components/schemas/Role'
+        usesLeft:
+          type: integer
+          minimum: 1
+        expiresAt:
+          type: string
+          format: date-time
+        createdBy:
+          type: string
+          description: Subject of the tenant admin who made it
+        createdAt:
+          type: string
+          format: date-time
+    InvitePage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OpenInvite'
+        nextCursor:
+          type: [string, 'null']
+          description: Null on the last page
     CreateTenantResponse:
       type: object
       required: [tenant, membership]

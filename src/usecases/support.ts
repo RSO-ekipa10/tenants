@@ -60,6 +60,8 @@ const CONTROL = /\p{Cc}/u;
 
 /** The tenant list is keyed by tenant id. */
 export const tenantCursorKey: CursorKeyRule = (key) => UUID.test(key);
+/** The invite list is keyed by the invite's id. */
+export const inviteCursorKey: CursorKeyRule = (key) => UUID.test(key);
 /** The member list is keyed by user id, which never holds a control character (NUL would break the query). */
 export const memberCursorKey: CursorKeyRule = (key) => key.length >= 1 && key.length <= USER_ID_MAX_LENGTH && !CONTROL.test(key);
 

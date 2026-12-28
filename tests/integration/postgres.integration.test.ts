@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -93,6 +94,7 @@ const MIGRATIONS = [
   "006_row_level_security.sql",
   "007_outbox_traceparent.sql",
   "008_identity_sync_fencing.sql",
+  "009_invite_ids.sql",
 ];
 
 describe("migrations", () => {
@@ -235,6 +237,30 @@ describe("migrations", () => {
       expect(await row("user-1")).toBeUndefined();
     }));
 
+  it("let the version before 009 go on issuing invites, and give its invites an id too", () =>
+    upgrading(async (probe, migrateWith) => {
+      await migrateWith(MIGRATIONS.slice(0, MIGRATIONS.indexOf("009_invite_ids.sql")));
+      await probe.query("INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at) VALUES ($1, 'Acme', 'acme', 'active', 'a', now())", [T1]);
+      // The statement of that version.
+      const issue = (hash: string, seconds: number) =>
+        probe.query(
+          `INSERT INTO shared.invite_codes (code_hash, tenant_id, role, max_uses, uses, expires_at, created_by, created_at)
+           VALUES ($1, $2, 'trader', 1, 0, '2027-01-01T00:00:00Z', 'admin', $3)`,
+          [hash, T1, new Date(NOW.getTime() + seconds * 1000)],
+        );
+      await issue("one", 1);
+      await issue("two", 2);
+      await expect(migrateWith(["009_invite_ids.sql"])).resolves.toEqual(["009_invite_ids.sql"]);
+      await issue("three", 3);
+
+      const after = new PostgresStore(probe).repositories.invites;
+      const open = await after.listOpen(T1, NOW, 10, null);
+      expect(open.map(({ codeHash }) => codeHash)).toEqual(["one", "two", "three"]);
+      expect(new Set(open.map(({ id }) => id)).size).toBe(3);
+      await after.revoke(T1, open[1]?.id ?? "");
+      expect((await after.listOpen(T1, NOW, 10, null)).map(({ codeHash }) => codeHash)).toEqual(["one", "three"]);
+    }));
+
   it("leave a table alone that is in use for more than two seconds, let its writers through, and change it at the next try", () =>
     upgrading(async (busy, migrateWith) => {
       await migrateWith(MIGRATIONS.slice(0, MIGRATIONS.indexOf("007_outbox_traceparent.sql")));
@@ -327,7 +353,7 @@ describe("row-level security", () => {
       await insertTenant(id, slug);
       await store.repositories.memberships.insert({ tenantId: id, userId: "both", role: "trader", joinedAt: NOW, updatedAt: NOW });
       await store.repositories.memberships.insert({ tenantId: id, userId: `only-${slug}`, role: "trader", joinedAt: NOW, updatedAt: NOW });
-      await store.repositories.invites.insert(newInvite({ tenantId: id, code: slug, role: "trader", maxUses: 1, expiresInHours: 1, createdBy: "a", now: NOW }));
+      await store.repositories.invites.insert(newInvite({ id: randomUUID(), tenantId: id, code: slug, role: "trader", maxUses: 1, expiresInHours: 1, createdBy: "a", now: NOW }));
     }
   });
 
@@ -655,7 +681,7 @@ describe("use cases over PostgreSQL", () => {
     await insertTenant(T2, "other");
     await pool.query("TRUNCATE shared.invite_codes");
     const insert = async (name: string, invite: Partial<Parameters<typeof newInvite>[0]> = {}, uses = 0) => {
-      const row = newInvite({ code: name, tenantId: tenant.id, role: "tenant-admin", maxUses: 2, expiresInHours: 24, createdBy: "admin-b", now: deps.clock.now(), ...invite });
+      const row = newInvite({ id: randomUUID(), code: name, tenantId: tenant.id, role: "tenant-admin", maxUses: 2, expiresInHours: 24, createdBy: "admin-b", now: deps.clock.now(), ...invite });
       await store.repositories.invites.insert({ ...row, uses });
     };
     await insert("open");
@@ -737,6 +763,28 @@ describe("use cases over PostgreSQL", () => {
     expect(rest.nextCursor).toBeNull();
     await expect(store.repositories.memberships.countAdmins(tenant.id)).resolves.toBe(3);
     await expect(store.repositories.memberships.countAdmins(T2)).resolves.toBe(0);
+  });
+
+  it("page through a tenant's open invites, those of one millisecond by their id", async () => {
+    await insertTenant(T1, "acme");
+    await insertTenant(T2, "other");
+    const insert = async (code: string, invite: Partial<Parameters<typeof newInvite>[0]> = {}, uses = 0) => {
+      const row = newInvite({ id: randomUUID(), code, tenantId: T1, role: "trader", maxUses: 2, expiresInHours: 1, createdBy: "admin", now: NOW, ...invite });
+      await store.repositories.invites.insert({ ...row, uses });
+      return row.id;
+    };
+    const sameTime = [await insert("a"), await insert("b"), await insert("c")].sort();
+    const last = await insert("d", { now: new Date(NOW.getTime() + 1) }, 1);
+    await insert("used-up", {}, 2);
+    await insert("expired", { now: new Date(NOW.getTime() - 3_600_000) });
+    await insert("elsewhere", { tenantId: T2 });
+
+    const { invites } = store.repositories;
+    const first = await invites.listOpen(T1, NOW, 2, null);
+    const next = await invites.listOpen(T1, NOW, 10, { at: NOW, key: first[1]?.id ?? "" });
+
+    expect([...first, ...next].map(({ id }) => id)).toEqual([...sameTime, last]);
+    expect(next.at(-1)).toMatchObject({ uses: 1, maxUses: 2, createdBy: "admin", createdAt: new Date(NOW.getTime() + 1) });
   });
 
   it("answer crafted cursors with a validation error, never with a database error", async () => {
@@ -875,7 +923,7 @@ describe("outbox", () => {
     await insertTenant(T1, "tenant-one");
     const clock = new TestClock();
     for (const [code, expiresInHours, uses] of [["old", 1, 0], ["used", 1, 1], ["newer", 48, 0]] as const) {
-      const invite = newInvite({ code, tenantId: T1, role: "trader", maxUses: 1, expiresInHours, createdBy: "admin", now: clock.now() });
+      const invite = newInvite({ id: randomUUID(), code, tenantId: T1, role: "trader", maxUses: 1, expiresInHours, createdBy: "admin", now: clock.now() });
       await store.repositories.invites.insert({ ...invite, uses });
     }
     const relay = new OutboxRelay({ store, publisher: new MemoryEventPublisher(), clock, logger, pollMs: 10 });

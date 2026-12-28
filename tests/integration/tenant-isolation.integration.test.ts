@@ -9,10 +9,12 @@ import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
 import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import { GetMe } from "../../src/usecases/get-me.js";
+import { ListInvites } from "../../src/usecases/list-invites.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
 import type { UseCaseDeps } from "../../src/usecases/ports.js";
+import { RevokeInvite } from "../../src/usecases/revoke-invite.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
 import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-status.js";
 import { buildApp } from "../../src/web/app.js";
@@ -68,6 +70,8 @@ beforeAll(async () => {
       getMe: new GetMe(store),
       listMyOrganizations: new ListMyOrganizations(store),
       createInvite: new CreateInvite(deps),
+      listInvites: new ListInvites(deps),
+      revokeInvite: new RevokeInvite(deps),
       acceptInvite: new AcceptInvite(deps),
       listMembers: new ListMembers(store),
       changeMemberRole: new ChangeMemberRole(deps),
@@ -89,12 +93,12 @@ afterAll(async () => {
   await database?.stop();
 });
 
-type Method = "GET" | "POST" | "PUT";
+type Method = "GET" | "POST" | "PUT" | "DELETE";
 
 async function call(token: TokenOptions, method: Method, url: string, body?: object) {
   const authorization = `Bearer ${await keys.sign(token)}`;
   const response = await app.inject({ method, url, headers: { authorization }, ...(body === undefined ? {} : { payload: body }) });
-  return { status: response.statusCode, body: response.json<Record<string, any>>() };
+  return { status: response.statusCode, body: response.body === "" ? {} : response.json<Record<string, any>>() };
 }
 
 /** A new tenant "tenant-<name>" of the user "admin-<name>". */
@@ -192,6 +196,25 @@ const cases: Record<string, () => Promise<void>> = {
   async createInvite() {
     await hiddenFromB("POST", (tenant) => `/v1/tenants/${tenant}/invites`, { role: "tenant-admin" });
     await changesOnlyA(adminA(), "POST", `/v1/tenants/${A}/invites`);
+  },
+
+  async listInvites() {
+    await hiddenFromB("GET", (tenant) => `/v1/tenants/${tenant}/invites`);
+    const issued = [await call(adminA(), "POST", `/v1/tenants/${A}/invites`), await call(adminB(), "POST", `/v1/tenants/${B}/invites`)];
+    const own = await call(adminB(), "GET", `/v1/tenants/${B}/invites`);
+    const ids = own.body["items"].map((item: { id: string }) => item.id);
+    expect(ids).toContain(issued[1]?.body["id"]);
+    expect(ids).not.toContain(issued[0]?.body["id"]);
+  },
+
+  async revokeInvite() {
+    const { body: invite } = await call(adminA(), "POST", `/v1/tenants/${A}/invites`);
+    await hiddenFromB("DELETE", (tenant) => `/v1/tenants/${tenant}/invites/${invite["id"]}`);
+    // Under B's own id it is no invite of B's.
+    const before = await rowsOf(A);
+    expect((await call(adminB(), "DELETE", `/v1/tenants/${B}/invites/${invite["id"]}`)).status).toBe(204);
+    expect(await rowsOf(A)).toEqual(before);
+    await changesOnlyA(adminA(), "DELETE", `/v1/tenants/${A}/invites/${invite["id"]}`);
   },
 
   async listMembers() {

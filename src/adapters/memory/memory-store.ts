@@ -157,6 +157,19 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         rows[index] = { ...invite, uses: invite.uses + 1 };
         return done(undefined);
       },
+      listOpen: (tenantId, now, limit, after) =>
+        done(
+          pageOf(
+            state().invites.filter((invite) => invite.tenantId === tenantId && isInviteOpen(invite, now)),
+            (invite) => ({ at: invite.createdAt, key: invite.id }),
+            after,
+            limit,
+          ),
+        ),
+      revoke(tenantId, id) {
+        keepOnly(state().invites, (invite) => invite.tenantId !== tenantId || invite.id !== id);
+        return done(undefined);
+      },
       revokeAdminInvitesOf(tenantId, createdBy, now) {
         keepOnly(
           state().invites,
