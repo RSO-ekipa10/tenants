@@ -35,6 +35,15 @@ export class FakeIdentityProvider implements IdentityProvider {
     });
   }
 
+  createOrganizationIfMissing(tenantId: string, name: string, status: TenantStatus): Promise<void> {
+    return this.call(`createOrganizationIfMissing:${tenantId}`, () => {
+      if (this.organizations.has(tenantId)) return;
+      this.organizations.set(tenantId, name);
+      this.groups.set(tenantId, new Set(ROLE_GROUPS));
+      this.statuses.set(tenantId, status);
+    });
+  }
+
   addMember(tenantId: string, userId: string): Promise<void> {
     return this.call(`addMember:${tenantId}:${userId}`, () => {
       if (this.gone.has(userId)) throw new IdentityUserGone();

@@ -17,8 +17,8 @@ const PAGE_SIZE = 50;
  *
  * - tenant: when the tenant exists, so does its organization, enabled, with the tenant's name and status and the
  *   groups "tenant-admin" and "trader".
- * - member: for each membership of the user, the user is a member of that tenant's organization and in exactly the
- *   group of the membership's role (token contract v2: tenant roles are organization groups, not realm roles). A user
+ * - member: for each membership of the user, that tenant's organization is there, and the user is a member of it and in
+ *   exactly the group of the membership's role (token contract v2: tenant roles are organization groups, not realm roles). A user
  *   without memberships needs nothing.
  *
  * A provider failure (IdentityProviderUnavailable, IdentityProviderRejected) is thrown as it is; the worker decides
@@ -40,8 +40,9 @@ export class ReconcileIdentity {
       const page = await store.repositories.memberships.listByUser(item.target, PAGE_SIZE, after);
       // Each organization on its own: the calls for one never touch the groups of another.
       for (const { membership, tenant } of page) {
-        // The tenant's status too: a member item must not mark a suspended tenant's organization active again.
-        await identity.ensureOrganization(tenant.id, tenant.name, tenant.status);
+        // The status is left to the tenant's own item, which another instance may be working on: the one read here can be
+        // older, and would mark a suspended organization active again.
+        await identity.createOrganizationIfMissing(tenant.id, tenant.name, tenant.status);
         await identity.addMember(tenant.id, membership.userId);
         await identity.setRole(tenant.id, membership.userId, membership.role);
       }

@@ -227,6 +227,8 @@ export interface IdentityProvider {
    * its members can still read and withdraw, and the services refuse its changes themselves from TenantSuspended on.
    */
   ensureOrganization(tenantId: string, name: string, status: TenantStatus): Promise<void>;
+  /** The same for an organization that is missing; one that is there keeps its name and its status. */
+  createOrganizationIfMissing(tenantId: string, name: string, status: TenantStatus): Promise<void>;
   /** Fails with IdentityUserGone when the provider does not know the user. */
   addMember(tenantId: string, userId: string): Promise<void>;
   /**

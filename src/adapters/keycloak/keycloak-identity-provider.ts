@@ -78,18 +78,19 @@ export class KeycloakIdentityProvider implements IdentityProvider {
   ensureOrganization(tenantId: string, name: string, status: TenantStatus): Promise<void> {
     return this.named("ensureOrganization", async () => {
       const attributes = pickerAttributes(name, status);
-      let found = await this.findOrganization(tenantId);
-      if (found === null) {
-        // 409: another instance created it a moment ago. The answer has no body to rely on, so it is read back.
-        const body = { name: tenantId, alias: tenantId, description: name, enabled: true, attributes };
-        await this.send("POST", "/organizations", { body, accept: [409] });
-        found = await this.foundOrganization(tenantId);
-      }
+      const found = await this.foundOrCreated(tenantId, name, attributes);
       // On their next sync, organizations from before the attributes get them, and one that an earlier version disabled
       // for a suspension is enabled again.
       if (!found.enabled || !hasAttributes(found.attributes, attributes)) await this.update(found.id, attributes);
       // Also for an organization that was there: one of its groups may have been deleted by hand.
       await this.roleGroups(found.id);
+    });
+  }
+
+  createOrganizationIfMissing(tenantId: string, name: string, status: TenantStatus): Promise<void> {
+    return this.named("createOrganizationIfMissing", async () => {
+      const { id } = await this.foundOrCreated(tenantId, name, pickerAttributes(name, status));
+      await this.roleGroups(id);
     });
   }
 
@@ -164,6 +165,15 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     const found = await this.findOrganization(tenantId);
     if (found === null) throw new Error(`Keycloak has no organization for the tenant ${tenantId}`);
     return found;
+  }
+
+  private async foundOrCreated(tenantId: string, name: string, attributes: Attributes): Promise<FoundOrganization> {
+    const found = await this.findOrganization(tenantId);
+    if (found !== null) return found;
+    // 409: another instance created it a moment ago. The answer has no body to rely on, so it is read back.
+    const body = { name: tenantId, alias: tenantId, description: name, enabled: true, attributes };
+    await this.send("POST", "/organizations", { body, accept: [409] });
+    return this.foundOrganization(tenantId);
   }
 
   private async organizationOf(tenantId: string): Promise<string> {

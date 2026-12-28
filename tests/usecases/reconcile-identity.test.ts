@@ -1,5 +1,5 @@
 import { readFile, readdir } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
 import { caller, createCore } from "../support/harness.js";
 
@@ -40,6 +40,23 @@ describe("ReconcileIdentity", () => {
     expect(identity.statuses.get(tenant.id)).toBe("active");
   });
 
+  it("leaves the status alone when a suspension overtakes a member's item in another instance", async () => {
+    const { identity, store, tenant, reconcile } = await acme();
+    await identity.ensureOrganization(tenant.id, "Acme", "active");
+    const { memberships } = store.repositories;
+    const listByUser = memberships.listByUser.bind(memberships);
+    vi.spyOn(memberships, "listByUser").mockImplementationOnce(async (...query) => {
+      const page = await listByUser(...query);
+      await identity.ensureOrganization(tenant.id, "Acme", "suspended");
+      return page;
+    });
+
+    await reconcile.execute({ kind: "member", target: "user-1" });
+
+    expect(identity.statuses.get(tenant.id)).toBe("suspended");
+    expect(identity.roleOf(tenant.id, "user-1")).toBe("trader");
+  });
+
   it("is the only use case that names the provider, so no request can come to depend on it", async () => {
     const folder = new URL("../../src/usecases/", import.meta.url);
     const requestUseCases = (await readdir(folder)).filter((file) => file.endsWith(".ts") && !["reconcile-identity.ts", "ports.ts", "errors.ts"].includes(file));
@@ -72,7 +89,7 @@ describe("ReconcileIdentity", () => {
 
     await reconcile.execute({ kind: "member", target: "user-1" });
 
-    expect(identity.calls).toEqual([`ensureOrganization:${tenant.id}`, `addMember:${tenant.id}:user-1`, `setRole:${tenant.id}:user-1:trader`]);
+    expect(identity.calls).toEqual([`createOrganizationIfMissing:${tenant.id}`, `addMember:${tenant.id}:user-1`, `setRole:${tenant.id}:user-1:trader`]);
     expect(identity.roleOf(tenant.id, "user-1")).toBe("trader");
   });
 
