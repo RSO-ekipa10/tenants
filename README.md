@@ -570,8 +570,10 @@ answering every token with 401.
 
 Traps this service ran into, each handled in the file named. They hold for any service built the same way.
 
-- **Fastify's Ajv coerces types** (`coerceTypes: "array"` here, for the query strings): a body field `"5"` passes as the
-  number 5. A service that takes amounts turns coercion off for its bodies.
+- **Fastify's Ajv coerces types.** The query strings need that (`coerceTypes: "array"`), but a body field `"5"` would pass as
+  the number 5 and the slug `false` as a text, so the bodies have a validator without it (`src/web/validators.ts`).
+- **The format `uuid` of ajv-formats takes `urn:uuid:<id>` too**, PostgreSQL does not: a 500 that anybody could cause. The
+  format is defined anew in the same file.
 - **pg returns `bigint` and `count(*)` as strings**: the queue versions and the admin count go through `Number(...)`
   (`src/adapters/postgres/postgres-store.ts`).
 - **The in-memory store swaps a transaction's draft in at commit**, so every method that writes outside a transaction

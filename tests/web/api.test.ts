@@ -374,6 +374,29 @@ describe("limits on creating tenants", () => {
   });
 });
 
+describe("an id in a path", () => {
+  it("is refused with 400 in the form urn:uuid, which PostgreSQL does not read", async () => {
+    const own = await createHarness();
+    const { tenant } = await own.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+    const invite = await own.useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
+    const admin = await own.bearer({ sub: "founder", roles: ["tenant-admin"], organization: [tenant.id] });
+    const platform = await own.bearer({ sub: "platform-1", roles: ["platform-admin"] });
+    const send = (method: "POST" | "DELETE", url: string, headers: Record<string, string>, payload?: object) =>
+      own.app.inject({ method, url, headers, ...(payload && { payload }) });
+
+    const answers = [
+      await send("DELETE", `/v1/tenants/${tenant.id}/invites/urn:uuid:${invite.id}`, admin),
+      await send("POST", `/v1/tenants/urn:uuid:${tenant.id}/suspend`, platform, { reason: "because" }),
+      await send("POST", `/v1/tenants/urn:uuid:${tenant.id}/reactivate`, platform),
+    ];
+    const upperCase = await send("DELETE", `/v1/tenants/${tenant.id}/invites/${invite.id.toUpperCase()}`, admin);
+    await own.app.close();
+
+    expect(answers.map((answer) => [answer.statusCode, answer.json<{ code: string }>().code])).toEqual(answers.map(() => [400, "validation_failed"]));
+    expect(upperCase.statusCode).toBe(204);
+  });
+});
+
 describe("the limit on invites", () => {
   it("answers 429 invite_creation_busy with Retry-After once the organization's hour is used up", async () => {
     const own = await createHarness();
