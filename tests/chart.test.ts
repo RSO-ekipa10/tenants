@@ -18,6 +18,7 @@ interface Values {
   podAnnotations: Record<string, string>;
   env: Record<string, string>;
   runtime: { LOG_LEVEL: string };
+  probes: Record<string, { periodSeconds: number; timeoutSeconds?: number }>;
   networkPolicy: { enabled: boolean; metrics: { namespace: string } };
 }
 
@@ -116,6 +117,15 @@ describe("the Secret as files", () => {
     expect(user).toBe("1000");
     expect(deployment).toMatch(/^ {8}runAsGroup: 1000$/m);
     expect(deployment).toMatch(/^ {8}fsGroup: 1000$/m);
+  });
+});
+
+describe("the readiness probe", () => {
+  it("waits longer than the 3 s its question to the database may take, and answers before the next one", () => {
+    const { timeoutSeconds, periodSeconds } = values.probes["readiness"] ?? { periodSeconds: 0 };
+    expect(timeoutSeconds).toBe(4);
+    expect(timeoutSeconds).toBeLessThan(periodSeconds);
+    expect(deployment).toMatch(/readinessProbe:\n(?: {12}.*\n)*? {12}timeoutSeconds: \{\{ \.Values\.probes\.readiness\.timeoutSeconds \}\}\n/);
   });
 });
 
