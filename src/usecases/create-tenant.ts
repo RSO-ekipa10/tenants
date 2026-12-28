@@ -5,7 +5,7 @@ import { RESERVED_SLUGS, newTenant } from "../domain/tenant.js";
 import type { Tenant } from "../domain/tenant.js";
 import { Conflict, Forbidden, LimitReached, TemporarilyClosed, TooMany, guardDomain } from "./errors.js";
 import type { Caller, TenantRepository, UseCaseDeps } from "./ports.js";
-import { eventContext, outboxMessage } from "./support.js";
+import { eventContext, hourBefore, outboxMessage, secondsUntilFree } from "./support.js";
 
 export interface CreateTenantInput {
   name: string;
@@ -25,7 +25,6 @@ export interface TenantCreationLimits {
   open: boolean;
 }
 
-const HOUR_MS = 3_600_000;
 /** What a paused creation asks the client to wait; the switch is an operator's decision, not a known end. */
 export const PAUSED_RETRY_AFTER_SECONDS = 300;
 
@@ -61,11 +60,9 @@ export class CreateTenant {
     const tenant = guardDomain(() => newTenant({ id: ids.newId(), name: input.name, slug: input.slug, createdBy: userId, now }));
 
     // Not under a lock: a race lets a few more through, which the hour's cap can afford.
-    const lastHour = await tenants.countCreatedSince(new Date(now.getTime() - HOUR_MS));
+    const lastHour = await tenants.countCreatedSince(hourBefore(now));
     if (lastHour.count >= this.limits.perHourMax) {
-      const freesAt = (lastHour.oldest ?? now).getTime() + HOUR_MS;
-      const wait = Math.max(1, Math.ceil((freesAt - now.getTime()) / 1000));
-      throw new TooMany("tenant_creation_busy", "Many organizations were created in the last hour; try again later", wait);
+      throw new TooMany("tenant_creation_busy", "Many organizations were created in the last hour; try again later", secondsUntilFree(lastHour.oldest, now));
     }
     await this.assertBelowUserLimit(tenants, userId);
 

@@ -20,7 +20,7 @@ import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-statu
 import { buildApp } from "../../src/web/app.js";
 import { openapi } from "../support/contracts.js";
 import { FakeMarkets, shareToken } from "../support/fake-markets.js";
-import { NEVER_BUSY, RecordingLogger, SequentialIds, TEST_LIMITS, TestClock, TestFlags } from "../support/harness.js";
+import { NEVER_BUSY, RecordingLogger, SequentialIds, TEST_LIMITS, TEST_ROLE_CHANGES, TestClock, TestFlags } from "../support/harness.js";
 import { startPostgres } from "../support/postgres.js";
 import { AUDIENCE, ISSUER, createTestKeys } from "../support/tokens.js";
 import type { TokenOptions } from "../support/tokens.js";
@@ -74,7 +74,7 @@ beforeAll(async () => {
       revokeInvite: new RevokeInvite(deps),
       acceptInvite: new AcceptInvite(deps),
       listMembers: new ListMembers(store),
-      changeMemberRole: new ChangeMemberRole(deps),
+      changeMemberRole: new ChangeMemberRole(deps, TEST_ROLE_CHANGES),
       shareJoin: new ShareJoin(deps, markets, flags),
     },
     load: NEVER_BUSY,

@@ -68,6 +68,10 @@ Status codes worth knowing:
   `404 invite_not_found` like one that never existed, also to a member who accepts again.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
+- `429 role_change_busy` with `Retry-After`: the organization has used up its `ROLE_CHANGES_PER_HOUR_MAX` role changes of
+  the last hour (100). Each is an event that the broker and the audit log keep, so switching one role back and forth could
+  fill both. They are counted by their events in the outbox, in the transaction of the change; setting the role a member
+  already has counts for nothing.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
   `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion. Nor can a
   code they made earlier: the demotion also revokes their admin invites that still had uses left.
@@ -81,10 +85,10 @@ Status codes worth knowing:
 The platform admin suspends a tenant that misbehaves instead of deleting it: a suspension can be undone and keeps the
 ledger and the audit trail. A suspended tenant can be read but not changed: tenants answers `403 tenant_suspended` to
 creating an invite, accepting one, a share join and a role change. Its admins can still revoke an invite, whose code would
-work again after a reactivation. markets and trading learn it from `TenantSuspended`
-and refuse their own changes; withdrawals stay possible so members can take their credits out. Its organization in the
-identity provider stays enabled, so the members' tokens keep naming it. Each status change counts up `statusVersion`,
-so a consumer that receives an older event after a newer one ignores it.
+work again after a reactivation. markets and trading learn it from `TenantSuspended` and refuse their own changes;
+withdrawals stay possible so members can take their credits out. Its organization in the identity provider stays
+enabled, so the members' tokens keep naming it. Each status change counts up `statusVersion`, so a consumer that
+receives an older event after a newer one ignores it.
 
 ### Limits on creating tenants
 
@@ -244,6 +248,7 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 | `TENANTS_PER_USER_MAX` | `3` | no | Tenants one user may create, whatever their status (1 to 100) |
 | `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
 | `TENANT_CREATION` | `open` | no | `closed` pauses creating tenants |
+| `ROLE_CHANGES_PER_HOUR_MAX` | `100` | no | Role changes of one organization in the last hour (1 to 10000) |
 | `RUNTIME_CONFIG_DIR` | none | no | The mounted directory of `runtime.json` (the log level) and `flags.json` (see "Feature flags"); the chart sets it. Without it the level stays that of the start and every flag keeps its default |
 | `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the files are read besides the watch (1000 to 3600000) |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |

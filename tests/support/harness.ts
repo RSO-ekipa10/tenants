@@ -149,6 +149,9 @@ export async function insertBareTenant(core: { store: Store; clock: Clock; ids: 
 /** Far above what any test creates; the tests of the limits set their own. */
 export const TEST_LIMITS: TenantCreationLimits = { perUserMax: 100, perHourMax: 10_000, open: true };
 
+/** Role changes per organization and hour, as in production. */
+export const TEST_ROLE_CHANGES = 100;
+
 export const caller = (userId = "admin-1", request = 1): Caller => ({
   userId,
   correlationId: `corr-${request}`,
@@ -182,7 +185,7 @@ export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
     revokeInvite: new RevokeInvite(deps),
     acceptInvite: new AcceptInvite(deps),
     listMembers: new ListMembers(store),
-    changeMemberRole: new ChangeMemberRole(deps),
+    changeMemberRole: new ChangeMemberRole(deps, TEST_ROLE_CHANGES),
     shareJoin: new ShareJoin(deps, markets, flags),
   };
   return { store, clock, ids, logger, deps, useCases, identity, reconcile, identitySync, markets, flags };

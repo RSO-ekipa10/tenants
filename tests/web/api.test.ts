@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { responseErrors } from "../support/contracts.js";
-import { TEST_LIMITS, createHarness } from "../support/harness.js";
+import { TEST_LIMITS, TEST_ROLE_CHANGES, caller, createHarness } from "../support/harness.js";
 import type { TokenOptions } from "../support/tokens.js";
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
@@ -358,6 +358,27 @@ describe("limits on creating tenants", () => {
     const refused = await post("u1", "first");
     expect(refused).toMatchObject({ status: 503, headers: { "retry-after": "300" }, body: { code: "tenant_creation_paused" } });
     expect(responseErrors("/v1/tenants", "post", refused.status, refused.body)).toEqual([]);
+  });
+});
+
+describe("the limit on role changes", () => {
+  it("answers 429 role_change_busy with Retry-After once the organization's hour is used up", async () => {
+    const own = await createHarness();
+    const { tenant } = await own.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+    const invite = await own.useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
+    await own.useCases.acceptInvite.execute({ code: invite.code, caller: caller("member") });
+    const headers = await own.bearer({ sub: "founder", roles: ["tenant-admin"], organization: [tenant.id] });
+    const change = (n: number) =>
+      own.app.inject({ method: "PUT", url: `/v1/tenants/${tenant.id}/members/member/role`, headers, payload: { role: n % 2 === 0 ? "tenant-admin" : "trader" } });
+    for (let n = 0; n < TEST_ROLE_CHANGES; n += 1) expect((await change(n)).statusCode).toBe(200);
+
+    const refused = await change(TEST_ROLE_CHANGES);
+    await own.app.close();
+
+    expect(refused.statusCode).toBe(429);
+    expect(refused.headers["retry-after"]).toBe("3600");
+    expect(refused.json()).toMatchObject({ code: "role_change_busy" });
+    expect(responseErrors("/v1/tenants/{id}/members/{userId}/role", "put", 429, refused.json())).toEqual([]);
   });
 });
 

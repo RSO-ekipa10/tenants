@@ -1,10 +1,10 @@
-import { memberRoleChangedEvent } from "../domain/events.js";
+import { memberRoleChangedEvent, natsSubject } from "../domain/events.js";
 import { assertAdminRemains } from "../domain/membership.js";
 import type { Membership } from "../domain/membership.js";
 import type { Role } from "../domain/role.js";
-import { guardDomain } from "./errors.js";
+import { TooMany, guardDomain } from "./errors.js";
 import type { Caller, UseCaseDeps } from "./ports.js";
-import { assertTenantAdmin, eventContext, memberNotFound, outboxMessage } from "./support.js";
+import { assertTenantAdmin, eventContext, hourBefore, memberNotFound, outboxMessage, secondsUntilFree } from "./support.js";
 import { assertActive } from "./tenant-status.js";
 
 export interface ChangeMemberRoleInput {
@@ -23,9 +23,16 @@ export interface ChangeMemberRoleInput {
  * one on top of the other, so a demotion sent twice is a no-op the second time, two admins who demote each other at
  * once cannot both succeed, and a demoted admin cannot undo the demotion with the role an older token still carries.
  * Nor with a code made earlier: their open admin invites go in the same transaction.
+ *
+ * Every change is an event that the broker and the audit log keep, so an organization has only so many in an hour. They
+ * are counted under the lock, by their events.
  */
 export class ChangeMemberRole {
-  constructor(private readonly deps: UseCaseDeps) {}
+  constructor(
+    private readonly deps: UseCaseDeps,
+    /** Role changes of one tenant in the last hour. */
+    private readonly perHourMax: number,
+  ) {}
 
   execute(input: ChangeMemberRoleInput): Promise<Membership> {
     const { tenantId, userId, role, caller } = input;
@@ -45,6 +52,10 @@ export class ChangeMemberRole {
 
       // Only now, holding the lock: a time read before the wait could be older than the change that went first.
       const now = this.deps.clock.now();
+      const lastHour = await outbox.countSince(natsSubject("MemberRoleChanged", tenantId), hourBefore(now));
+      if (lastHour.count >= this.perHourMax) {
+        throw new TooMany("role_change_busy", "Many roles were changed in this organization in the last hour; try again later", secondsUntilFree(lastHour.oldest, now));
+      }
       const change = { tenantId, userId, oldRole: member.role, newRole: role, changedBy: caller.userId, changedAt: now };
       const event = memberRoleChangedEvent(change, eventContext(this.deps, caller, now));
       const updated = await memberships.updateRole(tenantId, userId, role, now);

@@ -45,6 +45,12 @@ function keepOnly<T>(rows: T[], keep: (row: T) => boolean): number {
   return before - rows.length;
 }
 
+/** How many of the rows were made after `since`, and when the oldest of them was. */
+function madeSince(since: Date, rows: readonly { createdAt: Date }[]): { count: number; oldest: Date | null } {
+  const times = rows.map((row) => row.createdAt.getTime()).filter((time) => time > since.getTime());
+  return { count: times.length, oldest: times.length === 0 ? null : new Date(Math.min(...times)) };
+}
+
 const done = <T>(value: T): Promise<T> => Promise.resolve(value);
 
 const membersOf = (state: StoreState, tenantId: string): Membership[] => state.memberships.filter((m) => m.tenantId === tenantId);
@@ -92,12 +98,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
       // Transactions run one at a time here, which is the lock already.
       lockCreator: () => done(undefined),
       countCreatedBy: (userId) => done(state().tenants.filter((tenant) => tenant.createdBy === userId).length),
-      countCreatedSince(since) {
-        const times = state()
-          .tenants.map((tenant) => tenant.createdAt.getTime())
-          .filter((time) => time > since.getTime());
-        return done({ count: times.length, oldest: times.length === 0 ? null : new Date(Math.min(...times)) });
-      },
+      countCreatedSince: (since) => done(madeSince(since, state().tenants)),
     },
     memberships: {
       find: (tenantId, userId) => done(state().memberships.find((m) => m.tenantId === tenantId && m.userId === userId) ?? null),
@@ -197,6 +198,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         updateOutboxRow(state(), id, (row) => ({ attempts: row.attempts + 1, lastError: error }));
         return done(undefined);
       },
+      countSince: (subject, since) => done(madeSince(since, state().outbox.filter((row) => row.subject === subject))),
       purgePublished: (olderThan) => done(keepOnly(state().outbox, (row) => row.publishedAt === null || row.publishedAt >= olderThan)),
     },
     identitySync: {

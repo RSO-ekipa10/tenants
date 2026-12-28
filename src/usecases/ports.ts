@@ -116,6 +116,11 @@ export interface OutboxRepository {
   markPublished(id: string, at: Date): Promise<void>;
   /** Counts a failed attempt and keeps its error; the row stays unpublished. */
   markFailed(id: string, error: string): Promise<void>;
+  /**
+   * How many events were written under this subject after `since`, and when the oldest of them was (null: none). For a
+   * time well within the retention: older rows may be gone.
+   */
+  countSince(subject: string, since: Date): Promise<{ count: number; oldest: Date | null }>;
   /** Deletes the rows published before `olderThan`, never an unpublished one; returns how many went. */
   purgePublished(olderThan: Date): Promise<number>;
 }

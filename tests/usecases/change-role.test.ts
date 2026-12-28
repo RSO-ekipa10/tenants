@@ -3,7 +3,7 @@ import type { StoreState } from "../../src/adapters/memory/memory-store.js";
 import type { MemberRoleChangedData } from "../../src/domain/events.js";
 import type { Role } from "../../src/domain/role.js";
 import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
-import { caller, createCore, storeFailingAtCommit, storeWaitingBeforeTransactions } from "../support/harness.js";
+import { TEST_ROLE_CHANGES, caller, createCore, storeFailingAtCommit, storeWaitingBeforeTransactions } from "../support/harness.js";
 
 /** Acme with its founder "admin-1" as tenant admin and "user-1" as trader. */
 async function acme() {
@@ -148,10 +148,34 @@ describe("ChangeMemberRole", () => {
     await change("user-1", "tenant-admin");
     await useCases.createInvite.execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("user-1") });
     const before = store.snapshot();
-    const failing = new ChangeMemberRole({ ...deps, store: storeFailingAtCommit(store) });
+    const failing = new ChangeMemberRole({ ...deps, store: storeFailingAtCommit(store) }, TEST_ROLE_CHANGES);
 
     await expect(failing.execute({ tenantId: tenant.id, userId: "user-1", role: "trader", caller: caller("admin-1") })).rejects.toThrow("database is down");
     expect(store.snapshot()).toEqual(before);
+  });
+
+  it("refuses more changes in an hour than the organization has, until the oldest of them is an hour old", async () => {
+    const { deps, store, clock, tenant, useCases } = await acme();
+    const change = new ChangeMemberRole(deps, 3);
+    const set = (userId: string, role: Role, by = "admin-1", tenantId = tenant.id) => change.execute({ tenantId, userId, role, caller: caller(by) });
+    await set("user-1", "tenant-admin");
+    clock.advanceMs(20 * 60_000);
+    await set("user-1", "trader");
+    await set("user-1", "tenant-admin");
+    const before = store.snapshot();
+
+    await expect(set("user-1", "trader")).rejects.toMatchObject({ kind: "too_many", code: "role_change_busy", retryAfterSeconds: 2400 });
+
+    expect(store.snapshot()).toEqual(before);
+    // Neither what changes nothing nor another organization is held up.
+    await expect(set("user-1", "tenant-admin")).resolves.toMatchObject({ role: "tenant-admin" });
+    const { tenant: other } = await useCases.createTenant.execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("admin-2") });
+    const invite = await useCases.createInvite.execute({ tenantId: other.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("admin-2") });
+    await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-2") });
+    await expect(set("user-2", "tenant-admin", "admin-2", other.id)).resolves.toMatchObject({ role: "tenant-admin" });
+
+    clock.advanceMs(40 * 60_000);
+    await expect(set("user-1", "trader")).resolves.toMatchObject({ role: "trader" });
   });
 
   it("starts every event from the role the one before ended with", async () => {
@@ -177,7 +201,7 @@ describe("ChangeMemberRole", () => {
     const { deps, store, clock, tenant } = await acme();
     let release = (): void => undefined;
     const turn = new Promise<void>((resolve) => (release = resolve));
-    const queued = new ChangeMemberRole({ ...deps, store: storeWaitingBeforeTransactions(store, turn) });
+    const queued = new ChangeMemberRole({ ...deps, store: storeWaitingBeforeTransactions(store, turn) }, TEST_ROLE_CHANGES);
 
     const pending = queued.execute({ tenantId: tenant.id, userId: "user-1", role: "tenant-admin", caller: caller("admin-1") });
     clock.advanceMs(5000);
@@ -203,7 +227,7 @@ describe("ChangeMemberRole", () => {
   it("leaves no trace when the commit fails", async () => {
     const { deps, store, tenant } = await acme();
     const before = store.snapshot();
-    const failing = new ChangeMemberRole({ ...deps, store: storeFailingAtCommit(store) });
+    const failing = new ChangeMemberRole({ ...deps, store: storeFailingAtCommit(store) }, TEST_ROLE_CHANGES);
 
     await expect(failing.execute({ tenantId: tenant.id, userId: "user-1", role: "tenant-admin", caller: caller() })).rejects.toThrow(
       "database is down",

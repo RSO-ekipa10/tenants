@@ -375,6 +375,13 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
       async markFailed(id, error) {
         await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
       },
+      async countSince(subject, since) {
+        const { rows } = await db.query<{ count: number; oldest: Date | null }>(
+          "SELECT count(*)::int AS count, min(created_at) AS oldest FROM shared.outbox WHERE subject = $1 AND created_at > $2",
+          [subject, since],
+        );
+        return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
+      },
       async purgePublished(olderThan) {
         // No index for this: the tenants outbox gets a few rows a day, and the scan runs once an hour.
         const { rowCount } = await db.query("DELETE FROM shared.outbox WHERE published_at < $1", [olderThan]);

@@ -97,6 +97,7 @@ describe("loadConfig", () => {
       TENANTS_PER_USER_MAX: "1",
       TENANT_CREATIONS_PER_HOUR_MAX: "500",
       TENANT_CREATION: "closed",
+      ROLE_CHANGES_PER_HOUR_MAX: "7",
     });
     expect(config).toMatchObject({
       appEnv: "dev",
@@ -118,6 +119,7 @@ describe("loadConfig", () => {
       outgoing: { attempts: 2, retryInitialMs: 50, retryMaxMs: 500, budgetMs: 0, breakerOpenMs: 5000, maxConcurrent: 4 },
       shutdownDelayMs: 0,
       tenantCreation: { perUserMax: 1, perHourMax: 500, open: false },
+      roleChangesPerHourMax: 7,
       auth: expect.objectContaining({ rolesClaim: "resource_access.chance.roles", tenantClaim: "org" }),
     });
   });
@@ -264,6 +266,13 @@ describe("loadConfig", () => {
     expect(loadConfig({ ...production, STREAM_MAX_AGE_DAYS: "365" }).streamMaxAgeDays).toBe(365);
     for (const days of ["366", "7.5", "a month"]) {
       expect(problemsOf({ ...production, STREAM_MAX_AGE_DAYS: days })).toEqual(["STREAM_MAX_AGE_DAYS must be an integer from 1 to 365"]);
+    }
+  });
+
+  it("allows an organization 100 role changes an hour when nothing is set, and never none", () => {
+    expect(loadConfig(production).roleChangesPerHourMax).toBe(100);
+    for (const max of ["0", "10001", "many"]) {
+      expect(problemsOf({ ...production, ROLE_CHANGES_PER_HOUR_MAX: max })).toEqual(["ROLE_CHANGES_PER_HOUR_MAX must be an integer from 1 to 10000"]);
     }
   });
 
