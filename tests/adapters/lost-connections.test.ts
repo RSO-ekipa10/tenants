@@ -136,7 +136,7 @@ describe("a broker that takes the connection and stays silent", () => {
     const silent = createServer((socket) => sockets.push(socket.on("error", () => undefined)));
     await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
     const { port } = silent.address() as AddressInfo;
-    const publisher = new NatsEventPublisher(`nats://127.0.0.1:${port}`, new RecordingLogger(), undefined, 50);
+    const publisher = new NatsEventPublisher(`nats://127.0.0.1:${port}`, new RecordingLogger(), { connectionWaitMs: 50 });
     const publish = () => publisher.publish("chance.tenants.TenantCreated.t1", {} as CloudEvent<unknown>, "event-1");
 
     const started = Date.now();

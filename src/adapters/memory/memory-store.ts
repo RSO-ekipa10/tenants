@@ -1,3 +1,4 @@
+import { isInviteOpen } from "../../domain/invite.js";
 import type { InviteCode } from "../../domain/invite.js";
 import type { Membership } from "../../domain/membership.js";
 import type { Tenant } from "../../domain/tenant.js";
@@ -42,6 +43,12 @@ function keepOnly<T>(rows: T[], keep: (row: T) => boolean): number {
   const before = rows.length;
   rows.splice(0, before, ...rows.filter(keep));
   return before - rows.length;
+}
+
+/** How many of the rows were made after `since`, and when the oldest of them was. */
+function madeSince(since: Date, rows: readonly { createdAt: Date }[]): { count: number; oldest: Date | null } {
+  const times = rows.map((row) => row.createdAt.getTime()).filter((time) => time > since.getTime());
+  return { count: times.length, oldest: times.length === 0 ? null : new Date(Math.min(...times)) };
 }
 
 const done = <T>(value: T): Promise<T> => Promise.resolve(value);
@@ -91,12 +98,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
       // Transactions run one at a time here, which is the lock already.
       lockCreator: () => done(undefined),
       countCreatedBy: (userId) => done(state().tenants.filter((tenant) => tenant.createdBy === userId).length),
-      countCreatedSince(since) {
-        const times = state()
-          .tenants.map((tenant) => tenant.createdAt.getTime())
-          .filter((time) => time > since.getTime());
-        return done({ count: times.length, oldest: times.length === 0 ? null : new Date(Math.min(...times)) });
-      },
+      countCreatedSince: (since) => done(madeSince(since, state().tenants)),
     },
     memberships: {
       find: (tenantId, userId) => done(state().memberships.find((m) => m.tenantId === tenantId && m.userId === userId) ?? null),
@@ -156,6 +158,26 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         rows[index] = { ...invite, uses: invite.uses + 1 };
         return done(undefined);
       },
+      listOpen: (tenantId, now, limit, after) =>
+        done(
+          pageOf(
+            state().invites.filter((invite) => invite.tenantId === tenantId && isInviteOpen(invite, now)),
+            (invite) => ({ at: invite.createdAt, key: invite.id }),
+            after,
+            limit,
+          ),
+        ),
+      revoke(tenantId, id) {
+        keepOnly(state().invites, (invite) => invite.tenantId !== tenantId || invite.id !== id);
+        return done(undefined);
+      },
+      revokeAdminInvitesOf(tenantId, createdBy, now) {
+        keepOnly(
+          state().invites,
+          (invite) => invite.tenantId !== tenantId || invite.createdBy !== createdBy || invite.role !== "tenant-admin" || !isInviteOpen(invite, now),
+        );
+        return done(undefined);
+      },
       purgeExpired: (olderThan) => done(keepOnly(state().invites, (invite) => invite.expiresAt >= olderThan)),
     },
     outbox: {
@@ -176,6 +198,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         updateOutboxRow(state(), id, (row) => ({ attempts: row.attempts + 1, lastError: error }));
         return done(undefined);
       },
+      countSince: (subject, since) => done(madeSince(since, state().outbox.filter((row) => row.subject === subject))),
       purgePublished: (olderThan) => done(keepOnly(state().outbox, (row) => row.publishedAt === null || row.publishedAt >= olderThan)),
     },
     identitySync: {
@@ -183,7 +206,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         const key = identitySyncKey(kind, target);
         const rows = state().identitySync;
         const index = rows.findIndex((row) => row.key === key);
-        const fresh = { version: nextVersion(), dueAt: now, attempts: 0, lastError: null, updatedAt: now };
+        const fresh = { version: nextVersion(), dueAt: now, attempts: 0, lastError: null, routine: false, updatedAt: now };
         const current = rows[index];
         // The lease of a queued row stays: the new version waits for the work in progress.
         if (current) rows[index] = { ...current, ...fresh };
@@ -205,6 +228,7 @@ export class MemoryStore implements Store {
   private state = emptyState();
   private lastVersion = 0;
   private lastLeaseToken = 0;
+  private checksQueuedAt: Date | null = null;
   private readonly nextVersion = (): number => (this.lastVersion += 1);
   // One transaction or queue call at a time; a transaction works on a copy that replaces the state only when it
   // succeeds, so a queue call in between would otherwise be overwritten by its commit.
@@ -224,13 +248,13 @@ export class MemoryStore implements Store {
     return this.inTurn(() => {
       const claimable = this.state.identitySync
         .filter((row) => row.dueAt <= now && (row.leaseUntil === null || row.leaseUntil <= now))
-        .sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime() || a.key.localeCompare(b.key))
+        .sort((a, b) => Number(a.routine) - Number(b.routine) || a.dueAt.getTime() - b.dueAt.getTime() || a.key.localeCompare(b.key))
         .slice(0, limit);
       return claimable.map((row) => {
         const leaseToken = (this.lastLeaseToken += 1);
         Object.assign(row, { leaseUntil, leaseToken });
-        const { key, kind, target, version, attempts } = row;
-        return { key, kind, target, version, leaseToken, attempts };
+        const { key, kind, target, version, attempts, routine } = row;
+        return { key, kind, target, version, leaseToken, attempts, routine };
       });
     });
   }
@@ -264,7 +288,28 @@ export class MemoryStore implements Store {
   }
 
   isIdentitySyncPending(key: string): Promise<boolean> {
-    return this.inTurn(() => this.state.identitySync.some((row) => row.key === key));
+    return this.inTurn(() => this.state.identitySync.some((row) => row.key === key && !row.routine));
+  }
+
+  queueRoutineChecks(since: Date, now: Date, spreadMs: number): Promise<number> {
+    return this.inTurn(() => {
+      if (this.checksQueuedAt !== null && this.checksQueuedAt > since) return 0;
+      this.checksQueuedAt = now;
+      const { tenants, memberships, identitySync } = this.state;
+      const everything = [
+        ...tenants.map(({ id }) => ({ kind: "tenant" as const, target: id })),
+        ...[...new Set(memberships.map(({ userId }) => userId))].map((userId) => ({ kind: "member" as const, target: userId })),
+      ];
+      const missing = everything
+        .map((item) => ({ ...item, key: identitySyncKey(item.kind, item.target) }))
+        .filter(({ key }) => !identitySync.some((row) => row.key === key));
+      for (const item of missing) {
+        const dueAt = new Date(now.getTime() + Math.random() * spreadMs);
+        const unclaimed = { leaseUntil: null, leaseToken: null, attempts: 0, lastError: null };
+        identitySync.push({ ...item, ...unclaimed, version: this.nextVersion(), dueAt, routine: true, createdAt: now, updatedAt: now });
+      }
+      return missing.length;
+    });
   }
 
   /** Runs after everything queued before it. */

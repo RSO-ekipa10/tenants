@@ -77,6 +77,7 @@ interface MembershipRow {
 }
 
 interface InviteRow {
+  id: string;
   code_hash: string;
   tenant_id: string;
   role: Role;
@@ -108,6 +109,7 @@ interface IdentitySyncDbRow {
   version: string;
   lease_token: string;
   attempts: number;
+  routine: boolean;
 }
 
 const toIdentitySyncItem = (row: IdentitySyncDbRow): IdentitySyncItem => ({
@@ -117,6 +119,7 @@ const toIdentitySyncItem = (row: IdentitySyncDbRow): IdentitySyncItem => ({
   version: Number(row.version),
   leaseToken: Number(row.lease_token),
   attempts: row.attempts,
+  routine: row.routine,
 });
 
 const toTenant = (row: TenantRow): Tenant => ({
@@ -140,6 +143,7 @@ const toMembership = (row: MembershipRow): Membership => ({
 });
 
 const toInvite = (row: InviteRow): InviteCode => ({
+  id: row.id,
   codeHash: row.code_hash,
   tenantId: row.tenant_id,
   role: row.role,
@@ -297,9 +301,9 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
       async insert(invite) {
         await scoped({ tenant: invite.tenantId }, (own) =>
           own.query(
-            `INSERT INTO shared.invite_codes (code_hash, tenant_id, role, max_uses, uses, expires_at, created_by, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-            [invite.codeHash, invite.tenantId, invite.role, invite.maxUses, invite.uses, invite.expiresAt, invite.createdBy, invite.createdAt],
+            `INSERT INTO shared.invite_codes (id, code_hash, tenant_id, role, max_uses, uses, expires_at, created_by, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [invite.id, invite.codeHash, invite.tenantId, invite.role, invite.maxUses, invite.uses, invite.expiresAt, invite.createdBy, invite.createdAt],
           ),
         );
       },
@@ -312,6 +316,30 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
       async incrementUses(codeHash) {
         // invite_codes_uses_range refuses a use beyond max_uses.
         await scoped({ code: codeHash }, (own) => own.query("UPDATE shared.invite_codes SET uses = uses + 1 WHERE code_hash = $1", [codeHash]));
+      },
+      async listOpen(tenantId, now, limit, after) {
+        const { rows } = await scoped({ tenant: tenantId }, (own) =>
+          own.query<InviteRow>(
+            `SELECT * FROM shared.invite_codes
+              WHERE tenant_id = $1 AND uses < max_uses AND expires_at > $2 AND ${AFTER("created_at, id", "uuid", 3)}
+              ORDER BY created_at, id
+              LIMIT $5`,
+            [tenantId, now, after?.at ?? null, after?.key ?? null, limit],
+          ),
+        );
+        return rows.map(toInvite);
+      },
+      async revoke(tenantId, id) {
+        await scoped({ tenant: tenantId }, (own) => own.query("DELETE FROM shared.invite_codes WHERE tenant_id = $1 AND id = $2", [tenantId, id]));
+      },
+      async revokeAdminInvitesOf(tenantId, createdBy, now) {
+        await scoped({ tenant: tenantId }, (own) =>
+          own.query(
+            `DELETE FROM shared.invite_codes
+              WHERE tenant_id = $1 AND created_by = $2 AND role = 'tenant-admin' AND uses < max_uses AND expires_at > $3`,
+            [tenantId, createdBy, now],
+          ),
+        );
       },
       async purgeExpired(olderThan) {
         // No index on expires_at: with this purge the table holds the codes of two months at most. No row refers to one.
@@ -349,8 +377,14 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
       async markFailed(id, error) {
         await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
       },
+      async countSince(subject, since) {
+        const { rows } = await db.query<{ count: number; oldest: Date | null }>(
+          "SELECT count(*)::int AS count, min(created_at) AS oldest FROM shared.outbox WHERE subject = $1 AND created_at > $2",
+          [subject, since],
+        );
+        return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
+      },
       async purgePublished(olderThan) {
-        // No index for this: the tenants outbox gets a few rows a day, and the scan runs once an hour.
         const { rowCount } = await db.query("DELETE FROM shared.outbox WHERE published_at < $1", [olderThan]);
         return rowCount ?? 0;
       },
@@ -369,6 +403,7 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
                  due_at = EXCLUDED.due_at,
                  attempts = 0,
                  last_error = NULL,
+                 routine = false,
                  updated_at = EXCLUDED.updated_at`,
           [identitySyncKey(kind, target), kind, target, now],
         );
@@ -400,10 +435,10 @@ export class PostgresStore implements Store {
           SET lease_until = $3
         WHERE key IN (SELECT key FROM shared.identity_sync
                        WHERE due_at <= $2 AND (lease_until IS NULL OR lease_until <= $2)
-                       ORDER BY due_at, key
+                       ORDER BY routine, due_at, key
                        LIMIT $1
                        FOR UPDATE SKIP LOCKED)
-       RETURNING key, kind, target, version, lease_token, attempts`,
+       RETURNING key, kind, target, version, lease_token, attempts, routine`,
       [limit, now, leaseUntil],
     );
     return rows.map(toIdentitySyncItem);
@@ -439,8 +474,25 @@ export class PostgresStore implements Store {
   }
 
   async isIdentitySyncPending(key: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query("SELECT 1 FROM shared.identity_sync WHERE key = $1", [key]);
+    const { rowCount } = await this.pool.query("SELECT 1 FROM shared.identity_sync WHERE key = $1 AND NOT routine", [key]);
     return (rowCount ?? 0) > 0;
+  }
+
+  async queueRoutineChecks(since: Date, now: Date, spreadMs: number): Promise<number> {
+    // The row of identity_checks is the lock: a second instance waits for the first and then finds it moved on.
+    const { rowCount } = await scopedOver(this.pool)("platform", (all) =>
+      all.query(
+        `WITH turn AS (UPDATE shared.identity_checks SET queued_at = $2 WHERE queued_at <= $1 RETURNING queued_at),
+              everything AS (SELECT 'tenant' AS kind, id::text AS target FROM shared.tenants
+                             UNION ALL SELECT DISTINCT 'member', user_id FROM shared.memberships)
+         INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at, routine)
+         SELECT kind || '/' || target, kind, target, turn.queued_at + random() * $3::integer * interval '1 millisecond', turn.queued_at, turn.queued_at, true
+           FROM turn, everything
+         ON CONFLICT (key) DO NOTHING`,
+        [since, now, spreadMs],
+      ),
+    );
+    return rowCount ?? 0;
   }
 }
 

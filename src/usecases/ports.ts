@@ -75,6 +75,12 @@ export interface InviteRepository {
   /** With lock, the row stays locked to the end of the transaction (SELECT ... FOR UPDATE). */
   findByHash(codeHash: string, options?: { lock: boolean }): Promise<InviteCode | null>;
   incrementUses(codeHash: string): Promise<void>;
+  /** A tenant's invites that still let somebody in at `now`, oldest first, by (createdAt, id). */
+  listOpen(tenantId: string, now: Date, limit: number, after: Keyset | null): Promise<InviteCode[]>;
+  /** Deletes the tenant's invite with this id; does nothing when it has none. */
+  revoke(tenantId: string, id: string): Promise<void>;
+  /** Deletes the tenant-admin invites of the tenant that this user made and that still let somebody in at `now`. */
+  revokeAdminInvitesOf(tenantId: string, createdBy: string, now: Date): Promise<void>;
   /** Deletes the invites that expired before `olderThan`, used or not; returns how many went. */
   purgeExpired(olderThan: Date): Promise<number>;
 }
@@ -110,6 +116,11 @@ export interface OutboxRepository {
   markPublished(id: string, at: Date): Promise<void>;
   /** Counts a failed attempt and keeps its error; the row stays unpublished. */
   markFailed(id: string, error: string): Promise<void>;
+  /**
+   * How many events were written under this subject after `since`, and when the oldest of them was (null: none). For a
+   * time well within the retention: older rows may be gone.
+   */
+  countSince(subject: string, since: Date): Promise<{ count: number; oldest: Date | null }>;
   /** Deletes the rows published before `olderThan`, never an unpublished one; returns how many went. */
   purgePublished(olderThan: Date): Promise<number>;
 }
@@ -132,6 +143,8 @@ export interface IdentitySyncItem {
   leaseToken: number;
   /** Failed attempts so far; the worker's backoff grows with them. */
   attempts: number;
+  /** Queued by the daily check, not by a change; a change of the same key makes it one. */
+  routine: boolean;
 }
 
 /** What a worker shows to finish or fail an item it claimed. */
@@ -141,7 +154,8 @@ export interface IdentitySyncRepository {
   /**
    * Queues the key, due at once, under a version higher than any issued before. A key already queued keeps its row
    * with the new version, no failed attempts and no error, so a change made while the old version is being worked on
-   * is never lost. A lease stays as it is: the new version waits until that work is done, never runs beside it.
+   * is never lost. A lease stays as it is: the new version waits until that work is done, never runs beside it. It is a
+   * change from then on, also when the daily check had queued the key.
    */
   enqueue(kind: IdentitySyncKind, target: string, now: Date): Promise<void>;
 }
@@ -161,8 +175,8 @@ export interface Repositories {
  */
 export interface IdentitySyncQueue {
   /**
-   * Leases up to `limit` items that are due at `now` and not leased at `now`, oldest first, until `leaseUntil`, in one
-   * statement: two workers never get the same item. The due time stays. An item neither completed nor failed can be
+   * Leases up to `limit` items that are due at `now` and not leased at `now`, changes before routine checks and each
+   * oldest first, until `leaseUntil`, in one statement: two workers never get the same item. The due time stays. An item neither completed nor failed can be
    * claimed again once its lease has ended.
    */
   claimIdentitySync(limit: number, leaseUntil: Date, now: Date): Promise<IdentitySyncItem[]>;
@@ -178,8 +192,14 @@ export interface IdentitySyncQueue {
   failIdentitySync(claim: IdentitySyncClaim, error: string, retryAt: Date): Promise<boolean>;
   /** Queues the item's key once more, as a change of it would (IdentitySyncRepository.enqueue). */
   requeueIdentitySync(item: Pick<IdentitySyncItem, "kind" | "target">, now: Date): Promise<void>;
-  /** True while the key is queued: the identity provider may not match the database yet. */
+  /** True while a change of the key is queued: the identity provider may not match the database yet. */
   isIdentitySyncPending(key: string): Promise<boolean>;
+  /**
+   * Queues every tenant and every user with a membership as a routine check, each due at some moment within `spreadMs`
+   * from `now`, unless that was done after `since`: of several instances that ask, one does it. Keys that are queued
+   * already stay as they are. Returns how many it queued.
+   */
+  queueRoutineChecks(since: Date, now: Date, spreadMs: number): Promise<number>;
 }
 
 export interface Store extends IdentitySyncQueue {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +27,7 @@ import type { OutboxMessage, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
 import { FakeMarkets, shareToken } from "../support/fake-markets.js";
-import { RecordingLogger, SequentialIds, TEST_LIMITS, TestClock, TestFlags, caller } from "../support/harness.js";
+import { RecordingLogger, SequentialIds, TEST_LIMITS, TEST_ROLE_CHANGES, TestClock, TestFlags, caller } from "../support/harness.js";
 import { parseSamples } from "../support/metrics.js";
 import { startPostgres } from "../support/postgres.js";
 
@@ -52,6 +53,7 @@ afterAll(async () => {
 beforeEach(async () => {
   // RESTART IDENTITY: the identity-sync versions start at 1 in every test.
   await pool.query("TRUNCATE shared.outbox, shared.invite_codes, shared.memberships, shared.tenants, shared.identity_sync RESTART IDENTITY");
+  await pool.query("UPDATE shared.identity_checks SET queued_at = '-infinity'");
 });
 
 const NOW = new Date("2026-11-01T10:00:00.000Z");
@@ -81,7 +83,7 @@ async function acmeWithAdmins(deps: UseCaseDeps, ...admins: string[]) {
     (deps.clock as TestClock).tick();
     await accept.execute({ code: invite.code, caller: caller(admin) });
   }
-  return { tenant, change: new ChangeMemberRole(deps) };
+  return { tenant, change: new ChangeMemberRole(deps, TEST_ROLE_CHANGES) };
 }
 
 const MIGRATIONS = [
@@ -93,6 +95,10 @@ const MIGRATIONS = [
   "006_row_level_security.sql",
   "007_outbox_traceparent.sql",
   "008_identity_sync_fencing.sql",
+  "009_invite_ids.sql",
+  "010_outbox_subject.sql",
+  "011_identity_checks.sql",
+  "012_outbox_published_index.sql",
 ];
 
 describe("migrations", () => {
@@ -194,6 +200,12 @@ describe("migrations", () => {
       await migrateWith(MIGRATIONS.slice(0, MIGRATIONS.indexOf("008_identity_sync_fencing.sql")));
       // The statements of that version.
       const before = {
+        enqueue: (user: string) =>
+          probe.query(
+            `INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at) VALUES ('member/' || $1, 'member', $1, $2, $2, $2)
+             ON CONFLICT (key) DO UPDATE SET version = EXCLUDED.version, due_at = EXCLUDED.due_at, attempts = 0, last_error = NULL, updated_at = EXCLUDED.updated_at`,
+            [user, NOW],
+          ),
         claim: (leaseUntil: Date, now: Date) =>
           probe.query(
             `UPDATE shared.identity_sync SET lease_until = $3
@@ -213,12 +225,13 @@ describe("migrations", () => {
       const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
       const row = async (user: string) => (await probe.query("SELECT version, lease_until, lease_token, attempts FROM shared.identity_sync WHERE target = $1", [user])).rows[0] as unknown;
 
-      await enqueue("claimed-before");
+      await before.enqueue("claimed-before");
       await before.claim(at(2), NOW);
       await expect(migrateWith(["008_identity_sync_fencing.sql"])).resolves.toEqual(["008_identity_sync_fencing.sql"]);
       expect(await row("claimed-before")).toEqual({ version: "1", lease_until: at(2), lease_token: null, attempts: 0 });
       await before.complete("member/claimed-before", 1);
       expect(await row("claimed-before")).toBeUndefined();
+      await migrateWith(MIGRATIONS.slice(MIGRATIONS.indexOf("008_identity_sync_fencing.sql") + 1));
 
       // Claimed by the new version, which is slow, and then by the one before.
       await enqueue("user-1");
@@ -233,6 +246,42 @@ describe("migrations", () => {
 
       await before.complete("member/user-1", 2);
       expect(await row("user-1")).toBeUndefined();
+
+      // It takes what the daily check has queued like any other item, and queues a change over it.
+      await probe.query("INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at) VALUES ($1, 'Acme', 'acme', 'active', 'a', now())", [T1]);
+      // The first of them comes a day after the update: until then both may run, and to it each such row is a change that waits.
+      const now = Date.now();
+      await expect(after.queueRoutineChecks(new Date(now - 86_400_000), new Date(now), 0)).resolves.toBe(0);
+      await probe.query("UPDATE shared.identity_checks SET queued_at = '-infinity'");
+      await expect(after.queueRoutineChecks(NOW, NOW, 0)).resolves.toBe(1);
+      expect((await before.claim(at(2), NOW)).rows).toEqual([expect.objectContaining({ key: `tenant/${T1}` })]);
+      await probe.query("UPDATE shared.identity_sync SET key = 'member/user-2', kind = 'member', target = 'user-2'");
+      await before.enqueue("user-2");
+      expect(await row("user-2")).toMatchObject({ lease_until: at(2), attempts: 0 });
+    }));
+
+  it("let the version before 009 go on issuing invites, and give its invites an id too", () =>
+    upgrading(async (probe, migrateWith) => {
+      await migrateWith(MIGRATIONS.slice(0, MIGRATIONS.indexOf("009_invite_ids.sql")));
+      await probe.query("INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at) VALUES ($1, 'Acme', 'acme', 'active', 'a', now())", [T1]);
+      // The statement of that version.
+      const issue = (hash: string, seconds: number) =>
+        probe.query(
+          `INSERT INTO shared.invite_codes (code_hash, tenant_id, role, max_uses, uses, expires_at, created_by, created_at)
+           VALUES ($1, $2, 'trader', 1, 0, '2027-01-01T00:00:00Z', 'admin', $3)`,
+          [hash, T1, new Date(NOW.getTime() + seconds * 1000)],
+        );
+      await issue("one", 1);
+      await issue("two", 2);
+      await expect(migrateWith(["009_invite_ids.sql"])).resolves.toEqual(["009_invite_ids.sql"]);
+      await issue("three", 3);
+
+      const after = new PostgresStore(probe).repositories.invites;
+      const open = await after.listOpen(T1, NOW, 10, null);
+      expect(open.map(({ codeHash }) => codeHash)).toEqual(["one", "two", "three"]);
+      expect(new Set(open.map(({ id }) => id)).size).toBe(3);
+      await after.revoke(T1, open[1]?.id ?? "");
+      expect((await after.listOpen(T1, NOW, 10, null)).map(({ codeHash }) => codeHash)).toEqual(["one", "three"]);
     }));
 
   it("leave a table alone that is in use for more than two seconds, let its writers through, and change it at the next try", () =>
@@ -327,7 +376,7 @@ describe("row-level security", () => {
       await insertTenant(id, slug);
       await store.repositories.memberships.insert({ tenantId: id, userId: "both", role: "trader", joinedAt: NOW, updatedAt: NOW });
       await store.repositories.memberships.insert({ tenantId: id, userId: `only-${slug}`, role: "trader", joinedAt: NOW, updatedAt: NOW });
-      await store.repositories.invites.insert(newInvite({ tenantId: id, code: slug, role: "trader", maxUses: 1, expiresInHours: 1, createdBy: "a", now: NOW }));
+      await store.repositories.invites.insert(newInvite({ id: randomUUID(), tenantId: id, code: slug, role: "trader", maxUses: 1, expiresInHours: 1, createdBy: "a", now: NOW }));
     }
   });
 
@@ -559,6 +608,35 @@ describe("use cases over PostgreSQL", () => {
     expect(await count("SELECT 1 FROM shared.outbox WHERE type = 'si.chance.tenants.MemberJoined.v1' AND aggregate_id = 'user-1'")).toBe(1);
   });
 
+  it("make both kinds of join wait for a suspension that holds the tenant row, and refuse them once it is committed", async () => {
+    const deps = depsOver(store);
+    const invite = await acmeInvite(deps);
+    const markets = new FakeMarkets();
+    markets.links.set(shareToken(1), { linkType: "everyone", tenantId: invite.tenantId, marketId: "018f3c1e-7a00-7000-8000-0000000000bb" });
+    let commit = (): void => undefined;
+    const untilCommit = new Promise<void>((resolve) => (commit = resolve));
+    let locked = (): void => undefined;
+    const untilLocked = new Promise<void>((resolve) => (locked = resolve));
+
+    const suspension = store.transaction(async (r) => {
+      const tenant = await r.tenants.findById(invite.tenantId, { lock: true });
+      if (tenant) await r.tenants.updateStatus({ ...tenant, status: "suspended", statusVersion: 1, suspendedAt: NOW, suspendedReason: "Spam" });
+      locked();
+      await untilCommit;
+    });
+    await untilLocked;
+    const joins = Promise.allSettled([
+      new AcceptInvite(deps).execute({ code: invite.code, caller: caller("user-1") }),
+      new ShareJoin(deps, markets, new TestFlags()).execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("user-2") }),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    commit();
+    await suspension;
+
+    for (const join of await joins) expect(join).toMatchObject({ status: "rejected", reason: { code: "tenant_suspended" } });
+    expect(await count("SELECT 1 FROM shared.memberships WHERE user_id <> 'founder'")).toBe(0);
+  });
+
   it("show the joined membership with its tenant to GetMe", async () => {
     const deps = depsOver(store);
     const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
@@ -620,6 +698,50 @@ describe("use cases over PostgreSQL", () => {
     await expect(new ListMembers(store).execute({ tenantId: tenant.id, callerId: "admin-a" })).resolves.toMatchObject({ items: [{ userId: "admin-a" }, { userId: "admin-b", role: "trader" }] });
   });
 
+  it("take a demoted admin's open admin invites with the role, and none that is used up, expired, for traders or someone else's", async () => {
+    const deps = depsOver(store);
+    const { tenant, change } = await acmeWithAdmins(deps, "admin-a", "admin-b");
+    await insertTenant(T2, "other");
+    await pool.query("TRUNCATE shared.invite_codes");
+    const insert = async (name: string, invite: Partial<Parameters<typeof newInvite>[0]> = {}, uses = 0) => {
+      const row = newInvite({ id: randomUUID(), code: name, tenantId: tenant.id, role: "tenant-admin", maxUses: 2, expiresInHours: 24, createdBy: "admin-b", now: deps.clock.now(), ...invite });
+      await store.repositories.invites.insert({ ...row, uses });
+    };
+    await insert("open");
+    await insert("begun", {}, 1);
+    await insert("used-up", {}, 2);
+    await insert("expired", { now: new Date(deps.clock.now().getTime() - 24 * 3_600_000) });
+    await insert("for-traders", { role: "trader" });
+    await insert("of-admin-a", { createdBy: "admin-a" });
+    await insert("elsewhere", { tenantId: T2 });
+
+    await change.execute({ tenantId: tenant.id, userId: "admin-b", role: "trader", caller: caller("admin-a") });
+
+    const left = new Set((await pool.query<{ code_hash: string }>("SELECT code_hash FROM shared.invite_codes")).rows.map((row) => row.code_hash));
+    expect(["open", "begun", "used-up", "expired", "for-traders", "of-admin-a", "elsewhere"].filter((name) => left.has(hashInviteCode(name)))).toEqual([
+      "used-up",
+      "expired",
+      "for-traders",
+      "of-admin-a",
+      "elsewhere",
+    ]);
+  });
+
+  it("let a join and the demotion of the invite's maker at the same moment end one after the other", async () => {
+    const deps = depsOver(store);
+    const { tenant, change } = await acmeWithAdmins(deps, "admin-a", "admin-b");
+    for (let round = 1; round <= 10; round += 1) {
+      const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 5, expiresInHours: 1, caller: caller("admin-b") });
+      const [join, demotion] = await Promise.allSettled([
+        new AcceptInvite(deps).execute({ code: invite.code, caller: caller(`user-${round}`) }),
+        change.execute({ tenantId: tenant.id, userId: "admin-b", role: "trader", caller: caller("admin-a") }),
+      ]);
+      expect(demotion.status).toBe("fulfilled");
+      if (join.status === "rejected") expect(join.reason).toMatchObject({ code: "invite_not_found" });
+      await change.execute({ tenantId: tenant.id, userId: "admin-b", role: "tenant-admin", caller: caller("admin-a") });
+    }
+  });
+
   it("apply the same demotion sent twice at once one time, with one event", async () => {
     const { tenant, change } = await acmeWithAdmins(depsOver(store), "admin-a", "admin-b", "admin-c");
     await pool.query("TRUNCATE shared.outbox");
@@ -633,6 +755,27 @@ describe("use cases over PostgreSQL", () => {
     expect(rows).toEqual([
       { type: "si.chance.tenants.MemberRoleChanged.v1", payload: expect.objectContaining({ data: expect.objectContaining({ oldRole: "tenant-admin", newRole: "trader" }) }) },
     ]);
+  });
+
+  it("make only as many admins as the hour has left, also at the same moment, and count each organization alone", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await acmeWithAdmins(deps, "admin-a", "admin-b", "admin-c", "admin-d");
+    const { tenant: other } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("admin-a") });
+    const change = new ChangeMemberRole(deps, 5);
+    const members = ["admin-b", "admin-c", "admin-d"];
+    const all = (role: "trader" | "tenant-admin") =>
+      Promise.allSettled(members.map((userId) => change.execute({ tenantId: tenant.id, userId, role, caller: caller("admin-a") })));
+    await all("trader");
+
+    const settled = await all("tenant-admin");
+
+    expect(settled.map(({ status }) => status).sort()).toEqual(["fulfilled", "fulfilled", "rejected"]);
+    expect(settled.find(({ status }) => status === "rejected")).toMatchObject({ reason: { code: "role_change_busy", retryAfterSeconds: 3600 } });
+    const { outbox } = store.repositories;
+    const since = new Date(deps.clock.now().getTime() - 3_600_000);
+    expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${tenant.id}`, since)).toEqual({ count: 5, oldest: deps.clock.now() });
+    expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${tenant.id}`, deps.clock.now())).toEqual({ count: 0, oldest: null });
+    expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${other.id}`, since)).toEqual({ count: 0, oldest: null });
   });
 
   it("answer 404 for an unknown member or tenant and leave the tenant row unlocked", async () => {
@@ -664,6 +807,28 @@ describe("use cases over PostgreSQL", () => {
     expect(rest.nextCursor).toBeNull();
     await expect(store.repositories.memberships.countAdmins(tenant.id)).resolves.toBe(3);
     await expect(store.repositories.memberships.countAdmins(T2)).resolves.toBe(0);
+  });
+
+  it("page through a tenant's open invites, those of one millisecond by their id", async () => {
+    await insertTenant(T1, "acme");
+    await insertTenant(T2, "other");
+    const insert = async (code: string, invite: Partial<Parameters<typeof newInvite>[0]> = {}, uses = 0) => {
+      const row = newInvite({ id: randomUUID(), code, tenantId: T1, role: "trader", maxUses: 2, expiresInHours: 1, createdBy: "admin", now: NOW, ...invite });
+      await store.repositories.invites.insert({ ...row, uses });
+      return row.id;
+    };
+    const sameTime = [await insert("a"), await insert("b"), await insert("c")].sort();
+    const last = await insert("d", { now: new Date(NOW.getTime() + 1) }, 1);
+    await insert("used-up", {}, 2);
+    await insert("expired", { now: new Date(NOW.getTime() - 3_600_000) });
+    await insert("elsewhere", { tenantId: T2 });
+
+    const { invites } = store.repositories;
+    const first = await invites.listOpen(T1, NOW, 2, null);
+    const next = await invites.listOpen(T1, NOW, 10, { at: NOW, key: first[1]?.id ?? "" });
+
+    expect([...first, ...next].map(({ id }) => id)).toEqual([...sameTime, last]);
+    expect(next.at(-1)).toMatchObject({ uses: 1, maxUses: 2, createdBy: "admin", createdAt: new Date(NOW.getTime() + 1) });
   });
 
   it("answer crafted cursors with a validation error, never with a database error", async () => {
@@ -787,6 +952,22 @@ describe("outbox", () => {
     expect(rows).toEqual([{ id: message(3).id, published_at: null }]);
   });
 
+  it("finds the rows of a purge and of the limit on role changes through an index, however many there are", async () => {
+    await pool.query(
+      `INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at, published_at)
+       SELECT gen_random_uuid(), 'a', 'chance.tenants.Probe.' || n % 50, 'probe', '{}', $1::timestamptz + n * interval '1 s', $1::timestamptz + n * interval '1 s'
+         FROM generate_series(1, 5000) AS n`,
+      [NOW],
+    );
+    await pool.query("ANALYZE shared.outbox");
+    const planOf = async (statement: string, values: unknown[]) =>
+      (await pool.query<{ "QUERY PLAN": string }>(`EXPLAIN ${statement}`, values)).rows.map((row) => row["QUERY PLAN"]).join("\n");
+
+    const cutoff = new Date(NOW.getTime() + 60_000);
+    expect(await planOf("DELETE FROM shared.outbox WHERE published_at < $1", [cutoff])).toContain("outbox_published_idx");
+    expect(await planOf("SELECT count(*) FROM shared.outbox WHERE subject = $1 AND created_at > $2", ["chance.tenants.Probe.1", cutoff])).toContain("outbox_subject_idx");
+  });
+
   it("is purged by the relay once the retention has passed", async () => {
     await addEvents(2);
     const clock = new TestClock();
@@ -802,7 +983,7 @@ describe("outbox", () => {
     await insertTenant(T1, "tenant-one");
     const clock = new TestClock();
     for (const [code, expiresInHours, uses] of [["old", 1, 0], ["used", 1, 1], ["newer", 48, 0]] as const) {
-      const invite = newInvite({ code, tenantId: T1, role: "trader", maxUses: 1, expiresInHours, createdBy: "admin", now: clock.now() });
+      const invite = newInvite({ id: randomUUID(), code, tenantId: T1, role: "trader", maxUses: 1, expiresInHours, createdBy: "admin", now: clock.now() });
       await store.repositories.invites.insert({ ...invite, uses });
     }
     const relay = new OutboxRelay({ store, publisher: new MemoryEventPublisher(), clock, logger, pollMs: 10 });
@@ -895,7 +1076,7 @@ describe("identity-sync queue", () => {
   it("finish only the version that was worked on, and free a newer one at once", async () => {
     await enqueue("user-1");
     const claimed = await claimOne();
-    expect(claimed).toEqual({ key: "member/user-1", kind: "member", target: "user-1", version: 1, leaseToken: 1, attempts: 0 });
+    expect(claimed).toEqual({ key: "member/user-1", kind: "member", target: "user-1", version: 1, leaseToken: 1, attempts: 0, routine: false });
     await enqueue("user-1");
     expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: LEASE });
 
@@ -963,6 +1144,47 @@ describe("identity-sync queue", () => {
     await enqueue("user-1");
 
     expect(await rowOf("member/user-1")).toMatchObject({ version: "2" });
+  });
+
+  it("take every tenant and user once a day, from one of the instances that ask, spread over the time given", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await acmeWithAdmins(deps, "founder", "user-1", "user-2");
+    const { tenant: other } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("founder") });
+    await pool.query("DELETE FROM shared.identity_sync WHERE key <> 'member/user-2'");
+    const change = await rowOf("member/user-2");
+    const now = new Date(NOW.getTime() + 24 * 3_600_000);
+
+    // Through the service's own role, which row-level security binds.
+    const answers = await Promise.all([1, 2, 3].map(() => store.queueRoutineChecks(NOW, now, 6 * 3_600_000)));
+
+    expect(answers.sort()).toEqual([0, 0, 4]);
+    const { rows } = await pool.query<{ key: string; due_at: Date }>("SELECT key, due_at FROM shared.identity_sync WHERE routine ORDER BY key");
+    expect(rows.map(({ key }) => key)).toEqual(["member/founder", "member/user-1", ...[tenant.id, other.id].map((id) => `tenant/${id}`).sort()]);
+    const dueAfter = rows.map(({ due_at }) => due_at.getTime() - now.getTime());
+    expect(new Set(dueAfter).size).toBe(4);
+    expect(Math.min(...dueAfter)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...dueAfter)).toBeLessThanOrEqual(6 * 3_600_000);
+    // The change that waited already stays one.
+    expect(await rowOf("member/user-2")).toEqual(change);
+    await expect(store.isIdentitySyncPending("member/user-2")).resolves.toBe(true);
+    await expect(store.isIdentitySyncPending("member/user-1")).resolves.toBe(false);
+    // The next day finds the keys that are still queued and adds none.
+    await expect(store.queueRoutineChecks(now, new Date(now.getTime() + 24 * 3_600_000), 0)).resolves.toBe(0);
+  });
+
+  it("lets changes go before the routine checks, and makes a change of a check when one comes in", async () => {
+    await acmeWithAdmins(depsOver(store), "founder", "user-1");
+    await pool.query("DELETE FROM shared.identity_sync");
+    const later = new Date(NOW.getTime() + 60_000);
+    await store.queueRoutineChecks(NOW, NOW, 0);
+
+    await enqueue("user-1", later);
+    const claimed = await store.claimIdentitySync(10, new Date(later.getTime() + 60_000), later);
+
+    expect(claimed.filter(({ routine }) => !routine).map(({ key }) => key)).toEqual(["member/user-1"]);
+    expect(claimed).toHaveLength(3);
+    await pool.query("UPDATE shared.identity_sync SET lease_until = NULL");
+    await expect(claimOne(new Date(later.getTime() + 60_000), later)).resolves.toMatchObject({ key: "member/user-1", routine: false });
   });
 
   it("are worked off by the worker until the provider matches the database", async () => {

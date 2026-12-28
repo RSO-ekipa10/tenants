@@ -3,7 +3,7 @@
 // never printed (they may hold passwords).
 
 import type { ResilienceSettings } from "./adapters/http/resilience.js";
-import { DEFAULT_STREAM_MAX_AGE_DAYS } from "./adapters/retention.js";
+import { DEFAULT_STREAM_MAX_AGE_DAYS, DEFAULT_STREAM_MAX_MIB } from "./adapters/retention.js";
 import { SecretFilesError, withSecretFiles } from "./secret-files.js";
 
 /** The files in RUNTIME_CONFIG_DIR: the runtime key LOG_LEVEL (ADR-037), and the feature flags (ADR-073) in flagd's format. */
@@ -77,6 +77,8 @@ export interface Config {
   outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent">>;
   /** How many tenants may be created (ADR-065): per user, per hour across the platform, and whether at all. */
   tenantCreation: { perUserMax: number; perHourMax: number; open: boolean };
+  /** Role changes one tenant may make in an hour; each is an event that the broker and the audit log keep. */
+  roleChangesPerHourMax: number;
   /** The mounted directory of runtime.json and flags.json; null: no file is read, and the flags keep their defaults. */
   runtimeConfigDir: string | null;
   /** The files are also read this often, since a ConfigMap update swaps a link that a watch can miss. */
@@ -85,6 +87,8 @@ export interface Config {
   outboxPollMs: number;
   /** The TENANTS stream's max age, and how long the outbox keeps a published row. */
   streamMaxAgeDays: number;
+  /** The TENANTS stream's room in the broker's store, which all streams share. */
+  streamMaxMib: number;
   /** The identity-sync worker's pause between two looks at a queue with nothing due. */
   identitySyncPollMs: number;
   /** How long the service keeps serving after SIGTERM, with readiness at 503, before it closes. */
@@ -247,10 +251,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       perHourMax: integer("TENANT_CREATIONS_PER_HOUR_MAX", 20, 1, 10_000),
       open: creation !== "closed",
     },
+    roleChangesPerHourMax: integer("ROLE_CHANGES_PER_HOUR_MAX", 100, 1, 10_000),
     runtimeConfigDir: text("RUNTIME_CONFIG_DIR") ?? null,
     runtimeConfigPollMs: integer("RUNTIME_CONFIG_POLL_MS", 10_000, 1000, 3_600_000),
     outboxPollMs: integer("OUTBOX_POLL_MS", 300, 50, 60_000),
     streamMaxAgeDays: integer("STREAM_MAX_AGE_DAYS", DEFAULT_STREAM_MAX_AGE_DAYS, 1, 365),
+    streamMaxMib: integer("STREAM_MAX_MIB", DEFAULT_STREAM_MAX_MIB, 1, 1024),
     identitySyncPollMs: integer("IDENTITY_SYNC_POLL_MS", 500, 50, 60_000),
     // Locally nothing routes to the service, so nothing has to drain.
     shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),

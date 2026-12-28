@@ -8,6 +8,11 @@ export interface ItemReconciler {
 
 /** Items claimed per poll: each takes a few provider calls with a timeout, so a batch fits well inside the lease. */
 export const DEFAULT_BATCH_SIZE = 5;
+/** How often everything is checked, whether it changed or not, and over how long the checks of one day are spread. */
+export const CHECK_EVERY_MS = 24 * 3_600_000;
+export const DEFAULT_CHECK_SPREAD_MS = 6 * 3_600_000;
+/** The least time between two questions to the database whether that is due. */
+const CHECK_ASK_EVERY_MS = 60_000;
 /** How long a claimed item stays this worker's. */
 export const DEFAULT_LEASE_MS = 120_000;
 
@@ -26,6 +31,7 @@ export interface IdentitySyncWorkerOptions {
   retryMaxMs?: number;
   /** The wait after the provider refused an item: only a fix helps, so it is long and does not grow. */
   rejectedRetryMs?: number;
+  checkSpreadMs?: number;
 }
 
 export interface RunResult {
@@ -47,6 +53,9 @@ export interface RunResult {
  * has passed, since another instance may have it by then. Doing an item twice is harmless, as every provider call is
  * idempotent, but not at the same time: a worker that is still at it after its lease may write what it read long ago
  * over the newer rows of the one that took over. The lease token tells it so when it ends, and it queues the key once more.
+ *
+ * A provider that was changed from outside, or restored from a backup, is behind although nothing is queued. So once a
+ * day one of the instances queues everything, spread over hours and behind every change.
  */
 export class IdentitySyncWorker {
   private readonly batchSize: number;
@@ -54,6 +63,8 @@ export class IdentitySyncWorker {
   private readonly retryInitialMs: number;
   private readonly retryMaxMs: number;
   private readonly rejectedRetryMs: number;
+  private readonly checkSpreadMs: number;
+  private lastAskedMs: number | null = null;
   private loop: Promise<void> | null = null;
   private stopping = false;
   private wakeUp: (() => void) | null = null;
@@ -64,6 +75,18 @@ export class IdentitySyncWorker {
     this.retryInitialMs = options.retryInitialMs ?? 1000;
     this.retryMaxMs = options.retryMaxMs ?? 300_000;
     this.rejectedRetryMs = options.rejectedRetryMs ?? 300_000;
+    this.checkSpreadMs = options.checkSpreadMs ?? DEFAULT_CHECK_SPREAD_MS;
+  }
+
+  /** Queues the daily check of everything when the last one, by any instance, is a day old; returns how many items. */
+  async checkAllIfDue(): Promise<number> {
+    const { queue, clock, logger } = this.options;
+    const now = clock.now();
+    if (this.lastAskedMs !== null && now.getTime() - this.lastAskedMs < CHECK_ASK_EVERY_MS) return 0;
+    this.lastAskedMs = now.getTime();
+    const queued = await queue.queueRoutineChecks(new Date(now.getTime() - CHECK_EVERY_MS), now, this.checkSpreadMs);
+    if (queued > 0) logger.info({ queued }, "Queued the daily check of the identity provider");
+    return queued;
   }
 
   /** One poll: claims a batch and works through it item by item. */
@@ -111,6 +134,12 @@ export class IdentitySyncWorker {
   private async retryLater(item: IdentitySyncItem, error: unknown): Promise<void> {
     const { queue, clock, logger } = this.options;
     const unavailable = error instanceof IdentityProviderUnavailable;
+    if (item.routine && !unavailable) {
+      // Tomorrow's check asks again. Until then no change waits for it, and some refusals never end: a user who is gone.
+      logger.error({ key: item.key, err: error, status: error instanceof IdentityProviderRejected ? error.status : undefined }, "The daily check of an item failed");
+      if (!(await queue.completeIdentitySync(item))) await this.queueAgain(item);
+      return;
+    }
     const delayMs = unavailable ? Math.min(this.retryMaxMs, this.retryInitialMs * 2 ** Math.min(item.attempts, 20)) : this.rejectedRetryMs;
     const fields = { key: item.key, attempts: item.attempts + 1, retryInMs: delayMs, err: error };
     if (unavailable) {
@@ -135,6 +164,7 @@ export class IdentitySyncWorker {
     let queueFailures = 0;
     while (!this.stopping) {
       let pauseMs = pollMs;
+      await this.checkAllIfDue().catch((error: unknown) => logger.warn({ err: error }, "Could not queue the daily check; trying again later"));
       try {
         const { claimed } = await this.runOnce();
         queueFailures = 0;

@@ -3,6 +3,7 @@ import type { Membership } from "../../domain/membership.js";
 import type { Role } from "../../domain/role.js";
 import type { Tenant, TenantStatus } from "../../domain/tenant.js";
 import type { IssuedInvite } from "../../usecases/create-invite.js";
+import type { OpenInvite } from "../../usecases/list-invites.js";
 import { UseCaseError } from "../../usecases/errors.js";
 import { platformAdminHook, requireAuth, requireTenantAdmin, tenantAdminHook } from "../auth.js";
 import type { RequestHook } from "../auth.js";
@@ -25,7 +26,9 @@ const tenantBody = ({ id, name, slug, status, createdBy, createdAt, statusVersio
   suspendedReason,
 });
 
-const inviteBody = ({ code, role, maxUses, expiresAt }: IssuedInvite) => ({ code, role, maxUses, expiresAt: expiresAt.toISOString() });
+const inviteBody = ({ id, code, role, maxUses, expiresAt }: IssuedInvite) => ({ id, code, role, maxUses, expiresAt: expiresAt.toISOString() });
+
+const openInviteBody = (invite: OpenInvite) => ({ ...invite, expiresAt: invite.expiresAt.toISOString(), createdAt: invite.createdAt.toISOString() });
 
 // A page of members carries ids and roles only; the whole row comes back from a role change.
 const memberBody = ({ userId, role, joinedAt }: Membership) => ({ userId, role, joinedAt: joinedAt.toISOString() });
@@ -121,6 +124,24 @@ export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, a
         caller: callerOf(request),
       });
       return reply.code(201).send(inviteBody(invite));
+    },
+  );
+
+  app.get<{ Params: { id: string }; Querystring: PageQuery }>(
+    "/v1/tenants/:id/invites",
+    { schema: schemas.listInvites, onRequest: authenticate, preValidation: tenantAdminHook },
+    async (request) => {
+      const page = await useCases.listInvites.execute({ ...request.query, tenantId: requireTenantAdmin(request), callerId: requireAuth(request).userId });
+      return { items: page.items.map(openInviteBody), nextCursor: page.nextCursor };
+    },
+  );
+
+  app.delete<{ Params: { id: string; inviteId: string } }>(
+    "/v1/tenants/:id/invites/:inviteId",
+    { schema: schemas.revokeInvite, onRequest: authenticate, preValidation: tenantAdminHook },
+    async (request, reply) => {
+      await useCases.revokeInvite.execute({ tenantId: requireTenantAdmin(request), inviteId: request.params.inviteId, callerId: requireAuth(request).userId });
+      return reply.code(204).send();
     },
   );
 

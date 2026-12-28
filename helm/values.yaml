@@ -55,6 +55,9 @@ env:
   # Max age of the TENANTS stream, and how long the outbox keeps a published row. The same in every service, so one
   # that starts later still reads the older events.
   STREAM_MAX_AGE_DAYS: "30"
+  # Room of the TENANTS stream in the broker's store. The broker reserves it, so the streams of all services have to fit
+  # into the store together (1 GiB). A full stream refuses new events, which then wait in the outbox.
+  STREAM_MAX_MIB: "128"
   IDENTITY_SYNC_POLL_MS: "500"
   # The admin API of identity's Service inside the cluster, as the realm's tenants service account.
   KEYCLOAK_URL: http://identity:8080
@@ -85,6 +88,9 @@ env:
   TENANTS_PER_USER_MAX: "3"
   TENANT_CREATIONS_PER_HOUR_MAX: "20"
   TENANT_CREATION: open
+  # Role changes of one organization: each is an event that the broker and the audit log keep. Above it nobody becomes an
+  # admin; taking the role away always works.
+  ROLE_CHANGES_PER_HOUR_MAX: "100"
   # The mounted files of `runtime` and `flags` are also read this often: a ConfigMap update swaps a link, which a watch can
   # miss.
   RUNTIME_CONFIG_POLL_MS: "10000"
@@ -118,6 +124,8 @@ resources:
   limits:
     memory: 256Mi
 
+# The kubelet waits a second for an answer unless told otherwise. Readiness asks the database, for whose connection the
+# service waits up to 3 s: a slow database must not take every Pod out of the Service.
 probes:
   startup:
     path: /health/startup
@@ -126,14 +134,15 @@ probes:
   readiness:
     path: /health/ready
     periodSeconds: 10
+    timeoutSeconds: 4
     failureThreshold: 3
   liveness:
     path: /health/live
     periodSeconds: 10
     failureThreshold: 3
 
-# Admits only the API gateway to the HTTP port and Prometheus' namespace to the metrics port; needs a network policy
-# engine in the cluster.
+# Admits only the API gateway to the HTTP port and Prometheus' namespace to the metrics port, and lets the service out only
+# to what it calls. Needs a network policy engine in the cluster.
 networkPolicy:
   enabled: false
   gatewayNamespaceLabels:
@@ -143,6 +152,16 @@ networkPolicy:
   # Selected by its kubernetes.io/metadata.name label, which every namespace carries.
   metrics:
     namespace: monitoring
+  egress:
+    # Pods of the release's namespace by their label app.kubernetes.io/name, each with the port of the container. A new
+    # address among the settings above needs its line here.
+    apps:
+      postgres: 5432
+      nats: 4222
+      identity: 8080
+      markets: 8080
+    # Where the store of the traces runs; open only with tracing.endpoint, on the port named there.
+    tracesNamespace: monitoring
 
 # Smoke test of every deploy, through the Service: the service is ready, and its API refuses a request without a token.
 smokeTest:

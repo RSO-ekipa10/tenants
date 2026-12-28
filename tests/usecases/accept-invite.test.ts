@@ -8,7 +8,7 @@ import { caller, createCore, insertBareTenant, queueOf, storeFailingAtCommit, st
 /** An invite row written directly, as "admin-1" would get it: the bare tenant has no admin who could issue it. */
 async function issueInvite(core: ReturnType<typeof createCore>, tenantId: string, role: Role, maxUses: number, hours: number) {
   const code = core.ids.newInviteCode();
-  const invite = newInvite({ code, tenantId, role, maxUses, expiresInHours: hours, createdBy: "admin-1", now: core.clock.now() });
+  const invite = newInvite({ id: core.ids.newId(), code, tenantId, role, maxUses, expiresInHours: hours, createdBy: "admin-1", now: core.clock.now() });
   await core.store.transaction((repositories) => repositories.invites.insert(invite));
   return { code };
 }
@@ -66,6 +66,21 @@ describe("AcceptInvite", () => {
     const state = store.snapshot();
     expect(state.memberships[0]).toMatchObject({ joinedAt: clock.now(), updatedAt: clock.now() });
     expect(joins(state)[0]).toMatchObject({ createdAt: clock.now(), payload: { time: clock.now().toISOString() } });
+  });
+
+  it("refuses a join that a suspension overtook between its first check and its transaction", async () => {
+    const core = await withInvite();
+    let letGo: () => void = () => undefined;
+    const accept = new AcceptInvite({ ...core.deps, store: storeWaitingBeforeTransactions(core.store, new Promise((resolve) => (letGo = resolve))) });
+
+    const pending = accept.execute({ code: core.invite.code, caller: caller("user-1") });
+    await new Promise((resolve) => setImmediate(resolve));
+    await core.useCases.suspendTenant.execute({ tenantId: core.tenant.id, reason: "Spam", caller: caller("platform-1") });
+    const before = core.store.snapshot();
+    letGo();
+
+    await expect(pending).rejects.toMatchObject({ kind: "forbidden", code: "tenant_suspended" });
+    expect(core.store.snapshot()).toEqual(before);
   });
 
   it("answers a member of the tenant again without a new use or event", async () => {

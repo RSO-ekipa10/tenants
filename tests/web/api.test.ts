@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { responseErrors } from "../support/contracts.js";
-import { TEST_LIMITS, createHarness } from "../support/harness.js";
+import { TEST_LIMITS, TEST_ROLE_CHANGES, caller, createHarness } from "../support/harness.js";
 import type { TokenOptions } from "../support/tokens.js";
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
@@ -26,7 +26,7 @@ interface Answer {
 
 /** One request with a token of these claims (null: no Authorization header), the answer parsed. */
 async function call(
-  method: "GET" | "POST" | "PUT",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   url: string,
   { token = {}, body, headers = {} }: { token?: TokenOptions | null; body?: unknown; headers?: Record<string, string> } = {},
 ): Promise<Answer> {
@@ -361,6 +361,27 @@ describe("limits on creating tenants", () => {
   });
 });
 
+describe("the limit on role changes", () => {
+  it("answers 429 role_change_busy with Retry-After once the organization's hour is used up", async () => {
+    const own = await createHarness();
+    const { tenant } = await own.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+    const invite = await own.useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
+    await own.useCases.acceptInvite.execute({ code: invite.code, caller: caller("member") });
+    const headers = await own.bearer({ sub: "founder", roles: ["tenant-admin"], organization: [tenant.id] });
+    const change = (n: number) =>
+      own.app.inject({ method: "PUT", url: `/v1/tenants/${tenant.id}/members/member/role`, headers, payload: { role: n % 2 === 0 ? "tenant-admin" : "trader" } });
+    for (let n = 0; n < TEST_ROLE_CHANGES; n += 1) expect((await change(n)).statusCode).toBe(200);
+
+    const refused = await change(TEST_ROLE_CHANGES);
+    await own.app.close();
+
+    expect(refused.statusCode).toBe(429);
+    expect(refused.headers["retry-after"]).toBe("3600");
+    expect(refused.json()).toMatchObject({ code: "role_change_busy" });
+    expect(responseErrors("/v1/tenants/{id}/members/{userId}/role", "put", 429, refused.json())).toEqual([]);
+  });
+});
+
 describe("a tenant's own endpoints", () => {
   let tenantId = "";
   const admin = (): TokenOptions => ({ sub: "founder", roles: ["tenant-admin"], organization: [tenantId] });
@@ -391,6 +412,43 @@ describe("a tenant's own endpoints", () => {
     const invalid = await call("POST", `/v1/tenants/${tenantId}/invites`, { token: admin(), body: { maxUses: 101, role: "owner" } });
     expect(invalid.status).toBe(400);
     expect(fieldsOf(invalid)).toEqual(["maxUses", "role"]);
+  });
+
+  it("lists the open invites in pages, without any code, and revokes one by its id", async () => {
+    const created = await call("POST", "/v1/tenants", { token: { sub: "owner", claims: VERIFIED }, body: { name: "Aviato", slug: "aviato" } });
+    const id = created.body?.["tenant"].id as string;
+    const owner: TokenOptions = { sub: "owner", roles: ["tenant-admin"], organization: [id] };
+    const invites = `/v1/tenants/${id}/invites`;
+    const issued: Record<string, any>[] = [];
+    for (const body of [{ maxUses: 3 }, { role: "tenant-admin", expiresInHours: 2 }, {}]) {
+      h.clock.tick();
+      issued.push((await call("POST", invites, { token: owner, body })).body ?? {});
+    }
+    const [first, second, third] = issued;
+    await accept(first?.["code"], { sub: "aviato-1" });
+    await accept(third?.["code"], { sub: "aviato-2" });
+
+    const page = await call("GET", `${invites}?limit=1`, { token: owner });
+    expect(page).toMatchObject({ status: 200, body: { items: [{ id: first?.["id"], role: "trader", usesLeft: 2, createdBy: "owner" }], nextCursor: expect.any(String) } });
+    expectContract("/v1/tenants/{id}/invites", "get", page);
+    const rest = await call("GET", `${invites}?cursor=${page.body?.["nextCursor"]}`, { token: owner });
+    // The third one is used up.
+    expect(rest.body).toEqual({
+      items: [{ id: second?.["id"], role: "tenant-admin", usesLeft: 1, expiresAt: second?.["expiresAt"], createdBy: "owner", createdAt: expect.any(String) }],
+      nextCursor: null,
+    });
+
+    const revoked = await call("DELETE", `${invites}/${first?.["id"]}`, { token: owner });
+    expect(revoked).toMatchObject({ status: 204, body: null });
+    expectContract("/v1/tenants/{id}/invites/{inviteId}", "delete", revoked);
+    expect(await accept(first?.["code"], { sub: "aviato-3" })).toMatchObject({ status: 404, body: { code: "invite_not_found" } });
+    // Gone already, or never there: the same answer.
+    expect((await call("DELETE", `${invites}/${first?.["id"]}`, { token: owner })).status).toBe(204);
+    expect((await call("GET", invites, { token: owner })).body?.["items"].map((item: { id: string }) => item.id)).toEqual([second?.["id"]]);
+
+    const malformed = await call("DELETE", `${invites}/not-a-uuid`, { token: owner });
+    expect(malformed).toMatchObject({ status: 400, body: { code: "validation_failed", errors: [{ field: "inviteId" }] } });
+    expectContract("/v1/tenants/{id}/invites/{inviteId}", "delete", malformed);
   });
 
   it("answers 404, never 403, for another tenant's id, and 403 for the own one without the role", async () => {

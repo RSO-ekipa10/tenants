@@ -17,6 +17,8 @@ answer against it. Every endpoint except the health probes needs a bearer JWT of
 | `GET /v1/me` | any valid token | My membership in the token's organization and its `tenantStatus` (a token without one shows the only membership, if there is exactly one); `tokenNeedsRefresh` tells the web UI to renew the token after a change, `identityPending` that the identity provider has not caught up with it yet |
 | `GET /v1/me/organizations` | any valid token | The organizations I belong to with my role and their status in each, oldest membership first, in pages; the web app picks the one to sign in to (scope `chance-organization:<alias>`, the alias is the tenant id) |
 | `POST /v1/tenants/{id}/invites` | tenant admin of `{id}` | Create an invite code (role, uses, lifetime) |
+| `GET /v1/tenants/{id}/invites` | tenant admin of `{id}` | List the invites that still let somebody in, oldest first, with a cursor: id, role, uses left, expiry, who made it and when, never the code |
+| `DELETE /v1/tenants/{id}/invites/{inviteId}` | tenant admin of `{id}` | Revoke an invite; its code is of no use from then on. `204` also when it is gone already |
 | `GET /v1/tenants/{id}/members` | tenant admin of `{id}` | List the members (ids and roles) in the order they joined, with a cursor; `role` narrows it (the web app asks `role=tenant-admin&limit=2` to know whether the caller is the only admin) |
 | `PUT /v1/tenants/{id}/members/{userId}/role` | tenant admin of `{id}` | Change a member's role; the last tenant admin keeps the role |
 | `POST /v1/invites/accept` | any valid token | Join the invite's tenant with the code in the body, also as a member of other tenants (one membership per user and tenant, each with its own role); accepting again as a member gives the same membership back |
@@ -62,12 +64,18 @@ Status codes worth knowing:
   last question before the join, so a link that would not let the caller in anyway says why instead. Who is a member
   already gets the membership back whatever the flag says.
 - `410 invite_expired` or `410 invite_used_up` when accepting an invite: the code was right but is of no use any more, so
-  ask for a new one. 30 days after its expiry an invite is deleted, and its code answers `404 invite_not_found` like one
-  that never existed, also to a member who accepts again.
+  ask for a new one. 30 days after its expiry an invite is deleted, a revoked one at once, and its code answers
+  `404 invite_not_found` like one that never existed, also to a member who accepts again.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
+- `429 role_change_busy` with `Retry-After`: the organization has used up its `ROLE_CHANGES_PER_HOUR_MAX` role changes of
+  the last hour (100). Each is an event that the broker and the audit log keep, so switching one role back and forth could
+  fill both. They are counted by their events in the outbox, in the transaction of the change; setting the role a member
+  already has counts for nothing. Only making somebody an admin is refused. Taking the role away always works, or one admin
+  could use the hour up and could not be removed.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
-  `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion.
+  `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion. Nor can a
+  code they made earlier: the demotion also revokes their admin invites that still had uses left.
 - `413 payload_too_large` for a body over 16 KiB, `415 unsupported_media_type` for a body in a media type the service
   does not read (it reads JSON).
 - `403 email_not_verified`, `409 tenant_limit_reached` (with `limit`), `429 tenant_creation_busy` and
@@ -77,10 +85,11 @@ Status codes worth knowing:
 
 The platform admin suspends a tenant that misbehaves instead of deleting it: a suspension can be undone and keeps the
 ledger and the audit trail. A suspended tenant can be read but not changed: tenants answers `403 tenant_suspended` to
-creating an invite, accepting one, a share join and a role change. markets and trading learn it from `TenantSuspended`
-and refuse their own changes; withdrawals stay possible so members can take their credits out. Its organization in the
-identity provider stays enabled, so the members' tokens keep naming it. Each status change counts up `statusVersion`,
-so a consumer that receives an older event after a newer one ignores it.
+creating an invite, accepting one, a share join and a role change. Its admins can still revoke an invite, whose code would
+work again after a reactivation. markets and trading learn it from `TenantSuspended` and refuse their own changes;
+withdrawals stay possible so members can take their credits out. Its organization in the identity provider stays
+enabled, so the members' tokens keep naming it. Each status change counts up `statusVersion`, so a consumer that
+receives an older event after a newer one ignores it.
 
 ### Limits on creating tenants
 
@@ -140,9 +149,18 @@ acknowledgement, less than the time after which PostgreSQL ends a transaction wi
 `DATABASE_STATEMENT_TIMEOUT_MS`, at least 10 s). If it does end one, the batch is rolled back and goes out again under the same ids.
 
 `STREAM_MAX_AGE_DAYS` (30 days by default) is how long the stream keeps a message and also how long the table keeps a
-published row; older rows are deleted, at most once an hour, and invites that expired more than 30 days ago with them. An
-existing stream takes a changed value the next time the service connects. Every service of the platform sets the same value, so one that is deployed later still finds the
-older events, `TenantCreated` above all.
+published row; older rows are deleted, at most once an hour, and invites that expired more than 30 days ago with them. Every service of
+the platform sets the same value, so one that is deployed later still finds the older events, `TenantCreated` above all.
+
+The broker has one store for the streams of all services. `STREAM_MAX_MIB` (128 MiB, room for over 100 000 events) is
+reserved in it for `TENANTS`, and is also all that this stream can take: a flood of events here never stops another
+service from publishing. A full stream refuses new events rather than dropping old ones that a consumer may not have read
+yet. They wait in the table and go out once the max age has made room or the value is raised. An existing stream takes a
+changed value of either setting the next time the service connects.
+
+After every failed publish the service looks after the stream before it tries again. A broker that lost its disk therefore
+gets the stream back without a restart of the service, and the events that waited go out. Those published before are gone
+from the broker, though; whoever had not read them yet has missed them.
 
 ## Identity provider
 
@@ -172,6 +190,19 @@ change: the items wait and are tried again, sooner while Keycloak is unavailable
 every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself).
 `GET /v1/me` answers `identityPending: true` while the user's item is queued; until then a new token may lack the
 membership.
+
+Once a day everything goes into the queue, whether it changed or not: every tenant and every user with a membership. So
+what somebody changed in Keycloak by hand, or what a restore of its database took back, is put right although nothing
+changed here. One instance queues them (the table `identity_checks` holds the time of the last such day), each due at some
+moment of the next six hours. A check only reads as long as Keycloak is right. It waits behind every change, does not count as
+`identityPending`, and one that Keycloak refuses is logged as an error and left to the next day. It never removes a
+membership that only Keycloak has. After a restore of Keycloak's database, two statements check everything at once; the
+second one goes a minute after the first:
+
+```sql
+UPDATE shared.identity_checks SET queued_at = '-infinity';
+UPDATE shared.identity_sync SET due_at = now() WHERE routine;
+```
 
 The claim leases an item for two minutes, so with several replicas only one works on a key, and the items of an
 instance that died come back when the lease ends. A change that arrives while its key is being worked on gets a new
@@ -240,10 +271,12 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 | `TENANTS_PER_USER_MAX` | `3` | no | Tenants one user may create, whatever their status (1 to 100) |
 | `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
 | `TENANT_CREATION` | `open` | no | `closed` pauses creating tenants |
+| `ROLE_CHANGES_PER_HOUR_MAX` | `100` | no | Role changes of one organization in the last hour (1 to 10000) |
 | `RUNTIME_CONFIG_DIR` | none | no | The mounted directory of `runtime.json` (the log level) and `flags.json` (see "Feature flags"); the chart sets it. Without it the level stays that of the start and every flag keeps its default |
 | `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the files are read besides the watch (1000 to 3600000) |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
 | `STREAM_MAX_AGE_DAYS` | `30` | no | Max age of the `TENANTS` stream and how long the outbox keeps a published row (1 to 365 days); the same in every service |
+| `STREAM_MAX_MIB` | `128` | no | The room of the `TENANTS` stream in the broker's store, in MiB (1 to 1024). The broker reserves it, so the streams of all services have to fit into the store together |
 | `IDENTITY_SYNC_POLL_MS` | `500` | no | How long the identity-sync worker waits before it looks at a queue with nothing due again (50 to 60000) |
 | `KEYCLOAK_URL` | required | no | Keycloak, without a path (in the cluster `http://identity:8080`); without it (local only) the identity provider is a fake in memory |
 | `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | The realm of the organizations (`chance`) |
@@ -405,8 +438,8 @@ service of the platform.
   own.
 - **No span** for the probes, for `/metrics` and for the polls of the background loops.
 - **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
-  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. The NetworkPolicy limits only who comes in, so sending needs no rule here;
-  the store may need one that lets this namespace in.
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. With it, the NetworkPolicy opens the way to its port in the namespace
+  `networkPolicy.egress.tracesNamespace` (`monitoring`); the store may need a rule that lets this namespace in.
 
 ## Shutdown
 
@@ -508,6 +541,11 @@ An update begins with a canary (`templates/canary.yaml`, ADR-075; `deployments` 
 share of the real requests for a minute. A judge beside the service repeats the smoke test and counts the answers with 5xx.
 Only then does the Deployment get the version; when the canary fails, it stays as it was. A Pod whose smoke test fails from
 the start gets no request at all, since the Service sends them only to Pods whose containers are all ready.
+
+In `prod` a NetworkPolicy closes the Pods in both directions. In come the gateway, Prometheus and the smoke test; out go
+calls to PostgreSQL, NATS, `identity` and `markets`, traces, and questions to the cluster's DNS. Everything else is shut, the
+internet and the metadata address of the node included, so whoever took over a Pod could not call out. A service that
+tenants is to call from now on needs its line in `networkPolicy.egress.apps`.
 
 `AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>/realms/chance`
 from the organization variable `PUBLIC_HOST`, the one public host name all services share. A version without it stops

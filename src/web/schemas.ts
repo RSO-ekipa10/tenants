@@ -49,7 +49,12 @@ const tenant = {
 
 const invite = {
   type: "object",
-  properties: { code: text, role, maxUses: { type: "integer" }, expiresAt: dateTime },
+  properties: { id: uuid, code: text, role, maxUses: { type: "integer" }, expiresAt: dateTime },
+} as const;
+
+const openInvite = {
+  type: "object",
+  properties: { id: uuid, role, usesLeft: { type: "integer" }, expiresAt: dateTime, createdBy: text, createdAt: dateTime },
 } as const;
 
 const tenantListItem = { type: "object", properties: { ...tenant.properties, memberCount: { type: "integer" } } } as const;
@@ -149,6 +154,15 @@ export const schemas = {
       },
     },
     response: { 201: invite, ...errorResponses },
+  },
+  listInvites: {
+    params: tenantIdParams,
+    querystring: pageQuery,
+    response: { 200: pageOf(openInvite), ...errorResponses },
+  },
+  revokeInvite: {
+    params: { type: "object", required: ["id", "inviteId"], properties: { id: uuid, inviteId: uuid } },
+    response: { 204: { type: "null" }, ...errorResponses },
   },
   listMembers: {
     params: tenantIdParams,

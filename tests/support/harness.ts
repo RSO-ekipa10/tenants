@@ -15,9 +15,11 @@ import { CreateTenant } from "../../src/usecases/create-tenant.js";
 import type { TenantCreationLimits } from "../../src/usecases/create-tenant.js";
 import type { FlagName } from "../../src/usecases/flags.js";
 import { GetMe } from "../../src/usecases/get-me.js";
+import { ListInvites } from "../../src/usecases/list-invites.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
+import { RevokeInvite } from "../../src/usecases/revoke-invite.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
 import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-status.js";
 import type { Caller, Clock, FeatureFlags, FlagSubject, IdGenerator, IdentitySyncQueue, Logger, Store, UseCaseDeps } from "../../src/usecases/ports.js";
@@ -105,6 +107,7 @@ export const queueOf = (store: MemoryStore): IdentitySyncQueue => ({
   failIdentitySync: (claim, error, retryAt) => store.failIdentitySync(claim, error, retryAt),
   requeueIdentitySync: (item, now) => store.requeueIdentitySync(item, now),
   isIdentitySyncPending: (key) => store.isIdentitySyncPending(key),
+  queueRoutineChecks: (since, now, spreadMs) => store.queueRoutineChecks(since, now, spreadMs),
 });
 
 /** The work of every transaction runs, then the commit fails: the store's own rollback is what gets tested. */
@@ -147,6 +150,9 @@ export async function insertBareTenant(core: { store: Store; clock: Clock; ids: 
 /** Far above what any test creates; the tests of the limits set their own. */
 export const TEST_LIMITS: TenantCreationLimits = { perUserMax: 100, perHourMax: 10_000, open: true };
 
+/** Role changes per organization and hour, as in production. */
+export const TEST_ROLE_CHANGES = 100;
+
 export const caller = (userId = "admin-1", request = 1): Caller => ({
   userId,
   correlationId: `corr-${request}`,
@@ -176,9 +182,11 @@ export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
     getMe: new GetMe(store),
     listMyOrganizations: new ListMyOrganizations(store),
     createInvite: new CreateInvite(deps),
+    listInvites: new ListInvites(deps),
+    revokeInvite: new RevokeInvite(deps),
     acceptInvite: new AcceptInvite(deps),
     listMembers: new ListMembers(store),
-    changeMemberRole: new ChangeMemberRole(deps),
+    changeMemberRole: new ChangeMemberRole(deps, TEST_ROLE_CHANGES),
     shareJoin: new ShareJoin(deps, markets, flags),
   };
   return { store, clock, ids, logger, deps, useCases, identity, reconcile, identitySync, markets, flags };
