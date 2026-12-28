@@ -302,9 +302,9 @@ export class MemoryStore implements Store {
     return this.inTurn(() => {
       if (this.checksQueuedAt !== null && this.checksQueuedAt > since) return 0;
       this.checksQueuedAt = now;
-      const { tenants, memberships, identitySync } = this.state;
+      const { memberships, identitySync } = this.state;
       const everything = [
-        ...tenants.map(({ id }) => ({ kind: "tenant" as const, target: id })),
+        ...[...new Set(memberships.map(({ tenantId }) => tenantId))].map((tenantId) => ({ kind: "tenant" as const, target: tenantId })),
         ...[...new Set(memberships.map(({ userId }) => userId))].map((userId) => ({ kind: "member" as const, target: userId })),
       ];
       const missing = everything

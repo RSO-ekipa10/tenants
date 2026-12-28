@@ -249,13 +249,14 @@ describe("migrations", () => {
 
       // It takes what the daily check has queued like any other item, and queues a change over it.
       await probe.query("INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at) VALUES ($1, 'Acme', 'acme', 'active', 'a', now())", [T1]);
+      await probe.query("INSERT INTO shared.memberships (tenant_id, user_id, role, joined_at, updated_at) VALUES ($1, 'user-3', 'tenant-admin', now(), now())", [T1]);
       // The first of them comes a day after the update: until then both may run, and to it each such row is a change that waits.
       const now = Date.now();
       await expect(after.queueRoutineChecks(new Date(now - 86_400_000), new Date(now), 0)).resolves.toBe(0);
       await probe.query("UPDATE shared.identity_checks SET queued_at = '-infinity'");
-      await expect(after.queueRoutineChecks(NOW, NOW, 0)).resolves.toBe(1);
-      expect((await before.claim(at(2), NOW)).rows).toEqual([expect.objectContaining({ key: `tenant/${T1}` })]);
-      await probe.query("UPDATE shared.identity_sync SET key = 'member/user-2', kind = 'member', target = 'user-2'");
+      await expect(after.queueRoutineChecks(NOW, NOW, 0)).resolves.toBe(2);
+      expect((await before.claim(at(2), NOW)).rows.map(({ key }: { key: string }) => key).sort()).toEqual(["member/user-3", `tenant/${T1}`]);
+      await probe.query("UPDATE shared.identity_sync SET key = 'member/user-2', kind = 'member', target = 'user-2' WHERE kind = 'tenant'");
       await before.enqueue("user-2");
       expect(await row("user-2")).toMatchObject({ lease_until: at(2), attempts: 0 });
     }));
@@ -1196,6 +1197,9 @@ describe("identity-sync queue", () => {
     const deps = depsOver(store);
     const { tenant } = await acmeWithAdmins(deps, "founder", "user-1", "user-2");
     const { tenant: other } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("founder") });
+    // One that has left: its rows are deleted, only the name stays taken. The check must not make its organization again.
+    const { tenant: left } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Left", slug: "left", emailVerified: true, caller: caller("founder") });
+    await pool.query("DELETE FROM shared.memberships WHERE tenant_id = $1", [left.id]);
     await pool.query("DELETE FROM shared.identity_sync WHERE key <> 'member/user-2'");
     const change = await rowOf("member/user-2");
     const now = new Date(NOW.getTime() + 24 * 3_600_000);

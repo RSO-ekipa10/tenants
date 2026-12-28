@@ -494,7 +494,7 @@ export class PostgresStore implements Store {
     const { rowCount } = await scopedOver(this.pool)("platform", (all) =>
       all.query(
         `WITH turn AS (UPDATE shared.identity_checks SET queued_at = $2 WHERE queued_at <= $1 RETURNING queued_at),
-              everything AS (SELECT 'tenant' AS kind, id::text AS target FROM shared.tenants
+              everything AS (SELECT DISTINCT 'tenant' AS kind, tenant_id::text AS target FROM shared.memberships
                              UNION ALL SELECT DISTINCT 'member', user_id FROM shared.memberships)
          INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at, routine)
          SELECT kind || '/' || target, kind, target, turn.queued_at + random() * $3::integer * interval '1 millisecond', turn.queued_at, turn.queued_at, true
