@@ -250,13 +250,38 @@ describe("OutboxRelay", () => {
         return calls === 1 ? Promise.reject(new Error("database is down")) : purge(olderThan);
       };
 
-      await expect(relay.purgeIfDue()).rejects.toThrow("database is down");
+      await expect(relay.purgeIfDue()).resolves.toBe(0);
+      expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", message: expect.stringContaining("trying again later") }));
       await expect(relay.purgeIfDue()).resolves.toBe(0);
       clock.advanceMs(3_600_000);
       await expect(relay.purgeIfDue()).resolves.toBe(1);
 
       expect(calls).toBe(2);
       expect(logger.lines).toContainEqual(expect.objectContaining({ level: "info", fields: { purged: 1 } }));
+    });
+
+    it("goes on with the other table when the purge of one fails", async () => {
+      const { relay, store, clock, logger } = await withEvents(1, { retentionMs: DAY });
+      await relay.runOnce();
+      const { invites, outbox } = store.repositories;
+      const [purgeInvites, purgeOutbox] = [invites.purgeExpired.bind(invites), outbox.purgePublished.bind(outbox)];
+      const slow = () => Promise.reject(new Error("canceling statement due to statement timeout"));
+      const code = "a-code-long-expired";
+      await invites.insert(newInvite({ id: "i-1", code, tenantId: "t-1", role: "trader", maxUses: 1, expiresInHours: 1, createdBy: "admin-1", now: clock.now() }));
+      clock.advanceMs(40 * DAY);
+
+      outbox.purgePublished = slow;
+      await expect(relay.purgeIfDue()).resolves.toBe(1);
+      expect(store.snapshot().invites).toEqual([]);
+      outbox.purgePublished = purgeOutbox;
+      invites.purgeExpired = slow;
+      clock.advanceMs(3_600_000);
+      await expect(relay.purgeIfDue()).resolves.toBe(1);
+      expect(store.snapshot().outbox).toEqual([]);
+
+      invites.purgeExpired = purgeInvites;
+      const warnings = logger.lines.filter(({ level }) => level === "warn").map(({ message }) => message);
+      expect(warnings).toEqual([expect.stringContaining("published events"), expect.stringContaining("invite codes")]);
     });
 
     it("purges from the background loop and logs a failed purge as a warning without stopping", async () => {

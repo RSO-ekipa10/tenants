@@ -57,7 +57,8 @@ export class OutboxRelay {
 
   /**
    * Deletes the old rows and returns how many went, unless the last purge is more recent than purgeEveryMs (the first
-   * one runs at once). A failed purge counts as one too, so a database that is down is not asked again at every poll.
+   * one runs at once). A failed purge counts as one too, so a database that is down is not asked again at every poll. Each
+   * table stands on its own: one whose purge takes too long must not keep the other from shrinking.
    */
   async purgeIfDue(): Promise<number> {
     const { clock, logger, store } = this.options;
@@ -65,11 +66,21 @@ export class OutboxRelay {
     const now = clock.now().getTime();
     if (this.lastPurgeMs !== null && now - this.lastPurgeMs < this.purgeEveryMs) return 0;
     this.lastPurgeMs = now;
-    const purged = await outbox.purgePublished(new Date(now - this.retentionMs));
-    if (purged > 0) logger.info({ purged }, "Deleted published events past the retention from the outbox");
-    const expired = await invites.purgeExpired(new Date(now - INVITE_KEPT_AFTER_EXPIRY_MS));
-    if (expired > 0) logger.info({ purged: expired }, "Deleted invite codes long past their expiry");
-    return purged + expired;
+    const purges = [
+      { what: "published events past the retention from the outbox", run: () => outbox.purgePublished(new Date(now - this.retentionMs)) },
+      { what: "invite codes long past their expiry", run: () => invites.purgeExpired(new Date(now - INVITE_KEPT_AFTER_EXPIRY_MS)) },
+    ];
+    let total = 0;
+    for (const { what, run } of purges) {
+      try {
+        const purged = await run();
+        if (purged > 0) logger.info({ purged }, `Deleted ${what}`);
+        total += purged;
+      } catch (error) {
+        logger.warn({ err: error }, `Could not delete ${what}; trying again later`);
+      }
+    }
+    return total;
   }
 
   runOnce(): Promise<RunResult> {
@@ -113,9 +124,7 @@ export class OutboxRelay {
         this.options.logger.error({ err: error }, "The outbox relay could not read the outbox");
         return null;
       });
-      await this.purgeIfDue().catch((error: unknown) => {
-        this.options.logger.warn({ err: error }, "Could not delete the old events and invite codes; trying again later");
-      });
+      await this.purgeIfDue();
       const delay = this.delayAfter(result);
       if (delay > 0 && !this.stopped) await this.pause(delay);
     }

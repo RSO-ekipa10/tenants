@@ -385,7 +385,6 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
         return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
       },
       async purgePublished(olderThan) {
-        // No index for this: the tenants outbox gets a few rows a day, and the scan runs once an hour.
         const { rowCount } = await db.query("DELETE FROM shared.outbox WHERE published_at < $1", [olderThan]);
         return rowCount ?? 0;
       },

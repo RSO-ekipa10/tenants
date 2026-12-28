@@ -98,6 +98,7 @@ const MIGRATIONS = [
   "009_invite_ids.sql",
   "010_outbox_subject.sql",
   "011_identity_checks.sql",
+  "012_outbox_published_index.sql",
 ];
 
 describe("migrations", () => {
@@ -946,6 +947,22 @@ describe("outbox", () => {
 
     const { rows } = await pool.query<{ id: string; published_at: Date | null }>("SELECT id, published_at FROM shared.outbox");
     expect(rows).toEqual([{ id: message(3).id, published_at: null }]);
+  });
+
+  it("finds the rows of a purge and of the limit on role changes through an index, however many there are", async () => {
+    await pool.query(
+      `INSERT INTO shared.outbox (id, aggregate_id, subject, type, payload, created_at, published_at)
+       SELECT gen_random_uuid(), 'a', 'chance.tenants.Probe.' || n % 50, 'probe', '{}', $1::timestamptz + n * interval '1 s', $1::timestamptz + n * interval '1 s'
+         FROM generate_series(1, 5000) AS n`,
+      [NOW],
+    );
+    await pool.query("ANALYZE shared.outbox");
+    const planOf = async (statement: string, values: unknown[]) =>
+      (await pool.query<{ "QUERY PLAN": string }>(`EXPLAIN ${statement}`, values)).rows.map((row) => row["QUERY PLAN"]).join("\n");
+
+    const cutoff = new Date(NOW.getTime() + 60_000);
+    expect(await planOf("DELETE FROM shared.outbox WHERE published_at < $1", [cutoff])).toContain("outbox_published_idx");
+    expect(await planOf("SELECT count(*) FROM shared.outbox WHERE subject = $1 AND created_at > $2", ["chance.tenants.Probe.1", cutoff])).toContain("outbox_subject_idx");
   });
 
   it("is purged by the relay once the retention has passed", async () => {
