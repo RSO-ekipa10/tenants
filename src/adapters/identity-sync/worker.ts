@@ -1,4 +1,4 @@
-import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../usecases/errors.js";
+import { IdentityProviderRejected, IdentityProviderUnavailable, IdentityUserGone } from "../../usecases/errors.js";
 import type { Clock, IdentitySyncItem, IdentitySyncQueue, Logger } from "../../usecases/ports.js";
 
 /** What the worker runs for an item; ReconcileIdentity is the real one. */
@@ -46,7 +46,8 @@ export interface RunResult {
  * The loop that makes the identity provider follow the database (ADR-054). Each poll claims the due items, runs the
  * reconciler for each and completes it; a failure puts the item back with a backoff: doubling for an unavailable
  * provider (a warning), long and fixed for a provider that refused (an error with the status), so a missing permission
- * does not keep the provider busy.
+ * does not keep the provider busy. A user whose account is gone is no fault: the item is finished, and the daily check
+ * asks again.
  *
  * The claim leases the items, so two instances never work on one, and the items of a crashed instance come back when
  * the lease ends. The lease has to outlast a batch; the worker also starts no further item of a batch once the lease
@@ -65,6 +66,8 @@ export class IdentitySyncWorker {
   private readonly rejectedRetryMs: number;
   private readonly checkSpreadMs: number;
   private lastAskedMs: number | null = null;
+  /** When a person was last called for a refused key. */
+  private readonly calledMs = new Map<string, number>();
   private loop: Promise<void> | null = null;
   private stopping = false;
   private wakeUp: (() => void) | null = null;
@@ -105,6 +108,7 @@ export class IdentitySyncWorker {
       }
       try {
         await reconcile.execute(item);
+        this.calledMs.delete(item.key);
         if (!(await queue.completeIdentitySync(item))) await this.queueAgain(item);
         result.done += 1;
       } catch (error) {
@@ -134,9 +138,11 @@ export class IdentitySyncWorker {
   private async retryLater(item: IdentitySyncItem, error: unknown): Promise<void> {
     const { queue, clock, logger } = this.options;
     const unavailable = error instanceof IdentityProviderUnavailable;
-    if (item.routine && !unavailable) {
-      // Tomorrow's check asks again. Until then no change waits for it, and some refusals never end: a user who is gone.
-      logger.error({ key: item.key, err: error, status: error instanceof IdentityProviderRejected ? error.status : undefined }, "The daily check of an item failed");
+    const gone = error instanceof IdentityUserGone;
+    if (gone || (item.routine && !unavailable)) {
+      // Tomorrow's check asks again. Until then no change waits for it.
+      if (gone) logger.warn({ key: item.key }, "The account of a member is gone from the identity provider; the item is finished");
+      else logger.error({ key: item.key, err: error, status: error instanceof IdentityProviderRejected ? error.status : undefined }, "The daily check of an item failed");
       if (!(await queue.completeIdentitySync(item))) await this.queueAgain(item);
       return;
     }
@@ -145,12 +151,21 @@ export class IdentitySyncWorker {
     if (unavailable) {
       logger.warn(fields, "The identity provider is unavailable; the item will be tried again");
     } else if (error instanceof IdentityProviderRejected) {
-      logger.error({ needsPerson: true, ...fields, status: error.status }, "The identity provider refused the item; it is tried again slowly until the cause is fixed");
+      logger.error({ ...(this.callsPerson(item.key) && { needsPerson: true }), ...fields, status: error.status }, "The identity provider refused the item; it is tried again slowly until the cause is fixed");
     } else {
       logger.error(fields, "Reconciling the item failed; it is tried again slowly");
     }
     const message = error instanceof Error ? error.message : String(error);
     if (!(await queue.failIdentitySync(item, message, new Date(clock.now().getTime() + delayMs)))) await this.queueAgain(item);
+  }
+
+  /** Once a day for each key: one line is enough for the alert, which lasts as long. */
+  private callsPerson(key: string): boolean {
+    const now = this.options.clock.now().getTime();
+    const last = this.calledMs.get(key);
+    if (last !== undefined && now - last < CHECK_EVERY_MS) return false;
+    this.calledMs.set(key, now);
+    return true;
   }
 
   private async queueAgain(item: IdentitySyncItem): Promise<void> {

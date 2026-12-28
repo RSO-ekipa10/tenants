@@ -193,7 +193,9 @@ Keycloak's admin API as the realm's `tenants` service account, under the policy 
 
 Every call is idempotent, so running an item twice does no harm. A Keycloak outage therefore never fails a
 change: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
-every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself).
+every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself). Once a day
+such a line has `needsPerson: true`. A member whose account was deleted in Keycloak is no such case: nothing can be written
+for them, so the item is finished with a warning.
 `GET /v1/me` answers `identityPending: true` while the user's item is queued; until then a new token may lack the
 membership.
 

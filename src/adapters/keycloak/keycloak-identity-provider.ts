@@ -1,7 +1,7 @@
 import { ROLES, isRole } from "../../domain/role.js";
 import type { Role } from "../../domain/role.js";
 import type { TenantStatus } from "../../domain/tenant.js";
-import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../usecases/errors.js";
+import { IdentityProviderRejected, IdentityProviderUnavailable, IdentityUserGone } from "../../usecases/errors.js";
 import type { IdentityProvider } from "../../usecases/ports.js";
 import { ClientCredentialsToken } from "../http/client-credentials-token.js";
 import { StaleToken, UnexpectedStatus, isObject, mayPassSoon, parseJson, refusedAtOnce, resiliencePolicy, retryAfterMs } from "../http/resilience.js";
@@ -96,8 +96,9 @@ export class KeycloakIdentityProvider implements IdentityProvider {
   addMember(tenantId: string, userId: string): Promise<void> {
     return this.named("addMember", async () => {
       const organizationId = await this.organizationOf(tenantId);
-      // The body is the user id as a JSON string; 409: a member already.
-      await this.send("POST", `/organizations/${segment(organizationId)}/members`, { body: userId, accept: [409] });
+      // The body is the user id as a JSON string; 409: a member already; 404: no such user, as the organization was there.
+      const { status } = await this.send("POST", `/organizations/${segment(organizationId)}/members`, { body: userId, accept: [409, 404] });
+      if (status === 404) throw new IdentityUserGone();
     });
   }
 
@@ -186,6 +187,7 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     try {
       await work();
     } catch (error) {
+      if (error instanceof IdentityUserGone) throw error;
       const detail = error instanceof Error ? error.message : String(error);
       if (mayPassSoon(error) || refusedAtOnce(error)) {
         throw new IdentityProviderUnavailable(`Keycloak is unavailable for ${operation}: ${detail}`, { cause: error });

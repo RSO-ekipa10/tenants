@@ -227,6 +227,7 @@ export interface IdentityProvider {
    * its members can still read and withdraw, and the services refuse its changes themselves from TenantSuspended on.
    */
   ensureOrganization(tenantId: string, name: string, status: TenantStatus): Promise<void>;
+  /** Fails with IdentityUserGone when the provider does not know the user. */
   addMember(tenantId: string, userId: string): Promise<void>;
   /**
    * The user is in exactly one of the organization's two role groups, the one of `role` (token contract v2: the tenant

@@ -107,6 +107,34 @@ describe("IdentitySyncWorker", () => {
     expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: expect.objectContaining({ needsPerson: true, status: 403, retryInMs: 300_000 }) }));
   });
 
+  it("calls for a person once a day while an item is refused, also when an outage came first", async () => {
+    const clock = new TestClock();
+    const logger = new RecordingLogger();
+    const { queue } = oneItemQueue({ key: "tenant/t", kind: "tenant", target: "t", version: 3, leaseToken: 4, attempts: 5, routine: false });
+    const worker = new IdentitySyncWorker({ queue, reconcile: failing(new IdentityProviderRejected(403, "Forbidden")), clock, logger, pollMs: 5 });
+    const calls = () => logger.lines.filter((line) => line.level === "error").map((line) => (line.fields as { needsPerson?: boolean }).needsPerson ?? false);
+
+    await worker.runOnce();
+    clock.advanceMs(300_000);
+    await worker.runOnce();
+    clock.advanceMs(24 * 3_600_000 - 300_000);
+    await worker.runOnce();
+
+    expect(calls()).toEqual([true, false, true]);
+  });
+
+  it("finishes the change of a user whose account is gone, and calls nobody", async () => {
+    const { useCases, identity, identitySync, store, logger } = await withTenants(0);
+    identity.gone.add("founder");
+    await useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+
+    await expect(identitySync.runOnce()).resolves.toEqual({ claimed: 2, done: 1, failed: 1 });
+
+    expect(store.snapshot().identitySync).toEqual([]);
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", fields: { key: "member/founder" }, message: expect.stringContaining("account of a member is gone") }));
+    expect(logger.lines.filter((line) => line.level === "error")).toEqual([]);
+  });
+
   it("treats any other failure like a refusal", async () => {
     const clock = new TestClock();
     const logger = new RecordingLogger();
@@ -380,7 +408,6 @@ describe("the daily check of everything", () => {
     await expect(worker.runOnce()).resolves.toEqual({ claimed: 3, done: 0, failed: 3 });
     expect(store.snapshot().identitySync.map(({ attempts }) => attempts)).toEqual([1, 1, 1]);
     identity.available = true;
-    // As for a user who is no longer there: every five minutes from now on would not bring them back.
     identity.rejectWith = 404;
     clock.advanceMs(HOUR_MS);
     await expect(worker.runOnce()).resolves.toEqual({ claimed: 3, done: 0, failed: 3 });

@@ -5,12 +5,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { KeycloakIdentityProvider } from "../../src/adapters/keycloak/keycloak-identity-provider.js";
 import type { KeycloakSettings } from "../../src/adapters/keycloak/keycloak-identity-provider.js";
 import { loadConfig } from "../../src/config.js";
-import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
+import { IdentityProviderRejected, IdentityProviderUnavailable, IdentityUserGone } from "../../src/usecases/errors.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { caller, createCore } from "../support/harness.js";
 
 const T1 = "00000000-0000-7000-8000-000000000001";
 const T2 = "00000000-0000-7000-8000-000000000002";
+const DELETED_USER = "deleted-user";
 
 interface Organization {
   id: string;
@@ -164,6 +165,7 @@ class FakeKeycloak {
       }
       case "POST organizations/*/members": {
         const user = JSON.parse(body) as string;
+        if (user === DELETED_USER) return send(404);
         if (organization.members.has(user)) return send(409);
         organization.members.add(user);
         return send(201);
@@ -454,6 +456,15 @@ describe("KeycloakIdentityProvider", () => {
     expect(keycloak.rolesOf(first, "founder")).toEqual(["trader"]);
     expect(keycloak.rolesOf(second, "founder")).toEqual(["tenant-admin"]);
     expect(keycloak.rolesOf(first, "user-2")).toEqual(["tenant-admin"]);
+  });
+
+  it("tells a user it does not know from every other refusal", async () => {
+    const identity = provider();
+    await identity.ensureOrganization(T1, "Acme", "active");
+
+    await expect(identity.addMember(T1, DELETED_USER)).rejects.toBeInstanceOf(IdentityUserGone);
+    keycloak.failures = [403];
+    await expect(identity.addMember(T1, "user-1")).rejects.not.toBeInstanceOf(IdentityUserGone);
   });
 
   it("retries a 503 and a 429 and then succeeds", async () => {
