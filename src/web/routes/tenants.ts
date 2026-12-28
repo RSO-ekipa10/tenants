@@ -100,7 +100,7 @@ export function registerTenantRoutes(app: FastifyInstance, useCases: UseCases, a
     },
   );
 
-  // The gateway routes these with the other /v1/tenants/{id} paths, so the platform-admin check is here.
+  // The gateway lets only a platform admin through too, by the path; this check does not depend on how it is spelled.
   app.post<{ Params: { id: string }; Body: { reason: string } }>(
     "/v1/tenants/:id/suspend",
     { schema: schemas.suspendTenant, onRequest: authenticate, preValidation: platformAdminHook },

@@ -219,8 +219,7 @@ paths:
       operationId: suspendTenant
       summary: Suspend a tenant
       description: |
-        Platform admin only (checked by the service: the gateway routes this path with the tenant's other paths). The
-        tenant is frozen: tenants refuses its invites, joins and role changes, markets and trading refuse its changes
+        Platform admin only (checked by the gateway and again by the service). The tenant is frozen: tenants refuses its invites, joins and role changes, markets and trading refuse its changes
         and orders (403 `tenant_suspended`), reads and withdrawals keep working. Its organization in the identity
         provider stays enabled, so the members' tokens keep naming it, and is marked suspended afterwards. The status,
         the event TenantSuspended (with the next `statusVersion`) and the identity-sync item are stored in one
