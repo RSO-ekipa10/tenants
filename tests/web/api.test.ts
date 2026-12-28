@@ -185,6 +185,19 @@ describe("creating and listing tenants", () => {
     expect(h.store.snapshot().tenants.some((tenant) => tenant.slug === "bad-name")).toBe(false);
   });
 
+  it.each([
+    ["/v1/tenants", { name: "Acme", slug: false }, "slug"],
+    ["/v1/tenants", { name: 2026, slug: "acme-2026" }, "name"],
+    ["/v1/tenants", { name: ["Acme"], slug: "acme-list" }, "name"],
+    ["/v1/invites/accept", { code: 1234567890123456 }, "code"],
+  ])("answers 400 for a %s body with a value of another type, and converts none", async (path, body, field) => {
+    const before = h.store.snapshot().tenants.length;
+    const refused = await call("POST", path, { token: CREATOR, body });
+    expect(refused).toMatchObject({ status: 400, body: { code: "validation_failed", errors: [{ field }] } });
+    expectContract(path, "post", refused);
+    expect(h.store.snapshot().tenants).toHaveLength(before);
+  });
+
   it("answers 400 naming every invalid field, whether the schema or the domain finds it", async () => {
     const bySchema = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "", slug: "Bad Slug", extra: 1 } });
     expect(bySchema).toMatchObject({ status: 400, body: { code: "validation_failed" } });
