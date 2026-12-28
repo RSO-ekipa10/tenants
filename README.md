@@ -437,8 +437,8 @@ service of the platform.
   own.
 - **No span** for the probes, for `/metrics` and for the polls of the background loops.
 - **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
-  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. The NetworkPolicy limits only who comes in, so sending needs no rule here;
-  the store may need one that lets this namespace in.
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. With it, the NetworkPolicy opens the way to its port in the namespace
+  `networkPolicy.egress.tracesNamespace` (`monitoring`); the store may need a rule that lets this namespace in.
 
 ## Shutdown
 
@@ -540,6 +540,11 @@ An update begins with a canary (`templates/canary.yaml`, ADR-075; `deployments` 
 share of the real requests for a minute. A judge beside the service repeats the smoke test and counts the answers with 5xx.
 Only then does the Deployment get the version; when the canary fails, it stays as it was. A Pod whose smoke test fails from
 the start gets no request at all, since the Service sends them only to Pods whose containers are all ready.
+
+In `prod` a NetworkPolicy closes the Pods in both directions. In come the gateway, Prometheus and the smoke test; out go
+calls to PostgreSQL, NATS, `identity` and `markets`, traces, and questions to the cluster's DNS. Everything else is shut, the
+internet and the metadata address of the node included, so whoever took over a Pod could not call out. A service that
+tenants is to call from now on needs its line in `networkPolicy.egress.apps`.
 
 `AUTH_ISSUER` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>/realms/chance`
 from the organization variable `PUBLIC_HOST`, the one public host name all services share. A version without it stops

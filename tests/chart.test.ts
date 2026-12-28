@@ -19,7 +19,7 @@ interface Values {
   env: Record<string, string>;
   runtime: { LOG_LEVEL: string };
   probes: Record<string, { periodSeconds: number; timeoutSeconds?: number }>;
-  networkPolicy: { enabled: boolean; metrics: { namespace: string } };
+  networkPolicy: { enabled: boolean; metrics: { namespace: string }; egress: { apps: Record<string, number>; tracesNamespace: string } };
 }
 
 interface ObjectSchema {
@@ -35,8 +35,10 @@ const deployment = file("templates/deployment.yaml");
 const configmap = file("templates/configmap.yaml");
 const policy = file("templates/networkpolicy.yaml");
 
+const [incoming = "", outgoing = ""] = policy.split(/^ {2}egress:\n/m);
+
 /** The ingress rules of the policy template, each from its "- from:" to the next. */
-const rules = policy.split(/^ {4}- from:\n/m).slice(1);
+const rules = incoming.split(/^ {4}- from:\n/m).slice(1);
 const ruleOf = (port: string): string => rules.find((rule) => new RegExp(`^ {8}- port: ${port}$`, "m").test(rule)) ?? "";
 
 describe("the metrics port of the Pod", () => {
@@ -130,8 +132,30 @@ describe("the readiness probe", () => {
 });
 
 describe("the NetworkPolicy", () => {
-  it("limits who comes in and not where the service goes, so the traces need no rule", () => {
-    expect(policy).toMatch(/^ {2}policyTypes: \["Ingress"\]$/m);
+  it("limits who comes in and where the service goes", () => {
+    expect(policy).toMatch(/^ {2}policyTypes: \["Ingress", "Egress"\]$/m);
+  });
+
+  it("lets the service reach what its settings name, each on its port", () => {
+    const { apps } = values.networkPolicy.egress;
+    // The database's address is in the Secret; the others are the hosts of the settings.
+    const named = ["NATS_URL", "KEYCLOAK_URL", "AUTH_JWKS_URL", "MARKETS_BASE_URL"].map((key) => new URL(values.env[key] ?? ""));
+    expect(apps).toEqual({ postgres: 5432, ...Object.fromEntries(named.map(({ hostname, port }) => [hostname, Number(port)])) });
+    expect(outgoing).toContain("app.kubernetes.io/name: {{ $app | quote }}");
+    expect(outgoing).toContain("- port: {{ $port }}");
+  });
+
+  it("lets it look up names, and send traces to the port of tracing.endpoint only when there is one", () => {
+    expect(outgoing.match(/port: 53$/gm)).toHaveLength(2);
+    const traces = /\{\{- with \.Values\.tracing\.endpoint \}\}\n([\s\S]*?)\{\{- end \}\}/.exec(outgoing)?.[1] ?? "";
+    expect(traces).toContain("kubernetes.io/metadata.name: {{ $.Values.networkPolicy.egress.tracesNamespace | quote }}");
+    expect(traces).toContain('- port: {{ include "tenants.portOf" . }}');
+    expect(values.networkPolicy.egress.tracesNamespace).toBe("monitoring");
+  });
+
+  it("leaves the smoke test alone, which has the labels of the service and has to reach it", () => {
+    expect(incoming).toMatch(/matchExpressions:\n +- key: app\.kubernetes\.io\/component\n +operator: NotIn\n +values: \[smoke-test\]\n/);
+    expect(file("templates/tests/smoke-test.yaml")).toContain("app.kubernetes.io/component: smoke-test");
   });
 
   it("is off by default, and names monitoring as the namespace that scrapes", () => {
