@@ -150,7 +150,7 @@ export async function insertBareTenant(core: { store: Store; clock: Clock; ids: 
 /** Far above what any test creates; the tests of the limits set their own. */
 export const TEST_LIMITS: TenantCreationLimits = { perUserMax: 100, perHourMax: 10_000, open: true };
 
-/** Role changes per organization and hour, as in production. */
+/** Role changes per organization and day, as in production. */
 export const TEST_ROLE_CHANGES = 100;
 
 export const caller = (userId = "admin-1", request = 1): Caller => ({

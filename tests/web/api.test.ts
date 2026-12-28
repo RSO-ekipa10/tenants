@@ -375,7 +375,7 @@ describe("limits on creating tenants", () => {
 });
 
 describe("the limit on role changes", () => {
-  it("answers 429 role_change_busy with Retry-After once the organization's hour is used up", async () => {
+  it("answers 429 role_change_busy with Retry-After once the organization's day is used up", async () => {
     const own = await createHarness();
     const { tenant } = await own.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
     const invite = await own.useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
@@ -389,7 +389,7 @@ describe("the limit on role changes", () => {
     await own.app.close();
 
     expect(refused.statusCode).toBe(429);
-    expect(refused.headers["retry-after"]).toBe("3600");
+    expect(refused.headers["retry-after"]).toBe("86400");
     expect(refused.json()).toMatchObject({ code: "role_change_busy" });
     expect(responseErrors("/v1/tenants/{id}/members/{userId}/role", "put", 429, refused.json())).toEqual([]);
   });

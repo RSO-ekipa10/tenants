@@ -157,7 +157,7 @@ async function main(): Promise<void> {
       revokeInvite: new RevokeInvite(deps),
       acceptInvite: new AcceptInvite(deps),
       listMembers: new ListMembers(store),
-      changeMemberRole: new ChangeMemberRole(deps, config.roleChangesPerHourMax),
+      changeMemberRole: new ChangeMemberRole(deps, config.roleChangesPerDayMax),
       shareJoin: new ShareJoin(deps, admission, flags),
     },
     auth: {

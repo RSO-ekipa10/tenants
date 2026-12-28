@@ -614,12 +614,12 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '429':
           description: |
-            Many roles were changed in this organization in the last hour (code `role_change_busy`; only for the role
+            Many roles were changed in this organization in the last day (code `role_change_busy`; only for the role
             `tenant-admin`, taking it away always works), or the organization of the token has its share of the requests in
             progress already (code `tenant_busy`)
           headers:
             Retry-After:
-              description: Seconds until the hour's oldest change leaves the window, or until a place may be free
+              description: Seconds until the day's oldest change leaves the window, or until a place may be free
               schema:
                 type: integer
           content:
@@ -632,7 +632,7 @@ paths:
                     type: urn:chance:problem:role-change-busy
                     title: Too Many Requests
                     status: 429
-                    detail: Many roles were changed in this organization in the last hour; try again later
+                    detail: Many roles were changed in this organization in the last day; try again later
                     instance: /v1/tenants/0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11/members/8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968/role
                     code: role_change_busy
                 tenant_busy:

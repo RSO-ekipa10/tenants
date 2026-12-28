@@ -69,11 +69,12 @@ Status codes worth knowing:
   `404 invite_not_found` like one that never existed, also to a member who accepts again.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
-- `429 role_change_busy` with `Retry-After`: the organization has used up its `ROLE_CHANGES_PER_HOUR_MAX` role changes of
-  the last hour (100). Each is an event that the broker and the audit log keep, so switching one role back and forth could
-  fill both. They are counted by their events in the outbox, in the transaction of the change; setting the role a member
-  already has counts for nothing. Only making somebody an admin is refused. Taking the role away always works, or one admin
-  could use the hour up and could not be removed.
+- `429 role_change_busy` with `Retry-After`: the organization has used up its `ROLE_CHANGES_PER_DAY_MAX` role changes of
+  the last 24 hours (100). Each is an event of about 830 bytes that the broker keeps for 30 days and the audit log for good.
+  A limit per hour would not do: 100 an hour in the three organizations of one user fill the stream of all organizations in
+  three weeks, 100 a day take 2 % of it. They are counted by their events in the outbox, in the transaction of the change;
+  setting the role a member already has counts for nothing. Only making somebody an admin is refused. Taking the role away
+  always works, or one admin could use the day up and could not be removed.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
   `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion. Nor can a
   code they made earlier: the demotion also revokes their admin invites that still had uses left.
@@ -272,7 +273,7 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 | `TENANTS_PER_USER_MAX` | `3` | no | Tenants one user may create, whatever their status (1 to 100) |
 | `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
 | `TENANT_CREATION` | `open` | no | `closed` pauses creating tenants |
-| `ROLE_CHANGES_PER_HOUR_MAX` | `100` | no | Role changes of one organization in the last hour (1 to 10000) |
+| `ROLE_CHANGES_PER_DAY_MAX` | `100` | no | Role changes of one organization in the last 24 hours (1 to 10000) |
 | `RUNTIME_CONFIG_DIR` | none | no | The mounted directory of `runtime.json` (the log level) and `flags.json` (see "Feature flags"); the chart sets it. Without it the level stays that of the start and every flag keeps its default |
 | `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the files are read besides the watch (1000 to 3600000) |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |

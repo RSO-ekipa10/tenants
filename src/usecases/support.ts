@@ -26,12 +26,15 @@ export const alreadyMember = (): Conflict => new Conflict("already_member", "The
 export const tenantNotFound = (): NotFound => new NotFound("tenant_not_found", "Tenant not found");
 export const memberNotFound = (): NotFound => new NotFound("member_not_found", "Member not found");
 
-const HOUR_MS = 3_600_000;
-export const hourBefore = (now: Date): Date => new Date(now.getTime() - HOUR_MS);
+export const HOUR_MS = 3_600_000;
+export const DAY_MS = 24 * HOUR_MS;
 
-/** Until the oldest of the last hour's changes no longer counts: what a caller over a limit per hour is asked to wait. */
-export const secondsUntilFree = (oldest: Date | null, now: Date): number =>
-  Math.max(1, Math.ceil(((oldest ?? now).getTime() + HOUR_MS - now.getTime()) / 1000));
+/** Where the time begins that a limit counts. */
+export const windowStart = (windowMs: number, now: Date): Date => new Date(now.getTime() - windowMs);
+
+/** Until the oldest of what a limit has counted no longer counts: what a caller over it is asked to wait. */
+export const secondsUntilFree = (oldest: Date | null, windowMs: number, now: Date): number =>
+  Math.max(1, Math.ceil(((oldest ?? now).getTime() + windowMs - now.getTime()) / 1000));
 
 /**
  * The caller is tenant admin of the tenant by the membership row as it is now. The token's role, checked first at the

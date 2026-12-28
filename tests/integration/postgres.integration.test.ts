@@ -757,7 +757,7 @@ describe("use cases over PostgreSQL", () => {
     ]);
   });
 
-  it("make only as many admins as the hour has left, also at the same moment, and count each organization alone", async () => {
+  it("make only as many admins as the day has left, also at the same moment, and count each organization alone", async () => {
     const deps = depsOver(store);
     const { tenant } = await acmeWithAdmins(deps, "admin-a", "admin-b", "admin-c", "admin-d");
     const { tenant: other } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("admin-a") });
@@ -770,9 +770,9 @@ describe("use cases over PostgreSQL", () => {
     const settled = await all("tenant-admin");
 
     expect(settled.map(({ status }) => status).sort()).toEqual(["fulfilled", "fulfilled", "rejected"]);
-    expect(settled.find(({ status }) => status === "rejected")).toMatchObject({ reason: { code: "role_change_busy", retryAfterSeconds: 3600 } });
+    expect(settled.find(({ status }) => status === "rejected")).toMatchObject({ reason: { code: "role_change_busy", retryAfterSeconds: 86_400 } });
     const { outbox } = store.repositories;
-    const since = new Date(deps.clock.now().getTime() - 3_600_000);
+    const since = new Date(deps.clock.now().getTime() - 86_400_000);
     expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${tenant.id}`, since)).toEqual({ count: 5, oldest: deps.clock.now() });
     expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${tenant.id}`, deps.clock.now())).toEqual({ count: 0, oldest: null });
     expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${other.id}`, since)).toEqual({ count: 0, oldest: null });
