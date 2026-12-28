@@ -1169,6 +1169,29 @@ describe("identity-sync queue", () => {
     expect(await rowOf("member/user-1")).toMatchObject({ version: "2" });
   });
 
+  it("free a key whose change commits while the worker finishes it, so that the next poll has it", async () => {
+    await enqueue("user-1");
+    const claimed = await claimOne();
+    let commit = (): void => undefined;
+    const untilCommit = new Promise<void>((resolve) => (commit = resolve));
+    let written = (): void => undefined;
+    const untilWritten = new Promise<void>((resolve) => (written = resolve));
+    const change = store.transaction(async (r) => {
+      await r.identitySync.enqueue("member", "user-1", NOW);
+      written();
+      await untilCommit;
+    });
+    await untilWritten;
+
+    const finished = store.completeIdentitySync(claimed);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    commit();
+    await change;
+
+    await expect(finished).resolves.toBe(true);
+    expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: null });
+  });
+
   it("take every tenant and user once a day, from one of the instances that ask, spread over the time given", async () => {
     const deps = depsOver(store);
     const { tenant } = await acmeWithAdmins(deps, "founder", "user-1", "user-2");

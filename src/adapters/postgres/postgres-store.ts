@@ -459,14 +459,12 @@ export class PostgresStore implements Store {
 
   async completeIdentitySync({ key, version, leaseToken }: IdentitySyncClaim): Promise<boolean> {
     // The row goes only with the version that was worked on. A newer version stays and loses the lease, so the next
-    // poll takes it at once rather than after the lease. (Both parts of the statement see the row as it was before.)
-    const { rowCount } = await this.pool.query(
-      `WITH finished AS (DELETE FROM shared.identity_sync WHERE key = $1 AND lease_token = $3 AND version = $2 RETURNING key),
-            released AS (UPDATE shared.identity_sync SET lease_until = NULL WHERE key = $1 AND lease_token = $3 AND version <> $2 RETURNING key)
-       SELECT key FROM finished UNION ALL SELECT key FROM released`,
-      [key, version, leaseToken],
-    );
-    return (rowCount ?? 0) > 0;
+    // poll takes it at once rather than after the lease. Two statements: the first may have waited for a change that was
+    // about to commit, and in one statement the second part would still see the row as it was before that change.
+    const finished = await this.pool.query("DELETE FROM shared.identity_sync WHERE key = $1 AND lease_token = $3 AND version = $2", [key, version, leaseToken]);
+    if (finished.rowCount) return true;
+    const released = await this.pool.query("UPDATE shared.identity_sync SET lease_until = NULL WHERE key = $1 AND lease_token = $2", [key, leaseToken]);
+    return (released.rowCount ?? 0) > 0;
   }
 
   async failIdentitySync({ key, version, leaseToken }: IdentitySyncClaim, error: string, retryAt: Date): Promise<boolean> {
