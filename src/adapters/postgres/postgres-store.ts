@@ -313,6 +313,15 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
         // invite_codes_uses_range refuses a use beyond max_uses.
         await scoped({ code: codeHash }, (own) => own.query("UPDATE shared.invite_codes SET uses = uses + 1 WHERE code_hash = $1", [codeHash]));
       },
+      async revokeAdminInvitesOf(tenantId, createdBy, now) {
+        await scoped({ tenant: tenantId }, (own) =>
+          own.query(
+            `DELETE FROM shared.invite_codes
+              WHERE tenant_id = $1 AND created_by = $2 AND role = 'tenant-admin' AND uses < max_uses AND expires_at > $3`,
+            [tenantId, createdBy, now],
+          ),
+        );
+      },
       async purgeExpired(olderThan) {
         // No index on expires_at: with this purge the table holds the codes of two months at most. No row refers to one.
         const { rowCount } = await scoped("platform", (all) => all.query("DELETE FROM shared.invite_codes WHERE expires_at < $1", [olderThan]));

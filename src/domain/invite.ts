@@ -50,6 +50,9 @@ export function newInvite(input: {
   };
 }
 
+/** Whether the invite still lets somebody in. */
+export const isInviteOpen = (invite: InviteCode, now: Date): boolean => now.getTime() < invite.expiresAt.getTime() && invite.uses < invite.maxUses;
+
 /** Refuses an invite that has expired (its expiry instant included) or has no use left. */
 export function assertInviteUsable(invite: InviteCode, now: Date): void {
   if (now.getTime() >= invite.expiresAt.getTime()) throw new DomainError("invite_expired", "The invite has expired");

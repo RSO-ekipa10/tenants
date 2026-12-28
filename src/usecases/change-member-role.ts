@@ -22,6 +22,7 @@ export interface ChangeMemberRoleInput {
  * unchanged, how many admins there are, and the oldRole of the event. Two changes that come together therefore apply
  * one on top of the other, so a demotion sent twice is a no-op the second time, two admins who demote each other at
  * once cannot both succeed, and a demoted admin cannot undo the demotion with the role an older token still carries.
+ * Nor with a code made earlier: their open admin invites go in the same transaction.
  */
 export class ChangeMemberRole {
   constructor(private readonly deps: UseCaseDeps) {}
@@ -29,7 +30,7 @@ export class ChangeMemberRole {
   execute(input: ChangeMemberRoleInput): Promise<Membership> {
     const { tenantId, userId, role, caller } = input;
 
-    return this.deps.store.transaction(async ({ tenants, memberships, outbox, identitySync }) => {
+    return this.deps.store.transaction(async ({ tenants, memberships, invites, outbox, identitySync }) => {
       // An unknown tenant looks like an unknown member: the path names a member.
       const tenant = await tenants.findById(tenantId, { lock: true });
       if (tenant === null) throw memberNotFound();
@@ -47,6 +48,7 @@ export class ChangeMemberRole {
       const change = { tenantId, userId, oldRole: member.role, newRole: role, changedBy: caller.userId, changedAt: now };
       const event = memberRoleChangedEvent(change, eventContext(this.deps, caller, now));
       const updated = await memberships.updateRole(tenantId, userId, role, now);
+      if (member.role === "tenant-admin") await invites.revokeAdminInvitesOf(tenantId, userId, now);
       await outbox.add(outboxMessage("MemberRoleChanged", event, userId, now));
       // The new role group in the identity provider follows from the worker; tokens show it after their next refresh.
       await identitySync.enqueue("member", userId, now);

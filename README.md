@@ -62,12 +62,13 @@ Status codes worth knowing:
   last question before the join, so a link that would not let the caller in anyway says why instead. Who is a member
   already gets the membership back whatever the flag says.
 - `410 invite_expired` or `410 invite_used_up` when accepting an invite: the code was right but is of no use any more, so
-  ask for a new one. 30 days after its expiry an invite is deleted, and its code answers `404 invite_not_found` like one
-  that never existed, also to a member who accepts again.
+  ask for a new one. 30 days after its expiry an invite is deleted, a revoked one at once, and its code answers
+  `404 invite_not_found` like one that never existed, also to a member who accepts again.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
-  `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion.
+  `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion. Nor can a
+  code they made earlier: the demotion also revokes their admin invites that still had uses left.
 - `413 payload_too_large` for a body over 16 KiB, `415 unsupported_media_type` for a body in a media type the service
   does not read (it reads JSON).
 - `403 email_not_verified`, `409 tenant_limit_reached` (with `limit`), `429 tenant_creation_busy` and

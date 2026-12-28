@@ -649,6 +649,50 @@ describe("use cases over PostgreSQL", () => {
     await expect(new ListMembers(store).execute({ tenantId: tenant.id, callerId: "admin-a" })).resolves.toMatchObject({ items: [{ userId: "admin-a" }, { userId: "admin-b", role: "trader" }] });
   });
 
+  it("take a demoted admin's open admin invites with the role, and none that is used up, expired, for traders or someone else's", async () => {
+    const deps = depsOver(store);
+    const { tenant, change } = await acmeWithAdmins(deps, "admin-a", "admin-b");
+    await insertTenant(T2, "other");
+    await pool.query("TRUNCATE shared.invite_codes");
+    const insert = async (name: string, invite: Partial<Parameters<typeof newInvite>[0]> = {}, uses = 0) => {
+      const row = newInvite({ code: name, tenantId: tenant.id, role: "tenant-admin", maxUses: 2, expiresInHours: 24, createdBy: "admin-b", now: deps.clock.now(), ...invite });
+      await store.repositories.invites.insert({ ...row, uses });
+    };
+    await insert("open");
+    await insert("begun", {}, 1);
+    await insert("used-up", {}, 2);
+    await insert("expired", { now: new Date(deps.clock.now().getTime() - 24 * 3_600_000) });
+    await insert("for-traders", { role: "trader" });
+    await insert("of-admin-a", { createdBy: "admin-a" });
+    await insert("elsewhere", { tenantId: T2 });
+
+    await change.execute({ tenantId: tenant.id, userId: "admin-b", role: "trader", caller: caller("admin-a") });
+
+    const left = new Set((await pool.query<{ code_hash: string }>("SELECT code_hash FROM shared.invite_codes")).rows.map((row) => row.code_hash));
+    expect(["open", "begun", "used-up", "expired", "for-traders", "of-admin-a", "elsewhere"].filter((name) => left.has(hashInviteCode(name)))).toEqual([
+      "used-up",
+      "expired",
+      "for-traders",
+      "of-admin-a",
+      "elsewhere",
+    ]);
+  });
+
+  it("let a join and the demotion of the invite's maker at the same moment end one after the other", async () => {
+    const deps = depsOver(store);
+    const { tenant, change } = await acmeWithAdmins(deps, "admin-a", "admin-b");
+    for (let round = 1; round <= 10; round += 1) {
+      const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 5, expiresInHours: 1, caller: caller("admin-b") });
+      const [join, demotion] = await Promise.allSettled([
+        new AcceptInvite(deps).execute({ code: invite.code, caller: caller(`user-${round}`) }),
+        change.execute({ tenantId: tenant.id, userId: "admin-b", role: "trader", caller: caller("admin-a") }),
+      ]);
+      expect(demotion.status).toBe("fulfilled");
+      if (join.status === "rejected") expect(join.reason).toMatchObject({ code: "invite_not_found" });
+      await change.execute({ tenantId: tenant.id, userId: "admin-b", role: "tenant-admin", caller: caller("admin-a") });
+    }
+  });
+
   it("apply the same demotion sent twice at once one time, with one event", async () => {
     const { tenant, change } = await acmeWithAdmins(depsOver(store), "admin-a", "admin-b", "admin-c");
     await pool.query("TRUNCATE shared.outbox");

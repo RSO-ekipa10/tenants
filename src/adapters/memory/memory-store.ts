@@ -1,3 +1,4 @@
+import { isInviteOpen } from "../../domain/invite.js";
 import type { InviteCode } from "../../domain/invite.js";
 import type { Membership } from "../../domain/membership.js";
 import type { Tenant } from "../../domain/tenant.js";
@@ -154,6 +155,13 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         // As the check constraint uses <= max_uses would in the database.
         if (invite.uses >= invite.maxUses) return Promise.reject(new Error("invite uses would exceed max_uses"));
         rows[index] = { ...invite, uses: invite.uses + 1 };
+        return done(undefined);
+      },
+      revokeAdminInvitesOf(tenantId, createdBy, now) {
+        keepOnly(
+          state().invites,
+          (invite) => invite.tenantId !== tenantId || invite.createdBy !== createdBy || invite.role !== "tenant-admin" || !isInviteOpen(invite, now),
+        );
         return done(undefined);
       },
       purgeExpired: (olderThan) => done(keepOnly(state().invites, (invite) => invite.expiresAt >= olderThan)),
