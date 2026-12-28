@@ -53,6 +53,7 @@ afterAll(async () => {
 beforeEach(async () => {
   // RESTART IDENTITY: the identity-sync versions start at 1 in every test.
   await pool.query("TRUNCATE shared.outbox, shared.invite_codes, shared.memberships, shared.tenants, shared.identity_sync RESTART IDENTITY");
+  await pool.query("UPDATE shared.identity_checks SET queued_at = '-infinity'");
 });
 
 const NOW = new Date("2026-11-01T10:00:00.000Z");
@@ -96,6 +97,7 @@ const MIGRATIONS = [
   "008_identity_sync_fencing.sql",
   "009_invite_ids.sql",
   "010_outbox_subject.sql",
+  "011_identity_checks.sql",
 ];
 
 describe("migrations", () => {
@@ -197,6 +199,12 @@ describe("migrations", () => {
       await migrateWith(MIGRATIONS.slice(0, MIGRATIONS.indexOf("008_identity_sync_fencing.sql")));
       // The statements of that version.
       const before = {
+        enqueue: (user: string) =>
+          probe.query(
+            `INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at) VALUES ('member/' || $1, 'member', $1, $2, $2, $2)
+             ON CONFLICT (key) DO UPDATE SET version = EXCLUDED.version, due_at = EXCLUDED.due_at, attempts = 0, last_error = NULL, updated_at = EXCLUDED.updated_at`,
+            [user, NOW],
+          ),
         claim: (leaseUntil: Date, now: Date) =>
           probe.query(
             `UPDATE shared.identity_sync SET lease_until = $3
@@ -216,12 +224,13 @@ describe("migrations", () => {
       const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
       const row = async (user: string) => (await probe.query("SELECT version, lease_until, lease_token, attempts FROM shared.identity_sync WHERE target = $1", [user])).rows[0] as unknown;
 
-      await enqueue("claimed-before");
+      await before.enqueue("claimed-before");
       await before.claim(at(2), NOW);
       await expect(migrateWith(["008_identity_sync_fencing.sql"])).resolves.toEqual(["008_identity_sync_fencing.sql"]);
       expect(await row("claimed-before")).toEqual({ version: "1", lease_until: at(2), lease_token: null, attempts: 0 });
       await before.complete("member/claimed-before", 1);
       expect(await row("claimed-before")).toBeUndefined();
+      await migrateWith(MIGRATIONS.slice(MIGRATIONS.indexOf("008_identity_sync_fencing.sql") + 1));
 
       // Claimed by the new version, which is slow, and then by the one before.
       await enqueue("user-1");
@@ -236,6 +245,18 @@ describe("migrations", () => {
 
       await before.complete("member/user-1", 2);
       expect(await row("user-1")).toBeUndefined();
+
+      // It takes what the daily check has queued like any other item, and queues a change over it.
+      await probe.query("INSERT INTO shared.tenants (id, name, slug, status, created_by, created_at) VALUES ($1, 'Acme', 'acme', 'active', 'a', now())", [T1]);
+      // The first of them comes a day after the update: until then both may run, and to it each such row is a change that waits.
+      const now = Date.now();
+      await expect(after.queueRoutineChecks(new Date(now - 86_400_000), new Date(now), 0)).resolves.toBe(0);
+      await probe.query("UPDATE shared.identity_checks SET queued_at = '-infinity'");
+      await expect(after.queueRoutineChecks(NOW, NOW, 0)).resolves.toBe(1);
+      expect((await before.claim(at(2), NOW)).rows).toEqual([expect.objectContaining({ key: `tenant/${T1}` })]);
+      await probe.query("UPDATE shared.identity_sync SET key = 'member/user-2', kind = 'member', target = 'user-2'");
+      await before.enqueue("user-2");
+      expect(await row("user-2")).toMatchObject({ lease_until: at(2), attempts: 0 });
     }));
 
   it("let the version before 009 go on issuing invites, and give its invites an id too", () =>
@@ -1035,7 +1056,7 @@ describe("identity-sync queue", () => {
   it("finish only the version that was worked on, and free a newer one at once", async () => {
     await enqueue("user-1");
     const claimed = await claimOne();
-    expect(claimed).toEqual({ key: "member/user-1", kind: "member", target: "user-1", version: 1, leaseToken: 1, attempts: 0 });
+    expect(claimed).toEqual({ key: "member/user-1", kind: "member", target: "user-1", version: 1, leaseToken: 1, attempts: 0, routine: false });
     await enqueue("user-1");
     expect(await rowOf("member/user-1")).toMatchObject({ version: "2", lease_until: LEASE });
 
@@ -1103,6 +1124,47 @@ describe("identity-sync queue", () => {
     await enqueue("user-1");
 
     expect(await rowOf("member/user-1")).toMatchObject({ version: "2" });
+  });
+
+  it("take every tenant and user once a day, from one of the instances that ask, spread over the time given", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await acmeWithAdmins(deps, "founder", "user-1", "user-2");
+    const { tenant: other } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("founder") });
+    await pool.query("DELETE FROM shared.identity_sync WHERE key <> 'member/user-2'");
+    const change = await rowOf("member/user-2");
+    const now = new Date(NOW.getTime() + 24 * 3_600_000);
+
+    // Through the service's own role, which row-level security binds.
+    const answers = await Promise.all([1, 2, 3].map(() => store.queueRoutineChecks(NOW, now, 6 * 3_600_000)));
+
+    expect(answers.sort()).toEqual([0, 0, 4]);
+    const { rows } = await pool.query<{ key: string; due_at: Date }>("SELECT key, due_at FROM shared.identity_sync WHERE routine ORDER BY key");
+    expect(rows.map(({ key }) => key)).toEqual(["member/founder", "member/user-1", ...[tenant.id, other.id].map((id) => `tenant/${id}`).sort()]);
+    const dueAfter = rows.map(({ due_at }) => due_at.getTime() - now.getTime());
+    expect(new Set(dueAfter).size).toBe(4);
+    expect(Math.min(...dueAfter)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...dueAfter)).toBeLessThanOrEqual(6 * 3_600_000);
+    // The change that waited already stays one.
+    expect(await rowOf("member/user-2")).toEqual(change);
+    await expect(store.isIdentitySyncPending("member/user-2")).resolves.toBe(true);
+    await expect(store.isIdentitySyncPending("member/user-1")).resolves.toBe(false);
+    // The next day finds the keys that are still queued and adds none.
+    await expect(store.queueRoutineChecks(now, new Date(now.getTime() + 24 * 3_600_000), 0)).resolves.toBe(0);
+  });
+
+  it("lets changes go before the routine checks, and makes a change of a check when one comes in", async () => {
+    await acmeWithAdmins(depsOver(store), "founder", "user-1");
+    await pool.query("DELETE FROM shared.identity_sync");
+    const later = new Date(NOW.getTime() + 60_000);
+    await store.queueRoutineChecks(NOW, NOW, 0);
+
+    await enqueue("user-1", later);
+    const claimed = await store.claimIdentitySync(10, new Date(later.getTime() + 60_000), later);
+
+    expect(claimed.filter(({ routine }) => !routine).map(({ key }) => key)).toEqual(["member/user-1"]);
+    expect(claimed).toHaveLength(3);
+    await pool.query("UPDATE shared.identity_sync SET lease_until = NULL");
+    await expect(claimOne(new Date(later.getTime() + 60_000), later)).resolves.toMatchObject({ key: "member/user-1", routine: false });
   });
 
   it("are worked off by the worker until the provider matches the database", async () => {

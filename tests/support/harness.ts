@@ -107,6 +107,7 @@ export const queueOf = (store: MemoryStore): IdentitySyncQueue => ({
   failIdentitySync: (claim, error, retryAt) => store.failIdentitySync(claim, error, retryAt),
   requeueIdentitySync: (item, now) => store.requeueIdentitySync(item, now),
   isIdentitySyncPending: (key) => store.isIdentitySyncPending(key),
+  queueRoutineChecks: (since, now, spreadMs) => store.queueRoutineChecks(since, now, spreadMs),
 });
 
 /** The work of every transaction runs, then the commit fails: the store's own rollback is what gets tested. */

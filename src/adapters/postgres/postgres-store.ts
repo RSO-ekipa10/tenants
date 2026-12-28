@@ -109,6 +109,7 @@ interface IdentitySyncDbRow {
   version: string;
   lease_token: string;
   attempts: number;
+  routine: boolean;
 }
 
 const toIdentitySyncItem = (row: IdentitySyncDbRow): IdentitySyncItem => ({
@@ -118,6 +119,7 @@ const toIdentitySyncItem = (row: IdentitySyncDbRow): IdentitySyncItem => ({
   version: Number(row.version),
   leaseToken: Number(row.lease_token),
   attempts: row.attempts,
+  routine: row.routine,
 });
 
 const toTenant = (row: TenantRow): Tenant => ({
@@ -402,6 +404,7 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
                  due_at = EXCLUDED.due_at,
                  attempts = 0,
                  last_error = NULL,
+                 routine = false,
                  updated_at = EXCLUDED.updated_at`,
           [identitySyncKey(kind, target), kind, target, now],
         );
@@ -433,10 +436,10 @@ export class PostgresStore implements Store {
           SET lease_until = $3
         WHERE key IN (SELECT key FROM shared.identity_sync
                        WHERE due_at <= $2 AND (lease_until IS NULL OR lease_until <= $2)
-                       ORDER BY due_at, key
+                       ORDER BY routine, due_at, key
                        LIMIT $1
                        FOR UPDATE SKIP LOCKED)
-       RETURNING key, kind, target, version, lease_token, attempts`,
+       RETURNING key, kind, target, version, lease_token, attempts, routine`,
       [limit, now, leaseUntil],
     );
     return rows.map(toIdentitySyncItem);
@@ -472,8 +475,25 @@ export class PostgresStore implements Store {
   }
 
   async isIdentitySyncPending(key: string): Promise<boolean> {
-    const { rowCount } = await this.pool.query("SELECT 1 FROM shared.identity_sync WHERE key = $1", [key]);
+    const { rowCount } = await this.pool.query("SELECT 1 FROM shared.identity_sync WHERE key = $1 AND NOT routine", [key]);
     return (rowCount ?? 0) > 0;
+  }
+
+  async queueRoutineChecks(since: Date, now: Date, spreadMs: number): Promise<number> {
+    // The row of identity_checks is the lock: a second instance waits for the first and then finds it moved on.
+    const { rowCount } = await scopedOver(this.pool)("platform", (all) =>
+      all.query(
+        `WITH turn AS (UPDATE shared.identity_checks SET queued_at = $2 WHERE queued_at <= $1 RETURNING queued_at),
+              everything AS (SELECT 'tenant' AS kind, id::text AS target FROM shared.tenants
+                             UNION ALL SELECT DISTINCT 'member', user_id FROM shared.memberships)
+         INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at, routine)
+         SELECT kind || '/' || target, kind, target, turn.queued_at + random() * $3::integer * interval '1 millisecond', turn.queued_at, turn.queued_at, true
+           FROM turn, everything
+         ON CONFLICT (key) DO NOTHING`,
+        [since, now, spreadMs],
+      ),
+    );
+    return rowCount ?? 0;
   }
 }
 

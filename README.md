@@ -190,6 +190,19 @@ every 5 min, logged as an error with the status, when it refuses (a missing perm
 `GET /v1/me` answers `identityPending: true` while the user's item is queued; until then a new token may lack the
 membership.
 
+Once a day everything goes into the queue, whether it changed or not: every tenant and every user with a membership. So
+what somebody changed in Keycloak by hand, or what a restore of its database took back, is put right although nothing
+changed here. One instance queues them (the table `identity_checks` holds the time of the last such day), each due at some
+moment of the next six hours. A check only reads as long as Keycloak is right. It waits behind every change, does not count as
+`identityPending`, and one that Keycloak refuses is logged as an error and left to the next day. It never removes a
+membership that only Keycloak has. After a restore of Keycloak's database, two statements check everything at once; the
+second one goes a minute after the first:
+
+```sql
+UPDATE shared.identity_checks SET queued_at = '-infinity';
+UPDATE shared.identity_sync SET due_at = now() WHERE routine;
+```
+
 The claim leases an item for two minutes, so with several replicas only one works on a key, and the items of an
 instance that died come back when the lease ends. A change that arrives while its key is being worked on gets a new
 version: finishing the old run does not remove it, so it is done next. Each claim also gets a new fencing token

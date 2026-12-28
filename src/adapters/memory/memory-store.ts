@@ -206,7 +206,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         const key = identitySyncKey(kind, target);
         const rows = state().identitySync;
         const index = rows.findIndex((row) => row.key === key);
-        const fresh = { version: nextVersion(), dueAt: now, attempts: 0, lastError: null, updatedAt: now };
+        const fresh = { version: nextVersion(), dueAt: now, attempts: 0, lastError: null, routine: false, updatedAt: now };
         const current = rows[index];
         // The lease of a queued row stays: the new version waits for the work in progress.
         if (current) rows[index] = { ...current, ...fresh };
@@ -228,6 +228,7 @@ export class MemoryStore implements Store {
   private state = emptyState();
   private lastVersion = 0;
   private lastLeaseToken = 0;
+  private checksQueuedAt: Date | null = null;
   private readonly nextVersion = (): number => (this.lastVersion += 1);
   // One transaction or queue call at a time; a transaction works on a copy that replaces the state only when it
   // succeeds, so a queue call in between would otherwise be overwritten by its commit.
@@ -247,13 +248,13 @@ export class MemoryStore implements Store {
     return this.inTurn(() => {
       const claimable = this.state.identitySync
         .filter((row) => row.dueAt <= now && (row.leaseUntil === null || row.leaseUntil <= now))
-        .sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime() || a.key.localeCompare(b.key))
+        .sort((a, b) => Number(a.routine) - Number(b.routine) || a.dueAt.getTime() - b.dueAt.getTime() || a.key.localeCompare(b.key))
         .slice(0, limit);
       return claimable.map((row) => {
         const leaseToken = (this.lastLeaseToken += 1);
         Object.assign(row, { leaseUntil, leaseToken });
-        const { key, kind, target, version, attempts } = row;
-        return { key, kind, target, version, leaseToken, attempts };
+        const { key, kind, target, version, attempts, routine } = row;
+        return { key, kind, target, version, leaseToken, attempts, routine };
       });
     });
   }
@@ -287,7 +288,28 @@ export class MemoryStore implements Store {
   }
 
   isIdentitySyncPending(key: string): Promise<boolean> {
-    return this.inTurn(() => this.state.identitySync.some((row) => row.key === key));
+    return this.inTurn(() => this.state.identitySync.some((row) => row.key === key && !row.routine));
+  }
+
+  queueRoutineChecks(since: Date, now: Date, spreadMs: number): Promise<number> {
+    return this.inTurn(() => {
+      if (this.checksQueuedAt !== null && this.checksQueuedAt > since) return 0;
+      this.checksQueuedAt = now;
+      const { tenants, memberships, identitySync } = this.state;
+      const everything = [
+        ...tenants.map(({ id }) => ({ kind: "tenant" as const, target: id })),
+        ...[...new Set(memberships.map(({ userId }) => userId))].map((userId) => ({ kind: "member" as const, target: userId })),
+      ];
+      const missing = everything
+        .map((item) => ({ ...item, key: identitySyncKey(item.kind, item.target) }))
+        .filter(({ key }) => !identitySync.some((row) => row.key === key));
+      for (const item of missing) {
+        const dueAt = new Date(now.getTime() + Math.random() * spreadMs);
+        const unclaimed = { leaseUntil: null, leaseToken: null, attempts: 0, lastError: null };
+        identitySync.push({ ...item, ...unclaimed, version: this.nextVersion(), dueAt, routine: true, createdAt: now, updatedAt: now });
+      }
+      return missing.length;
+    });
   }
 
   /** Runs after everything queued before it. */
