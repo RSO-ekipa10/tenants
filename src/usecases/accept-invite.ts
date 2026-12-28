@@ -21,8 +21,9 @@ const notFound = () => new NotFound("invite_not_found", "Invite not found");
 
 /**
  * A user joins the invite's tenant; members of other tenants too, one membership per tenant. The usual refusals are
- * answered before any transaction. The transaction locks the invite row, checks it again, adds the membership, counts
- * the use, writes MemberJoined and queues the user for the identity provider, which the worker updates afterwards.
+ * answered before any transaction. The transaction locks the tenant and then the invite row, checks both again, adds the
+ * membership, counts the use, writes MemberJoined and queues the user for the identity provider, which the worker
+ * updates afterwards. Tenant before invite, as everywhere: the other way round two transactions could wait for each other.
  */
 export class AcceptInvite {
   constructor(private readonly deps: UseCaseDeps) {}
@@ -45,9 +46,11 @@ export class AcceptInvite {
 
     try {
       return await store.transaction(async (repositories) => {
+        const current = await repositories.tenants.findById(invite.tenantId, { lock: true });
+        if (current) assertJoinable(current);
         const locked = await repositories.invites.findByHash(codeHash, { lock: true });
         if (!locked) throw notFound();
-        // Read under the lock, so the join times of one invite follow the commit order.
+        // Read under the locks, so the join times of one tenant follow the commit order.
         const now = clock.now();
         guardDomain(() => assertInviteUsable(locked, now));
         const membership = newMembership({ tenantId: locked.tenantId, userId, role: locked.role, now });

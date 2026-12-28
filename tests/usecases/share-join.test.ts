@@ -119,6 +119,22 @@ describe("ShareJoin", () => {
     expect(joinEvents(core.store.snapshot()).filter((row) => row.aggregateId === "ana")).toHaveLength(1);
   });
 
+  it("refuses a join that a suspension overtook between its first check and its transaction", async () => {
+    const core = await acmeWithLink();
+    let release = (): void => undefined;
+    const turn = new Promise<void>((resolve) => (release = resolve));
+    const overtaken = new ShareJoin({ ...core.deps, store: storeWaitingBeforeTransactions(core.store, turn) }, core.markets, core.flags);
+
+    const pending = overtaken.execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("ana") });
+    await new Promise((resolve) => setImmediate(resolve));
+    await core.useCases.suspendTenant.execute({ tenantId: core.tenant.id, reason: "Spam", caller: caller("platform-1") });
+    const before = core.store.snapshot();
+    release();
+
+    await expect(pending).rejects.toMatchObject({ kind: "forbidden", code: "tenant_suspended" });
+    expect(core.store.snapshot()).toEqual(before);
+  });
+
   it("fails as the store fails when it is no repeat, with nothing written", async () => {
     const core = await acmeWithLink();
     const failing = new ShareJoin({ ...core.deps, store: storeFailingAtCommit(core.store) }, core.markets, core.flags);

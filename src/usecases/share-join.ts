@@ -98,6 +98,9 @@ export class ShareJoin {
 
   private join(tenant: Tenant, marketId: string, caller: Caller): Promise<void> {
     return this.deps.store.transaction(async (repositories) => {
+      // The lock that suspensions take: one that committed since the first check is seen.
+      const current = await repositories.tenants.findById(tenant.id, { lock: true });
+      if (current !== null) assertJoinable(current);
       const now = this.deps.clock.now();
       const membership = newMembership({ tenantId: tenant.id, userId: caller.userId, role: SHARE_JOIN_ROLE, now });
       await repositories.memberships.insert(membership);

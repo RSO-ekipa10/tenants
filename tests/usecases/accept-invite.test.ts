@@ -68,6 +68,21 @@ describe("AcceptInvite", () => {
     expect(joins(state)[0]).toMatchObject({ createdAt: clock.now(), payload: { time: clock.now().toISOString() } });
   });
 
+  it("refuses a join that a suspension overtook between its first check and its transaction", async () => {
+    const core = await withInvite();
+    let letGo: () => void = () => undefined;
+    const accept = new AcceptInvite({ ...core.deps, store: storeWaitingBeforeTransactions(core.store, new Promise((resolve) => (letGo = resolve))) });
+
+    const pending = accept.execute({ code: core.invite.code, caller: caller("user-1") });
+    await new Promise((resolve) => setImmediate(resolve));
+    await core.useCases.suspendTenant.execute({ tenantId: core.tenant.id, reason: "Spam", caller: caller("platform-1") });
+    const before = core.store.snapshot();
+    letGo();
+
+    await expect(pending).rejects.toMatchObject({ kind: "forbidden", code: "tenant_suspended" });
+    expect(core.store.snapshot()).toEqual(before);
+  });
+
   it("answers a member of the tenant again without a new use or event", async () => {
     const { useCases, store, invite } = await withInvite({ maxUses: 5 });
     const first = await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") });

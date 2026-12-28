@@ -559,6 +559,35 @@ describe("use cases over PostgreSQL", () => {
     expect(await count("SELECT 1 FROM shared.outbox WHERE type = 'si.chance.tenants.MemberJoined.v1' AND aggregate_id = 'user-1'")).toBe(1);
   });
 
+  it("make both kinds of join wait for a suspension that holds the tenant row, and refuse them once it is committed", async () => {
+    const deps = depsOver(store);
+    const invite = await acmeInvite(deps);
+    const markets = new FakeMarkets();
+    markets.links.set(shareToken(1), { linkType: "everyone", tenantId: invite.tenantId, marketId: "018f3c1e-7a00-7000-8000-0000000000bb" });
+    let commit = (): void => undefined;
+    const untilCommit = new Promise<void>((resolve) => (commit = resolve));
+    let locked = (): void => undefined;
+    const untilLocked = new Promise<void>((resolve) => (locked = resolve));
+
+    const suspension = store.transaction(async (r) => {
+      const tenant = await r.tenants.findById(invite.tenantId, { lock: true });
+      if (tenant) await r.tenants.updateStatus({ ...tenant, status: "suspended", statusVersion: 1, suspendedAt: NOW, suspendedReason: "Spam" });
+      locked();
+      await untilCommit;
+    });
+    await untilLocked;
+    const joins = Promise.allSettled([
+      new AcceptInvite(deps).execute({ code: invite.code, caller: caller("user-1") }),
+      new ShareJoin(deps, markets, new TestFlags()).execute({ token: shareToken(1), email: null, emailVerified: false, caller: caller("user-2") }),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    commit();
+    await suspension;
+
+    for (const join of await joins) expect(join).toMatchObject({ status: "rejected", reason: { code: "tenant_suspended" } });
+    expect(await count("SELECT 1 FROM shared.memberships WHERE user_id <> 'founder'")).toBe(0);
+  });
+
   it("show the joined membership with its tenant to GetMe", async () => {
     const deps = depsOver(store);
     const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
