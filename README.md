@@ -358,6 +358,9 @@ and `:hidden` for any other part of a path that has 16 or more characters and is
 the code as well (`src/logger.ts`). A proxy in front writes its own access log: a code is safe from that one only in the
 body.
 
+`needsPerson: true` stands in the error line of a change that the identity provider refuses (a role missing at this service's
+client, say): it is tried again every five minutes, but until somebody repairs the cause the member's tokens stay as they are.
+
 ## Metrics
 
 The service counts and times its requests: rate, errors and duration of the HTTP API in the Prometheus text format.

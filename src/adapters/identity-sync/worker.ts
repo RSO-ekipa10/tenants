@@ -145,7 +145,7 @@ export class IdentitySyncWorker {
     if (unavailable) {
       logger.warn(fields, "The identity provider is unavailable; the item will be tried again");
     } else if (error instanceof IdentityProviderRejected) {
-      logger.error({ ...fields, status: error.status }, "The identity provider refused the item; it is tried again slowly until the cause is fixed");
+      logger.error({ needsPerson: true, ...fields, status: error.status }, "The identity provider refused the item; it is tried again slowly until the cause is fixed");
     } else {
       logger.error(fields, "Reconciling the item failed; it is tried again slowly");
     }

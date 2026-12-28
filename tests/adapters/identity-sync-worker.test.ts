@@ -104,7 +104,7 @@ describe("IdentitySyncWorker", () => {
 
     const later = new Date(clock.now().getTime() + 300_000);
     expect(failed.map((call) => call.retryAt)).toEqual([later, later]);
-    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: expect.objectContaining({ status: 403, retryInMs: 300_000 }) }));
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: expect.objectContaining({ needsPerson: true, status: 403, retryInMs: 300_000 }) }));
   });
 
   it("treats any other failure like a refusal", async () => {
