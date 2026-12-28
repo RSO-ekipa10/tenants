@@ -167,6 +167,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
             limit,
           ),
         ),
+      countSince: (tenantId, since) => done(madeSince(since, state().invites.filter((invite) => invite.tenantId === tenantId))),
       revoke(tenantId, id) {
         keepOnly(state().invites, (invite) => invite.tenantId !== tenantId || invite.id !== id);
         return done(undefined);

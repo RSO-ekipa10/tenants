@@ -152,7 +152,7 @@ async function main(): Promise<void> {
       reactivateTenant: new ReactivateTenant(deps),
       getMe: new GetMe(store),
       listMyOrganizations: new ListMyOrganizations(store),
-      createInvite: new CreateInvite(deps),
+      createInvite: new CreateInvite(deps, config.invitesPerHourMax),
       listInvites: new ListInvites(deps),
       revokeInvite: new RevokeInvite(deps),
       acceptInvite: new AcceptInvite(deps),

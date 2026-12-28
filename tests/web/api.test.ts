@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { responseErrors } from "../support/contracts.js";
-import { TEST_LIMITS, TEST_ROLE_CHANGES, caller, createHarness } from "../support/harness.js";
+import { TEST_INVITES, TEST_LIMITS, TEST_ROLE_CHANGES, caller, createHarness } from "../support/harness.js";
 import type { TokenOptions } from "../support/tokens.js";
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
@@ -371,6 +371,24 @@ describe("limits on creating tenants", () => {
     const refused = await post("u1", "first");
     expect(refused).toMatchObject({ status: 503, headers: { "retry-after": "300" }, body: { code: "tenant_creation_paused" } });
     expect(responseErrors("/v1/tenants", "post", refused.status, refused.body)).toEqual([]);
+  });
+});
+
+describe("the limit on invites", () => {
+  it("answers 429 invite_creation_busy with Retry-After once the organization's hour is used up", async () => {
+    const own = await createHarness();
+    const { tenant } = await own.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+    const headers = await own.bearer({ sub: "founder", roles: ["tenant-admin"], organization: [tenant.id] });
+    const create = () => own.app.inject({ method: "POST", url: `/v1/tenants/${tenant.id}/invites`, headers });
+    for (let n = 0; n < TEST_INVITES; n += 1) expect((await create()).statusCode).toBe(201);
+
+    const refused = await create();
+    await own.app.close();
+
+    expect(refused.statusCode).toBe(429);
+    expect(refused.headers["retry-after"]).toBe("3600");
+    expect(refused.json()).toMatchObject({ code: "invite_creation_busy" });
+    expect(responseErrors("/v1/tenants/{id}/invites", "post", 429, refused.json())).toEqual([]);
   });
 });
 

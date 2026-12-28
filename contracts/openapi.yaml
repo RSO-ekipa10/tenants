@@ -435,7 +435,35 @@ paths:
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '429':
-          $ref: '#/components/responses/TooManyRequests'
+          description: |
+            Many invites were made in this organization in the last hour (code `invite_creation_busy`), or the
+            organization of the token has its share of the requests in progress already (code `tenant_busy`)
+          headers:
+            Retry-After:
+              description: Seconds until the hour's oldest invite leaves the window, or until a place may be free
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              examples:
+                invite_creation_busy:
+                  value:
+                    type: urn:chance:problem:invite-creation-busy
+                    title: Too Many Requests
+                    status: 429
+                    detail: Many invites were made in this organization in the last hour; try again later
+                    instance: /v1/tenants/0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11/invites
+                    code: invite_creation_busy
+                tenant_busy:
+                  value:
+                    type: urn:chance:problem:tenant-busy
+                    title: Too Many Requests
+                    status: 429
+                    detail: This organization has too many requests in progress; try again shortly
+                    instance: /v1/tenants/0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11/invites
+                    code: tenant_busy
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
     get:

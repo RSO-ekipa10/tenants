@@ -77,6 +77,8 @@ export interface InviteRepository {
   incrementUses(codeHash: string): Promise<void>;
   /** A tenant's invites that still let somebody in at `now`, oldest first, by (createdAt, id). */
   listOpen(tenantId: string, now: Date, limit: number, after: Keyset | null): Promise<InviteCode[]>;
+  /** The tenant's invites made after `since`, whether or not they still let somebody in, and when the oldest was made. */
+  countSince(tenantId: string, since: Date): Promise<{ count: number; oldest: Date | null }>;
   /** Deletes the tenant's invite with this id; does nothing when it has none. */
   revoke(tenantId: string, id: string): Promise<void>;
   /** Deletes the tenant-admin invites of the tenant that this user made and that still let somebody in at `now`. */

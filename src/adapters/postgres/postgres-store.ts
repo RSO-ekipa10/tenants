@@ -329,6 +329,15 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
         );
         return rows.map(toInvite);
       },
+      async countSince(tenantId, since) {
+        const { rows } = await scoped({ tenant: tenantId }, (own) =>
+          own.query<{ count: number; oldest: Date | null }>(
+            "SELECT count(*)::int AS count, min(created_at) AS oldest FROM shared.invite_codes WHERE tenant_id = $1 AND created_at > $2",
+            [tenantId, since],
+          ),
+        );
+        return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
+      },
       async revoke(tenantId, id) {
         await scoped({ tenant: tenantId }, (own) => own.query("DELETE FROM shared.invite_codes WHERE tenant_id = $1 AND id = $2", [tenantId, id]));
       },

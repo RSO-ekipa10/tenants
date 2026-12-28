@@ -27,7 +27,7 @@ import type { OutboxMessage, UseCaseDeps } from "../../src/usecases/ports.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
 import { FakeMarkets, shareToken } from "../support/fake-markets.js";
-import { RecordingLogger, SequentialIds, TEST_LIMITS, TEST_ROLE_CHANGES, TestClock, TestFlags, caller } from "../support/harness.js";
+import { RecordingLogger, SequentialIds, TEST_INVITES, TEST_LIMITS, TEST_ROLE_CHANGES, TestClock, TestFlags, caller } from "../support/harness.js";
 import { parseSamples } from "../support/metrics.js";
 import { startPostgres } from "../support/postgres.js";
 
@@ -69,7 +69,7 @@ const depsOver = (target: PostgresStore): UseCaseDeps => ({ store: target, clock
 /** A tenant founded by "founder" (slug "acme" unless given) and a single-use tenant-admin invite to it. */
 async function acmeInvite(deps: UseCaseDeps, slug = "acme") {
   const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: slug, slug, emailVerified: true, caller: caller("founder") });
-  const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
+  const invite = await new CreateInvite(deps, TEST_INVITES).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
   return { ...invite, tenantId: tenant.id };
 }
 
@@ -78,7 +78,7 @@ async function acmeWithAdmins(deps: UseCaseDeps, ...admins: string[]) {
   const [founder = "founder", ...others] = admins;
   const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller(founder) });
   const accept = new AcceptInvite(deps);
-  const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 10, expiresInHours: 1, caller: caller(founder) });
+  const invite = await new CreateInvite(deps, TEST_INVITES).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 10, expiresInHours: 1, caller: caller(founder) });
   for (const admin of others) {
     (deps.clock as TestClock).tick();
     await accept.execute({ code: invite.code, caller: caller(admin) });
@@ -544,7 +544,7 @@ describe("use cases over PostgreSQL", () => {
   it("list tenants with member counts and a status filter, and members of one role", async () => {
     const deps = depsOver(store);
     const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
-    const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "trader", maxUses: 5, expiresInHours: 1, caller: caller("founder") });
+    const invite = await new CreateInvite(deps, TEST_INVITES).execute({ tenantId: tenant.id, role: "trader", maxUses: 5, expiresInHours: 1, caller: caller("founder") });
     await new AcceptInvite(deps).execute({ code: invite.code, caller: caller("trader-1") });
     await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Empty", slug: "empty", emailVerified: true, caller: caller("solo") });
     await new SuspendTenant(deps).execute({ tenantId: tenant.id, reason: "Spam", caller: caller("platform-1") });
@@ -592,7 +592,7 @@ describe("use cases over PostgreSQL", () => {
   it("make one membership of a share join and an invite of the same user for the same tenant at the same moment", async () => {
     const deps = depsOver(store);
     const { tenant } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
-    const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
+    const invite = await new CreateInvite(deps, TEST_INVITES).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
     const markets = new FakeMarkets();
     markets.links.set(shareToken(1), { linkType: "everyone", tenantId: tenant.id, marketId: "018f3c1e-7a00-7000-8000-0000000000bb" });
 
@@ -680,7 +680,7 @@ describe("use cases over PostgreSQL", () => {
     });
     await untilDemoted;
     let answered = false;
-    const invite = new CreateInvite(deps)
+    const invite = new CreateInvite(deps, TEST_INVITES)
       .execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("admin-b") })
       .then(
         () => "issued",
@@ -731,7 +731,7 @@ describe("use cases over PostgreSQL", () => {
     const deps = depsOver(store);
     const { tenant, change } = await acmeWithAdmins(deps, "admin-a", "admin-b");
     for (let round = 1; round <= 10; round += 1) {
-      const invite = await new CreateInvite(deps).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 5, expiresInHours: 1, caller: caller("admin-b") });
+      const invite = await new CreateInvite(deps, TEST_INVITES).execute({ tenantId: tenant.id, role: "tenant-admin", maxUses: 5, expiresInHours: 1, caller: caller("admin-b") });
       const [join, demotion] = await Promise.allSettled([
         new AcceptInvite(deps).execute({ code: invite.code, caller: caller(`user-${round}`) }),
         change.execute({ tenantId: tenant.id, userId: "admin-b", role: "trader", caller: caller("admin-a") }),
@@ -776,6 +776,24 @@ describe("use cases over PostgreSQL", () => {
     expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${tenant.id}`, since)).toEqual({ count: 5, oldest: deps.clock.now() });
     expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${tenant.id}`, deps.clock.now())).toEqual({ count: 0, oldest: null });
     expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${other.id}`, since)).toEqual({ count: 0, oldest: null });
+  });
+
+  it("make only as many invites as the hour has left, also at the same moment, and count each organization alone", async () => {
+    const deps = depsOver(store);
+    const { tenant } = await acmeWithAdmins(deps, "admin-a");
+    const { tenant: other } = await new CreateTenant(deps, TEST_LIMITS).execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("admin-a") });
+    await pool.query("TRUNCATE shared.invite_codes");
+    const invites = new CreateInvite(deps, 3);
+    const issue = (tenantId: string) => invites.execute({ tenantId, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller("admin-a") });
+
+    const settled = await Promise.allSettled(Array.from({ length: 5 }, () => issue(tenant.id)));
+
+    expect(settled.map(({ status }) => status).sort()).toEqual(["fulfilled", "fulfilled", "fulfilled", "rejected", "rejected"]);
+    expect(settled.find(({ status }) => status === "rejected")).toMatchObject({ reason: { code: "invite_creation_busy", retryAfterSeconds: 3600 } });
+    await expect(issue(other.id)).resolves.toMatchObject({ role: "tenant-admin" });
+    const now = deps.clock.now();
+    expect(await store.repositories.invites.countSince(tenant.id, new Date(now.getTime() - 1))).toEqual({ count: 3, oldest: now });
+    expect(await store.repositories.invites.countSince(tenant.id, now)).toEqual({ count: 0, oldest: null });
   });
 
   it("answer 404 for an unknown member or tenant and leave the tenant row unlocked", async () => {

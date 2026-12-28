@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Role } from "../../src/domain/role.js";
+import { CreateInvite } from "../../src/usecases/create-invite.js";
 import { caller, createCore } from "../support/harness.js";
 
 /** Acme with its founder "admin-1" as tenant admin, and invites issued a millisecond after one another. */
@@ -15,6 +16,30 @@ async function acme() {
   const revoke = (inviteId: string, by = "admin-1", tenantId = tenant.id) => useCases.revokeInvite.execute({ tenantId, inviteId, callerId: by });
   return { ...core, tenant, issue, list, revoke };
 }
+
+describe("CreateInvite", () => {
+  it("makes no more than the hour allows, so that a demotion never has to delete millions", async () => {
+    const { deps, store, clock, tenant, useCases, revoke } = await acme();
+    const invites = new CreateInvite(deps, 2);
+    const issue = (tenantId = tenant.id, by = "admin-1") => invites.execute({ tenantId, role: "tenant-admin", maxUses: 1, expiresInHours: 1, caller: caller(by) });
+    const first = await issue();
+    clock.advanceMs(20 * 60_000);
+    await issue();
+    const before = store.snapshot();
+
+    await expect(issue()).rejects.toMatchObject({ kind: "too_many", code: "invite_creation_busy", retryAfterSeconds: 2400 });
+
+    expect(store.snapshot()).toEqual(before);
+    const { tenant: other } = await useCases.createTenant.execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("admin-2") });
+    await expect(issue(other.id, "admin-2")).resolves.toMatchObject({ role: "tenant-admin" });
+    // One revoked is one less to delete, so it makes room.
+    await revoke(first.id);
+    await issue();
+    await expect(issue()).rejects.toMatchObject({ code: "invite_creation_busy", retryAfterSeconds: 3600 });
+    clock.advanceHours(1);
+    await expect(issue()).resolves.toMatchObject({ role: "tenant-admin" });
+  });
+});
 
 describe("ListInvites", () => {
   it("shows who made which open invite when, oldest first, and leaves out the used-up and the expired ones", async () => {

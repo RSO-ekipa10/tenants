@@ -77,6 +77,8 @@ export interface Config {
   outgoing: Required<Pick<ResilienceSettings, "attempts" | "retryInitialMs" | "retryMaxMs" | "budgetMs" | "breakerOpenMs" | "maxConcurrent">>;
   /** How many tenants may be created (ADR-065): per user, per hour across the platform, and whether at all. */
   tenantCreation: { perUserMax: number; perHourMax: number; open: boolean };
+  /** Invites one tenant may make in an hour. */
+  invitesPerHourMax: number;
   /** Role changes one tenant may make in a day; each is an event that the broker and the audit log keep. */
   roleChangesPerDayMax: number;
   /** The mounted directory of runtime.json and flags.json; null: no file is read, and the flags keep their defaults. */
@@ -251,6 +253,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       perHourMax: integer("TENANT_CREATIONS_PER_HOUR_MAX", 20, 1, 10_000),
       open: creation !== "closed",
     },
+    invitesPerHourMax: integer("INVITES_PER_HOUR_MAX", 100, 1, 10_000),
     roleChangesPerDayMax: integer("ROLE_CHANGES_PER_DAY_MAX", 100, 1, 10_000),
     runtimeConfigDir: text("RUNTIME_CONFIG_DIR") ?? null,
     runtimeConfigPollMs: integer("RUNTIME_CONFIG_POLL_MS", 10_000, 1000, 3_600_000),
