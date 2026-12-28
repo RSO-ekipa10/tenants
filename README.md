@@ -53,7 +53,8 @@ Status codes worth knowing:
 - `503 database_unavailable` with `Retry-After: 5`: no connection within 3 s (the database is down, starting or its pool
   is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. PostgreSQL ends such a statement itself; when it says
   nothing at all (it hangs, or the network is gone), the service gives up a second later and closes the connection. A
-  connection lost during a change leaves open whether it was made, so read before you repeat it.
+  connection lost during a change leaves open whether it was made, so read before you repeat it. One of two
+  changes that wait for each other gets this answer too: PostgreSQL ends it, and nothing of it was made.
 - `503 overloaded` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
   than `MAX_EVENT_LOOP_DELAY_MS`. The request is refused before its token is checked, so nothing happened. The probes are
   never refused: a service restarted for being busy only gets busier (`src/web/load-shedding.ts`).
