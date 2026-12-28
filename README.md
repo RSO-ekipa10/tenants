@@ -71,7 +71,8 @@ Status codes worth knowing:
 - `429 role_change_busy` with `Retry-After`: the organization has used up its `ROLE_CHANGES_PER_HOUR_MAX` role changes of
   the last hour (100). Each is an event that the broker and the audit log keep, so switching one role back and forth could
   fill both. They are counted by their events in the outbox, in the transaction of the change; setting the role a member
-  already has counts for nothing.
+  already has counts for nothing. Only making somebody an admin is refused. Taking the role away always works, or one admin
+  could use the hour up and could not be removed.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
   `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion. Nor can a
   code they made earlier: the demotion also revokes their admin invites that still had uses left.

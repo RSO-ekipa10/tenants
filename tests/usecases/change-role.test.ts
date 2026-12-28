@@ -154,7 +154,7 @@ describe("ChangeMemberRole", () => {
     expect(store.snapshot()).toEqual(before);
   });
 
-  it("refuses more changes in an hour than the organization has, until the oldest of them is an hour old", async () => {
+  it("makes nobody an admin once the organization's changes of the hour are used up, but takes the role away all the same", async () => {
     const { deps, store, clock, tenant, useCases } = await acme();
     const change = new ChangeMemberRole(deps, 3);
     const set = (userId: string, role: Role, by = "admin-1", tenantId = tenant.id) => change.execute({ tenantId, userId, role, caller: caller(by) });
@@ -162,20 +162,25 @@ describe("ChangeMemberRole", () => {
     clock.advanceMs(20 * 60_000);
     await set("user-1", "trader");
     await set("user-1", "tenant-admin");
+    // One admin has used the hour up; the other can still end that.
+    await expect(set("user-1", "trader")).resolves.toMatchObject({ role: "trader" });
     const before = store.snapshot();
 
-    await expect(set("user-1", "trader")).rejects.toMatchObject({ kind: "too_many", code: "role_change_busy", retryAfterSeconds: 2400 });
+    await expect(set("user-1", "tenant-admin")).rejects.toMatchObject({ kind: "too_many", code: "role_change_busy", retryAfterSeconds: 2400 });
 
     expect(store.snapshot()).toEqual(before);
     // Neither what changes nothing nor another organization is held up.
-    await expect(set("user-1", "tenant-admin")).resolves.toMatchObject({ role: "tenant-admin" });
+    await expect(set("user-1", "trader")).resolves.toMatchObject({ role: "trader" });
     const { tenant: other } = await useCases.createTenant.execute({ name: "Other", slug: "other", emailVerified: true, caller: caller("admin-2") });
     const invite = await useCases.createInvite.execute({ tenantId: other.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("admin-2") });
     await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-2") });
     await expect(set("user-2", "tenant-admin", "admin-2", other.id)).resolves.toMatchObject({ role: "tenant-admin" });
 
+    // The first is an hour old then, the other three 40 minutes.
     clock.advanceMs(40 * 60_000);
-    await expect(set("user-1", "trader")).resolves.toMatchObject({ role: "trader" });
+    await expect(set("user-1", "tenant-admin")).rejects.toMatchObject({ code: "role_change_busy", retryAfterSeconds: 1200 });
+    clock.advanceMs(20 * 60_000);
+    await expect(set("user-1", "tenant-admin")).resolves.toMatchObject({ role: "tenant-admin" });
   });
 
   it("starts every event from the role the one before ended with", async () => {

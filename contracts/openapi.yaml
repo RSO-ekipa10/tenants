@@ -614,8 +614,9 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '429':
           description: |
-            Many roles were changed in this organization in the last hour (code `role_change_busy`), or the organization
-            of the token has its share of the requests in progress already (code `tenant_busy`)
+            Many roles were changed in this organization in the last hour (code `role_change_busy`; only for the role
+            `tenant-admin`, taking it away always works), or the organization of the token has its share of the requests in
+            progress already (code `tenant_busy`)
           headers:
             Retry-After:
               description: Seconds until the hour's oldest change leaves the window, or until a place may be free

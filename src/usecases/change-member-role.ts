@@ -3,7 +3,7 @@ import { assertAdminRemains } from "../domain/membership.js";
 import type { Membership } from "../domain/membership.js";
 import type { Role } from "../domain/role.js";
 import { TooMany, guardDomain } from "./errors.js";
-import type { Caller, UseCaseDeps } from "./ports.js";
+import type { Caller, OutboxRepository, UseCaseDeps } from "./ports.js";
 import { assertTenantAdmin, eventContext, hourBefore, memberNotFound, outboxMessage, secondsUntilFree } from "./support.js";
 import { assertActive } from "./tenant-status.js";
 
@@ -25,7 +25,8 @@ export interface ChangeMemberRoleInput {
  * Nor with a code made earlier: their open admin invites go in the same transaction.
  *
  * Every change is an event that the broker and the audit log keep, so an organization has only so many in an hour. They
- * are counted under the lock, by their events.
+ * are counted under the lock, by their events. Taking rights away always works: an admin could otherwise use the hour up
+ * and could not be removed. It needs no limit of its own, since nobody loses the role without having got it before.
  */
 export class ChangeMemberRole {
   constructor(
@@ -52,10 +53,7 @@ export class ChangeMemberRole {
 
       // Only now, holding the lock: a time read before the wait could be older than the change that went first.
       const now = this.deps.clock.now();
-      const lastHour = await outbox.countSince(natsSubject("MemberRoleChanged", tenantId), hourBefore(now));
-      if (lastHour.count >= this.perHourMax) {
-        throw new TooMany("role_change_busy", "Many roles were changed in this organization in the last hour; try again later", secondsUntilFree(lastHour.oldest, now));
-      }
+      if (role === "tenant-admin") await this.assertHourHasRoom(outbox, tenantId, now);
       const change = { tenantId, userId, oldRole: member.role, newRole: role, changedBy: caller.userId, changedAt: now };
       const event = memberRoleChangedEvent(change, eventContext(this.deps, caller, now));
       const updated = await memberships.updateRole(tenantId, userId, role, now);
@@ -65,5 +63,11 @@ export class ChangeMemberRole {
       await identitySync.enqueue("member", userId, now);
       return updated;
     });
+  }
+
+  private async assertHourHasRoom(outbox: OutboxRepository, tenantId: string, now: Date): Promise<void> {
+    const lastHour = await outbox.countSince(natsSubject("MemberRoleChanged", tenantId), hourBefore(now));
+    if (lastHour.count < this.perHourMax) return;
+    throw new TooMany("role_change_busy", "Many roles were changed in this organization in the last hour; try again later", secondsUntilFree(lastHour.oldest, now));
   }
 }

@@ -88,7 +88,8 @@ env:
   TENANTS_PER_USER_MAX: "3"
   TENANT_CREATIONS_PER_HOUR_MAX: "20"
   TENANT_CREATION: open
-  # Role changes of one organization: each is an event that the broker and the audit log keep.
+  # Role changes of one organization: each is an event that the broker and the audit log keep. Above it nobody becomes an
+  # admin; taking the role away always works.
   ROLE_CHANGES_PER_HOUR_MAX: "100"
   # The mounted files of `runtime` and `flags` are also read this often: a ConfigMap update swaps a link, which a watch can
   # miss.
