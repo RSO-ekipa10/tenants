@@ -1,3 +1,5 @@
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { DiscardPolicy, RetentionPolicy, StorageType, jetstream, jetstreamManager } from "@nats-io/jetstream";
 import type { JetStreamManager } from "@nats-io/jetstream";
 import { connect } from "@nats-io/transport-node";
@@ -139,3 +141,53 @@ describe("the room of the stream", () => {
     await after.publish(subject, large, eventId(210));
   });
 });
+
+describe("a broker that comes back with an empty disk", () => {
+  /** On a port of the host that stays the same, as the address of a Service does. */
+  const brokerOn = (port: number) => new GenericContainer("nats:2.15.2-alpine").withCommand(["--jetstream"]).withExposedPorts({ container: 4222, host: port }).start();
+
+  it("gets its stream back with the event that waits, over the connection there is", async () => {
+    const port = await freePort();
+    const address = `nats://127.0.0.1:${port}`;
+    const subject = `chance.tenants.TenantCreated.${tenant.id}`;
+    const logger = new RecordingLogger();
+    const lasting = new NatsEventPublisher(address, logger);
+    let broker = await brokerOn(port);
+    try {
+      const [first, waiting] = ["00000000-0000-7000-8000-000000000051", "00000000-0000-7000-8000-000000000052"];
+      await lasting.publish(subject, event(first), first);
+      await broker.stop();
+      broker = await brokerOn(port);
+
+      // As the relay does: always the oldest event, until it is out.
+      const failures: unknown[] = [];
+      let published = false;
+      while (!published && failures.length < 10) {
+        await lasting.publish(subject, event(waiting), waiting).then(
+          () => (published = true),
+          (error: unknown) => failures.push(error),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+
+      expect(published, failures.map(String).join(", ")).toBe(true);
+      const nc = await connect({ servers: address });
+      const { config, state } = await (await jetstreamManager(nc)).streams.info(STREAM_NAME);
+      await nc.close();
+      expect(state.messages).toBe(1);
+      expect(config).toMatchObject({ discard: DiscardPolicy.New, max_bytes: 128 * 1024 * 1024 });
+      expect(logger.lines.filter(({ message }) => message?.startsWith("Connected to NATS"))).toHaveLength(1);
+    } finally {
+      await lasting.close();
+      await broker.stop();
+    }
+  });
+});
+
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const { port } = probe.address() as AddressInfo;
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}

@@ -40,10 +40,12 @@ const isStreamMissing = (error: unknown): boolean =>
 /**
  * Publishes to NATS JetStream (ADR-030). It connects when it is first needed and again once the connection is gone, so
  * the service starts and serves requests while the broker is down; the events wait in the outbox meanwhile. Every new
- * connection creates the stream or brings its limits up to date.
+ * connection creates the stream or brings its limits up to date, and so does the next try after a failed publish: the
+ * client reconnects by itself, also to a broker that has lost its disk and with it the stream.
  */
 export class NatsEventPublisher implements EventPublisher {
   private connection: Connection | null = null;
+  private streamInPlace = false;
   private connecting: Promise<Connection> | null = null;
   private readonly encoder = new TextEncoder();
   private readonly settings: Required<NatsEventPublisherOptions>;
@@ -61,13 +63,20 @@ export class NatsEventPublisher implements EventPublisher {
     const { js } = await deadline(this.ready(), this.settings.connectionWaitMs);
     const sent = messageHeaders();
     for (const [name, value] of Object.entries(headers)) sent.set(name, value);
-    await js.publish(subject, this.encoder.encode(JSON.stringify(event)), { msgID: messageId, headers: sent, timeout: ACKNOWLEDGEMENT_WAIT_MS });
+    try {
+      await js.publish(subject, this.encoder.encode(JSON.stringify(event)), { msgID: messageId, headers: sent, timeout: ACKNOWLEDGEMENT_WAIT_MS });
+    } catch (error) {
+      // Whatever the reason: without a stream the broker does not answer at all, which looks like many other failures.
+      this.streamInPlace = false;
+      throw error;
+    }
   }
 
-  /** The open connection, or a new one with the stream in place. One attempt at a time, however many callers wait. */
+  /** The open connection or a new one, with the stream in place. One attempt at a time, however many callers wait. */
   ready(): Promise<Connection> {
-    if (this.connection !== null && !this.connection.nc.isClosed()) return Promise.resolve(this.connection);
-    this.connecting ??= this.open().finally(() => {
+    const open = this.connection !== null && !this.connection.nc.isClosed() ? this.connection : null;
+    if (open !== null && this.streamInPlace) return Promise.resolve(open);
+    this.connecting ??= (open === null ? this.open() : this.withStream(open)).finally(() => {
       this.connecting = null;
     });
     return this.connecting;
@@ -83,14 +92,19 @@ export class NatsEventPublisher implements EventPublisher {
   private async open(): Promise<Connection> {
     const nc = await connect({ servers: this.url, name: "tenants", maxReconnectAttempts: -1 });
     try {
-      await this.ensureStream(nc);
+      this.connection = await this.withStream({ nc, js: jetstream(nc) });
     } catch (error) {
       await nc.close().catch(() => undefined);
       throw error;
     }
-    this.connection = { nc, js: jetstream(nc) };
     this.logger.info({ stream: STREAM_NAME }, "Connected to NATS, the stream is in place");
     return this.connection;
+  }
+
+  private async withStream(connection: Connection): Promise<Connection> {
+    await this.ensureStream(connection.nc);
+    this.streamInPlace = true;
+    return connection;
   }
 
   private async ensureStream(nc: NatsConnection): Promise<void> {

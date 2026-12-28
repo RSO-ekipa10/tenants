@@ -157,6 +157,10 @@ service from publishing. A full stream refuses new events rather than dropping o
 yet. They wait in the table and go out once the max age has made room or the value is raised. An existing stream takes a
 changed value of either setting the next time the service connects.
 
+After every failed publish the service looks after the stream before it tries again. A broker that lost its disk therefore
+gets the stream back without a restart of the service, and the events that waited go out. Those published before are gone
+from the broker, though; whoever had not read them yet has missed them.
+
 ## Identity provider
 
 The database decides who belongs where; Keycloak follows it (ADR-054). No request writes to Keycloak: creating a tenant,
