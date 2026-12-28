@@ -1,11 +1,11 @@
-import { jetstream, jetstreamManager, JetStreamApiCodes, JetStreamApiError, RetentionPolicy, StorageType } from "@nats-io/jetstream";
+import { DiscardPolicy, jetstream, jetstreamManager, JetStreamApiCodes, JetStreamApiError, RetentionPolicy, StorageType } from "@nats-io/jetstream";
 import type { JetStreamClient } from "@nats-io/jetstream";
 import { connect, deadline, headers as messageHeaders, nanos } from "@nats-io/transport-node";
 import type { NatsConnection } from "@nats-io/transport-node";
 import { SUBJECT_PREFIX } from "../../domain/events.js";
 import type { CloudEvent } from "../../domain/events.js";
 import type { EventPublisher, Logger } from "../../usecases/ports.js";
-import { PUBLISHED_RETENTION_MS } from "../retention.js";
+import { DEFAULT_STREAM_MAX_MIB, PUBLISHED_RETENTION_MS } from "../retention.js";
 
 export const STREAM_NAME = "TENANTS";
 // Within this window JetStream drops a message whose Nats-Msg-Id it has stored already.
@@ -15,6 +15,19 @@ const DUPLICATE_WINDOW_MS = 2 * 60_000;
 export const CONNECTION_WAIT_MS = 3000;
 export const ACKNOWLEDGEMENT_WAIT_MS = 5000;
 const CLOSE_WAIT_MS = 2000;
+const MIB = 1024 * 1024;
+
+export interface NatsEventPublisherOptions {
+  /** The stream's max age; a stream that exists takes a new value at the next connection. */
+  maxAgeMs?: number;
+  /**
+   * The stream's room in the store that all streams share. A full stream refuses new events, which then wait in the
+   * outbox: it neither drops an old one that a consumer may not have read nor takes the room of another service.
+   */
+  maxMib?: number;
+  /** How long a publish waits for a connection. */
+  connectionWaitMs?: number;
+}
 
 interface Connection {
   nc: NatsConnection;
@@ -33,18 +46,19 @@ export class NatsEventPublisher implements EventPublisher {
   private connection: Connection | null = null;
   private connecting: Promise<Connection> | null = null;
   private readonly encoder = new TextEncoder();
+  private readonly settings: Required<NatsEventPublisherOptions>;
 
   constructor(
     private readonly url: string,
     private readonly logger: Logger,
-    /** The stream's max age; a stream that exists takes a new value at the next connection. */
-    private readonly maxAgeMs: number = PUBLISHED_RETENTION_MS,
-    private readonly connectionWaitMs: number = CONNECTION_WAIT_MS,
-  ) {}
+    options: NatsEventPublisherOptions = {},
+  ) {
+    this.settings = { maxAgeMs: PUBLISHED_RETENTION_MS, maxMib: DEFAULT_STREAM_MAX_MIB, connectionWaitMs: CONNECTION_WAIT_MS, ...options };
+  }
 
   /** Fails when there is no connection in time; the attempt to connect goes on, and the next publish joins it. */
   async publish(subject: string, event: CloudEvent<unknown>, messageId: string, headers: Readonly<Record<string, string>> = {}): Promise<void> {
-    const { js } = await deadline(this.ready(), this.connectionWaitMs);
+    const { js } = await deadline(this.ready(), this.settings.connectionWaitMs);
     const sent = messageHeaders();
     for (const [name, value] of Object.entries(headers)) sent.set(name, value);
     await js.publish(subject, this.encoder.encode(JSON.stringify(event)), { msgID: messageId, headers: sent, timeout: ACKNOWLEDGEMENT_WAIT_MS });
@@ -81,7 +95,13 @@ export class NatsEventPublisher implements EventPublisher {
 
   private async ensureStream(nc: NatsConnection): Promise<void> {
     const streams = (await jetstreamManager(nc)).streams;
-    const limits = { subjects: [`${SUBJECT_PREFIX}.>`], max_age: nanos(this.maxAgeMs), duplicate_window: nanos(DUPLICATE_WINDOW_MS) };
+    const limits = {
+      subjects: [`${SUBJECT_PREFIX}.>`],
+      max_age: nanos(this.settings.maxAgeMs),
+      max_bytes: this.settings.maxMib * MIB,
+      discard: DiscardPolicy.New,
+      duplicate_window: nanos(DUPLICATE_WINDOW_MS),
+    };
     try {
       await streams.update(STREAM_NAME, limits);
     } catch (error) {

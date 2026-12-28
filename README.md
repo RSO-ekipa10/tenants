@@ -148,9 +148,14 @@ acknowledgement, less than the time after which PostgreSQL ends a transaction wi
 `DATABASE_STATEMENT_TIMEOUT_MS`, at least 10 s). If it does end one, the batch is rolled back and goes out again under the same ids.
 
 `STREAM_MAX_AGE_DAYS` (30 days by default) is how long the stream keeps a message and also how long the table keeps a
-published row; older rows are deleted, at most once an hour, and invites that expired more than 30 days ago with them. An
-existing stream takes a changed value the next time the service connects. Every service of the platform sets the same value, so one that is deployed later still finds the
-older events, `TenantCreated` above all.
+published row; older rows are deleted, at most once an hour, and invites that expired more than 30 days ago with them. Every service of
+the platform sets the same value, so one that is deployed later still finds the older events, `TenantCreated` above all.
+
+The broker has one store for the streams of all services. `STREAM_MAX_MIB` (128 MiB, room for over 100 000 events) is
+reserved in it for `TENANTS`, and is also all that this stream can take: a flood of events here never stops another
+service from publishing. A full stream refuses new events rather than dropping old ones that a consumer may not have read
+yet. They wait in the table and go out once the max age has made room or the value is raised. An existing stream takes a
+changed value of either setting the next time the service connects.
 
 ## Identity provider
 
@@ -253,6 +258,7 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 | `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the files are read besides the watch (1000 to 3600000) |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
 | `STREAM_MAX_AGE_DAYS` | `30` | no | Max age of the `TENANTS` stream and how long the outbox keeps a published row (1 to 365 days); the same in every service |
+| `STREAM_MAX_MIB` | `128` | no | The room of the `TENANTS` stream in the broker's store, in MiB (1 to 1024). The broker reserves it, so the streams of all services have to fit into the store together |
 | `IDENTITY_SYNC_POLL_MS` | `500` | no | How long the identity-sync worker waits before it looks at a queue with nothing due again (50 to 60000) |
 | `KEYCLOAK_URL` | required | no | Keycloak, without a path (in the cluster `http://identity:8080`); without it (local only) the identity provider is a fake in memory |
 | `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | The realm of the organizations (`chance`) |

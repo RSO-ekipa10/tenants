@@ -84,6 +84,7 @@ describe("loadConfig", () => {
       RUNTIME_CONFIG_POLL_MS: "5000",
       OUTBOX_POLL_MS: "1000",
       STREAM_MAX_AGE_DAYS: "45",
+      STREAM_MAX_MIB: "64",
       IDENTITY_SYNC_POLL_MS: "250",
       KEYCLOAK_TIMEOUT_MS: "1500",
       MARKETS_TIMEOUT_MS: "800",
@@ -113,6 +114,7 @@ describe("loadConfig", () => {
       runtimeConfigPollMs: 5000,
       outboxPollMs: 1000,
       streamMaxAgeDays: 45,
+      streamMaxMib: 64,
       identitySyncPollMs: 250,
       keycloakTimeoutMs: 1500,
       marketsTimeoutMs: 800,
@@ -266,6 +268,13 @@ describe("loadConfig", () => {
     expect(loadConfig({ ...production, STREAM_MAX_AGE_DAYS: "365" }).streamMaxAgeDays).toBe(365);
     for (const days of ["366", "7.5", "a month"]) {
       expect(problemsOf({ ...production, STREAM_MAX_AGE_DAYS: days })).toEqual(["STREAM_MAX_AGE_DAYS must be an integer from 1 to 365"]);
+    }
+  });
+
+  it("gives the stream 128 MiB when nothing is set, and at most a gibibyte", () => {
+    expect(loadConfig(production).streamMaxMib).toBe(128);
+    for (const mib of ["0", "1025", "1.5", "1Gi"]) {
+      expect(problemsOf({ ...production, STREAM_MAX_MIB: mib })).toEqual(["STREAM_MAX_MIB must be an integer from 1 to 1024"]);
     }
   });
 
