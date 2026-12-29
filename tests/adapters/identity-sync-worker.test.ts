@@ -413,7 +413,7 @@ describe("the daily check of everything", () => {
     await expect(worker.runOnce()).resolves.toEqual({ claimed: 3, done: 0, failed: 3 });
 
     expect(store.snapshot().identitySync).toEqual([]);
-    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: expect.objectContaining({ key: "member/founder", status: 404 }) }));
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: expect.objectContaining({ needsPerson: true, key: "member/founder", status: 404 }) }));
     identity.rejectWith = null;
     clock.advanceMs(DAY_MS);
     await expect(worker.checkAllIfDue()).resolves.toBe(3);

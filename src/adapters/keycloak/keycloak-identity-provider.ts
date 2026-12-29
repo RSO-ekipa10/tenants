@@ -170,10 +170,14 @@ export class KeycloakIdentityProvider implements IdentityProvider {
   private async foundOrCreated(tenantId: string, name: string, attributes: Attributes): Promise<FoundOrganization> {
     const found = await this.findOrganization(tenantId);
     if (found !== null) return found;
-    // 409: another instance created it a moment ago. The answer has no body to rely on, so it is read back.
     const body = { name: tenantId, alias: tenantId, description: name, enabled: true, attributes };
-    await this.send("POST", "/organizations", { body, accept: [409] });
-    return this.foundOrganization(tenantId);
+    const { status } = await this.send("POST", "/organizations", { body, accept: [409] });
+    // The answer has no body to rely on, so it is read back. 409: another instance created it a moment ago.
+    const made = await this.findOrganization(tenantId);
+    if (made !== null) return made;
+    // Or the alias is there under another name: somebody renamed the organization in the admin console.
+    if (status === 409) throw new IdentityProviderRejected(409, `Keycloak has the organization with the alias ${tenantId} under another name; its name has to be the alias`);
+    throw new Error(`Keycloak has no organization for the tenant ${tenantId} right after its creation`);
   }
 
   private async organizationOf(tenantId: string): Promise<string> {

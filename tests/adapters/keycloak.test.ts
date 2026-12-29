@@ -367,6 +367,17 @@ describe("KeycloakIdentityProvider", () => {
     expect(keycloak.calls.filter((call) => call.startsWith("POST"))).toHaveLength(3);
   });
 
+  it("calls an organization that somebody renamed a refusal, which only a person can end", async () => {
+    const identity = await memberOf();
+    const [organization] = keycloak.organizations;
+    if (organization) organization.name = "Acme";
+
+    for (const attempt of [() => identity.ensureOrganization(T1, "Acme", "active"), () => identity.createOrganizationIfMissing(T1, "Acme", "active")]) {
+      await expect(attempt()).rejects.toMatchObject({ name: "IdentityProviderRejected", status: 409, message: expect.stringContaining("under another name") });
+    }
+    expect(keycloak.organizations).toHaveLength(1);
+  });
+
   it("takes a member who is a member already as a success", async () => {
     const identity = await memberOf();
 

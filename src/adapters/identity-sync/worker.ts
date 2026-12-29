@@ -139,10 +139,11 @@ export class IdentitySyncWorker {
     const { queue, clock, logger } = this.options;
     const unavailable = error instanceof IdentityProviderUnavailable;
     const gone = error instanceof IdentityUserGone;
+    const person = error instanceof IdentityProviderRejected && this.callsPerson(item.key) ? { needsPerson: true } : {};
     if (gone || (item.routine && !unavailable)) {
       // Tomorrow's check asks again. Until then no change waits for it.
       if (gone) logger.warn({ key: item.key }, "The account of a member is gone from the identity provider; the item is finished");
-      else logger.error({ key: item.key, err: error, status: error instanceof IdentityProviderRejected ? error.status : undefined }, "The daily check of an item failed");
+      else logger.error({ ...person, key: item.key, err: error, status: error instanceof IdentityProviderRejected ? error.status : undefined }, "The daily check of an item failed");
       if (!(await queue.completeIdentitySync(item))) await this.queueAgain(item);
       return;
     }
@@ -151,7 +152,7 @@ export class IdentitySyncWorker {
     if (unavailable) {
       logger.warn(fields, "The identity provider is unavailable; the item will be tried again");
     } else if (error instanceof IdentityProviderRejected) {
-      logger.error({ ...(this.callsPerson(item.key) && { needsPerson: true }), ...fields, status: error.status }, "The identity provider refused the item; it is tried again slowly until the cause is fixed");
+      logger.error({ ...person, ...fields, status: error.status }, "The identity provider refused the item; it is tried again slowly until the cause is fixed");
     } else {
       logger.error(fields, "Reconciling the item failed; it is tried again slowly");
     }

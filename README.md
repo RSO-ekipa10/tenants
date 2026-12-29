@@ -196,7 +196,9 @@ Keycloak's admin API as the realm's `tenants` service account, under the policy 
 Every call is idempotent, so running an item twice does no harm. A Keycloak outage therefore never fails a
 change: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
 every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself). Once a day
-such a line has `needsPerson: true`. A member whose account was deleted in Keycloak is no such case: nothing can be written
+such a line has `needsPerson: true`. So does the one about an organization that somebody renamed in Keycloak, whose name
+and alias have to stay the tenant's id: it is looked up by its name. A user's other organizations do not wait for one that
+fails. A member whose account was deleted in Keycloak is no such case: nothing can be written
 for them, so the item is finished with a warning.
 `GET /v1/me` answers `identityPending: true` while the user's item is queued; until then a new token may lack the
 membership.
@@ -206,7 +208,7 @@ membership. A tenant without members has left: its organization was deleted by h
 what somebody changed in Keycloak by hand, or what a restore of its database took back, is put right although nothing
 changed here. One instance queues them (the table `identity_checks` holds the time of the last such day), each due at some
 moment of the next six hours. A check only reads as long as Keycloak is right. It waits behind every change, does not count as
-`identityPending`, and one that Keycloak refuses is logged as an error and left to the next day. It never removes a
+`identityPending`, and one that Keycloak refuses is logged for a person and left to the next day. It never removes a
 membership that only Keycloak has. After a restore of Keycloak's database, two statements check everything at once; the
 second one goes a minute after the first:
 
