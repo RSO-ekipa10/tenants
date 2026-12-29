@@ -429,7 +429,7 @@ describe("the daily check of everything", () => {
     const queue: IdentitySyncQueue = { ...queueOf(store), queueRoutineChecks: () => Promise.reject(new Error("statement timeout")) };
     const failingChecks = workerWith({ queue });
     failingChecks.start();
-    await eventually(() => logger.lines.some(({ level, message }) => level === "warn" && message?.includes("daily check")));
+    await eventually(() => logger.lines.some(({ level, message }) => level === "error" && message?.includes("daily check")));
     await failingChecks.stop();
 
     const worker = workerWith({ checkSpreadMs: 0 });

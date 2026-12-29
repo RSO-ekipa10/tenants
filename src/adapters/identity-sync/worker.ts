@@ -180,7 +180,7 @@ export class IdentitySyncWorker {
     let queueFailures = 0;
     while (!this.stopping) {
       let pauseMs = pollMs;
-      await this.checkAllIfDue().catch((error: unknown) => logger.warn({ err: error }, "Could not queue the daily check; trying again later"));
+      await this.checkAllIfDue().catch((error: unknown) => logger.error({ err: error }, "Could not queue the daily check; trying again later"));
       try {
         const { claimed } = await this.runOnce();
         queueFailures = 0;

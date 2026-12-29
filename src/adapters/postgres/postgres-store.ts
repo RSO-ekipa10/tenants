@@ -15,6 +15,9 @@ import { inTransaction, withClient } from "./with-client.js";
 export const OUTBOX_RELAY_LOCK_KEY = 726_002;
 const CREATIONS_LOCK_KEY = 726_003;
 
+/** What the one statement over all memberships may take; some 100 000 of them need the 5 s that others get. */
+const CHECK_ALL_TIMEOUT_MS = 60_000;
+
 /** A pool or one client of a transaction: the repositories run their statements on either. */
 type Queryable = Pick<pg.Pool, "query">;
 
@@ -490,19 +493,24 @@ export class PostgresStore implements Store {
   }
 
   async queueRoutineChecks(since: Date, now: Date, spreadMs: number): Promise<number> {
-    // The row of identity_checks is the lock: a second instance waits for the first and then finds it moved on.
-    const { rowCount } = await scopedOver(this.pool)("platform", (all) =>
-      all.query(
-        `WITH turn AS (UPDATE shared.identity_checks SET queued_at = $2 WHERE queued_at <= $1 RETURNING queued_at),
-              everything AS (SELECT DISTINCT 'tenant' AS kind, tenant_id::text AS target FROM shared.memberships
-                             UNION ALL SELECT DISTINCT 'member', user_id FROM shared.memberships)
-         INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at, routine)
-         SELECT kind || '/' || target, kind, target, turn.queued_at + random() * $3::integer * interval '1 millisecond', turn.queued_at, turn.queued_at, true
-           FROM turn, everything
-         ON CONFLICT (key) DO NOTHING`,
-        [since, now, spreadMs],
-      ),
-    );
+    // The row of identity_checks is the lock: a second instance does not wait for the first, and later finds it moved on.
+    const queueAll = {
+      text: `WITH due AS (SELECT single FROM shared.identity_checks WHERE queued_at <= $1 FOR UPDATE SKIP LOCKED),
+                  turn AS (UPDATE shared.identity_checks c SET queued_at = $2 FROM due WHERE c.single = due.single RETURNING c.queued_at),
+                  everything AS (SELECT DISTINCT 'tenant' AS kind, tenant_id::text AS target FROM shared.memberships
+                                 UNION ALL SELECT DISTINCT 'member', user_id FROM shared.memberships)
+             INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at, routine)
+             SELECT kind || '/' || target, kind, target, turn.queued_at + random() * $3::integer * interval '1 millisecond', turn.queued_at, turn.queued_at, true
+               FROM turn, everything
+             ON CONFLICT (key) DO NOTHING`,
+      values: [since, now, spreadMs],
+      // Read by pg for a single query as well, which its types do not say.
+      query_timeout: CHECK_ALL_TIMEOUT_MS + 1000,
+    };
+    const { rowCount } = await scopedOver(this.pool)("platform", async (all) => {
+      await all.query("SELECT set_config('statement_timeout', $1, true)", [String(CHECK_ALL_TIMEOUT_MS)]);
+      return all.query(queueAll);
+    });
     return rowCount ?? 0;
   }
 }

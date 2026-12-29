@@ -211,7 +211,7 @@ changed here. One instance queues them (the table `identity_checks` holds the ti
 moment of the next six hours. A check only reads as long as Keycloak is right. It waits behind every change, does not count as
 `identityPending`, and one that Keycloak refuses is logged for a person and left to the next day. It never removes a
 membership that only Keycloak has. After a restore of Keycloak's database, two statements check everything at once; the
-second one goes a minute after the first:
+second one goes as soon as the log says "Queued the daily check", a minute or two after the first:
 
 ```sql
 UPDATE shared.identity_checks SET queued_at = '-infinity';
@@ -226,6 +226,13 @@ slow for its lease can neither remove the item nor end the lease of the one that
 more instead: its last calls may have put what it read minutes ago over the newer role in Keycloak. A trigger issues the
 token (`migrations/008_identity_sync_fencing.sql`), so the claims of an earlier version get one too while an update runs
 both; what that version itself ends late is not checked until its last instance is gone.
+
+A version from before the daily check takes its rows for changes that wait, and tells everybody for hours that the
+organization is still being set up. After a rollback to one:
+
+```sql
+DELETE FROM shared.identity_sync WHERE routine;
+```
 
 ## Outgoing calls
 

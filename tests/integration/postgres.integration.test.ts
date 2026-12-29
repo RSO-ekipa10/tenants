@@ -1233,6 +1233,26 @@ describe("identity-sync queue", () => {
     await expect(store.queueRoutineChecks(now, new Date(now.getTime() + 24 * 3_600_000), 0)).resolves.toBe(0);
   });
 
+  it("gives the one statement over all memberships longer than every other", async () => {
+    await acmeWithAdmins(depsOver(store), "founder");
+    await pool.query("DELETE FROM shared.identity_sync");
+    const impatient = createPool(database.superuserUrl, 1, 200);
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN; LOCK TABLE shared.identity_sync IN EXCLUSIVE MODE");
+      const queued = new PostgresStore(impatient).queueRoutineChecks(NOW, NOW, 0);
+      // The server ends the other statements of this pool after 0.2 s, and pg itself after 1.2 s.
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await holder.query("COMMIT");
+
+      await expect(queued).resolves.toBe(2);
+      await expect(impatient.query("SELECT pg_sleep(1)")).rejects.toThrow(/statement timeout/);
+    } finally {
+      holder.release();
+      await impatient.end();
+    }
+  });
+
   it("lets changes go before the routine checks, and makes a change of a check when one comes in", async () => {
     await acmeWithAdmins(depsOver(store), "founder", "user-1");
     await pool.query("DELETE FROM shared.identity_sync");
