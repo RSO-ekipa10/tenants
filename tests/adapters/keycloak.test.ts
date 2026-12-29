@@ -315,6 +315,15 @@ describe("KeycloakIdentityProvider", () => {
     expect(puts()).toHaveLength(2);
   });
 
+  it("leaves the name and the status of an organization alone when it only has to be there", async () => {
+    const identity = provider();
+    await identity.ensureOrganization(T1, "Acme", "suspended");
+
+    await identity.createOrganizationIfMissing(T1, "Older", "active");
+
+    expect(keycloak.organizations[0]?.attributes).toEqual({ displayName: ["Acme"], status: ["suspended"] });
+  });
+
   it("enables an organization that a suspension disabled before, in the one PUT that also writes its attributes", async () => {
     const organization = keycloak.addOrganization(T1, { displayName: ["Acme"], status: ["suspended"] });
     organization.enabled = false;

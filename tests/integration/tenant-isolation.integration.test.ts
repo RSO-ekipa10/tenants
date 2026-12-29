@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "../../src/adapters/postgres/migrate.js";
-import { PostgresStore } from "../../src/adapters/postgres/postgres-store.js";
+import { PostgresStore, createPool } from "../../src/adapters/postgres/postgres-store.js";
 import { createLogger } from "../../src/logger.js";
 import { AcceptInvite } from "../../src/usecases/accept-invite.js";
 import { ChangeMemberRole } from "../../src/usecases/change-member-role.js";
@@ -13,7 +13,7 @@ import { ListInvites } from "../../src/usecases/list-invites.js";
 import { ListMembers } from "../../src/usecases/list-members.js";
 import { ListMyOrganizations } from "../../src/usecases/list-my-organizations.js";
 import { ListTenants } from "../../src/usecases/list-tenants.js";
-import type { UseCaseDeps } from "../../src/usecases/ports.js";
+import type { InviteRepository, UseCaseDeps } from "../../src/usecases/ports.js";
 import { RevokeInvite } from "../../src/usecases/revoke-invite.js";
 import { ShareJoin } from "../../src/usecases/share-join.js";
 import { ReactivateTenant, SuspendTenant } from "../../src/usecases/tenant-status.js";
@@ -257,4 +257,45 @@ describe("a tenant never reaches another one's data", () => {
   });
 
   it.each(Object.entries(cases))("%s", (_operation, isolated) => isolated());
+});
+
+describe("the statements on a tenant's invites are held to it twice, each lock without the other", () => {
+  const LONG_AGO = new Date(0);
+
+  it("by their own condition: the superuser's, which no policy binds, touch no other tenant's", async () => {
+    const issued = await call(adminA(), "POST", `/v1/tenants/${A}/invites`, { role: "tenant-admin" });
+    const id = issued.body["id"] as string;
+    const { invites } = new PostgresStore(pool).repositories;
+    const before = await rowsOf(A);
+    const ofB = (await rowsOf(B)).invites.length;
+
+    expect((await invites.listOpen(B, LONG_AGO, 100, null)).map((invite) => invite.tenantId)).not.toContain(A);
+    await expect(invites.nthNewestSince(B, ofB + 1, LONG_AGO)).resolves.toBeNull();
+    await invites.revoke(B, id);
+    await invites.revokeAdminInvitesOf(B, "admin-a", LONG_AGO);
+
+    expect(await rowsOf(A)).toEqual(before);
+  });
+
+  it.each<[string, (invites: InviteRepository) => Promise<unknown>]>([
+    ["listOpen", (invites) => invites.listOpen(A, LONG_AGO, 1, null)],
+    ["nthNewestSince", (invites) => invites.nthNewestSince(A, 1, LONG_AGO)],
+    ["revoke", (invites) => invites.revoke(A, UNKNOWN_ID)],
+    ["revokeAdminInvitesOf", (invites) => invites.revokeAdminInvitesOf(A, "nobody", LONG_AGO)],
+  ])("by the scope of the policies: %s", async (_name, run) => {
+    const single = createPool(database.superuserUrl, 1);
+    let client: pg.PoolClient | undefined;
+    single.on("connect", (connected) => void (client = connected));
+    try {
+      const scope = await new PostgresStore(single).transaction(async ({ invites }) => {
+        await run(invites);
+        const names = ["tenant_id", "user_id", "invite_code", "platform"].map((name) => `current_setting('app.${name}') AS ${name}`);
+        return (await client?.query(`SELECT ${names.join(", ")}`))?.rows[0];
+      });
+
+      expect(scope).toEqual({ tenant_id: A, user_id: "", invite_code: "", platform: "" });
+    } finally {
+      await single.end();
+    }
+  });
 });
