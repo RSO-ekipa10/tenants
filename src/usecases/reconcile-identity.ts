@@ -16,8 +16,8 @@ const PAGE_SIZE = 50;
  * older rows could write last); the queue's lease keeps them apart, and a worker that outlived its lease queues the
  * key again.
  *
- * - tenant: when the tenant exists, so does its organization, enabled, with the tenant's name and status and the
- *   groups "tenant-admin" and "trader".
+ * - tenant: when the tenant has a member, its organization exists, enabled, with the tenant's name and status and the
+ *   groups "tenant-admin" and "trader". One without members has left, and its organization was deleted by hand.
  * - member: for each membership of the user, that tenant's organization is there, and the user is a member of it and in
  *   exactly the group of the membership's role (token contract v2: tenant roles are organization groups, not realm roles). A user
  *   without memberships needs nothing. An organization that fails holds up none of the others: a role taken away in one
@@ -32,8 +32,11 @@ export class ReconcileIdentity {
   async execute(item: Pick<IdentitySyncItem, "kind" | "target">): Promise<void> {
     const { store, identity } = this.deps;
     if (item.kind === "tenant") {
-      const tenant = await store.repositories.tenants.findById(item.target);
-      if (tenant) await identity.ensureOrganization(tenant.id, tenant.name, tenant.status);
+      const { tenants, memberships } = store.repositories;
+      const tenant = await tenants.findById(item.target);
+      if (tenant === null) return;
+      const [member] = await memberships.list(tenant.id, 1, null, null);
+      if (member !== undefined) await identity.ensureOrganization(tenant.id, tenant.name, tenant.status);
       return;
     }
 

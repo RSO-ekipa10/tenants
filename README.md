@@ -204,7 +204,8 @@ for them, so the item is finished with a warning.
 membership.
 
 Once a day everything goes into the queue, whether it changed or not: every tenant with a member and every user with a
-membership. A tenant without members has left: its organization was deleted by hand and must not come back. So
+membership. A tenant without members has left: its organization was deleted by hand and must not come back, neither by
+this check nor by one that was queued before. So
 what somebody changed in Keycloak by hand, or what a restore of its database took back, is put right although nothing
 changed here. One instance queues them (the table `identity_checks` holds the time of the last such day), each due at some
 moment of the next six hours. A check only reads as long as Keycloak is right. It waits behind every change, does not count as

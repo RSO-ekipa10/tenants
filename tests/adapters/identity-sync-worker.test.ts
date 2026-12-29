@@ -1,19 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_LEASE_MS, IdentitySyncWorker } from "../../src/adapters/identity-sync/worker.js";
 import type { IdentitySyncWorkerOptions, ItemReconciler } from "../../src/adapters/identity-sync/worker.js";
+import { newMembership } from "../../src/domain/membership.js";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
 import type { IdentitySyncClaim, IdentitySyncItem, IdentitySyncQueue } from "../../src/usecases/ports.js";
 import { eventually } from "../support/eventually.js";
 import { RecordingLogger, TestClock, caller, createCore, insertBareTenant, queueOf } from "../support/harness.js";
 
-/** `count` tenants, one millisecond apart, each with a queued item; nothing reconciled yet. */
+/** `count` tenants, one millisecond apart, each with a member and a queued item; nothing reconciled yet. */
 async function withTenants(count: number) {
   const core = createCore();
   const ids: string[] = [];
   for (let n = 1; n <= count; n += 1) {
     core.clock.tick();
     const tenant = await insertBareTenant(core, `tenant-${n}`);
-    await core.store.transaction((repositories) => repositories.identitySync.enqueue("tenant", tenant.id, core.clock.now()));
+    await core.store.transaction(async (repositories) => {
+      await repositories.memberships.insert(newMembership({ tenantId: tenant.id, userId: "user-1", role: "trader", now: core.clock.now() }));
+      await repositories.identitySync.enqueue("tenant", tenant.id, core.clock.now());
+    });
     ids.push(tenant.id);
   }
   const workerWith = (options: Partial<IdentitySyncWorkerOptions> = {}) =>
@@ -288,7 +292,7 @@ describe("IdentitySyncWorker", () => {
 
     expect(started).toHaveLength(1);
     expect(core.identity.organizations.size).toBe(1);
-    expect(core.store.snapshot().identitySync).toHaveLength(2);
+    expect(core.store.snapshot().identitySync.filter(({ kind }) => kind === "tenant")).toHaveLength(2);
   });
 
   it("keeps polling after the queue fails, and a stop does not wait out the pause", async () => {

@@ -84,6 +84,15 @@ describe("ReconcileIdentity", () => {
     expect(identity.calls).toEqual([]);
   });
 
+  it("brings no organization back for a tenant whose members are gone", async () => {
+    const { identity, reconcile, store, tenant } = await acme();
+    vi.spyOn(store.repositories.memberships, "list").mockResolvedValue([]);
+
+    await reconcile.execute({ kind: "tenant", target: tenant.id });
+
+    expect(identity.calls).toEqual([]);
+  });
+
   it("puts a member in the organization and in the group of the role, the organization first", async () => {
     const { identity, reconcile, tenant } = await acme();
 
