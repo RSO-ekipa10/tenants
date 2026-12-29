@@ -58,6 +58,7 @@ describe("the database work of a request", () => {
       "BEGIN",
       "SELECT pg_advisory_xact_lock",
       "SELECT shared.tenants",
+      "SELECT shared.tenants",
       "INSERT shared.tenants",
       "SELECT set_config",
       "INSERT shared.memberships",

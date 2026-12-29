@@ -96,7 +96,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         return done(undefined);
       },
       // Transactions run one at a time here, which is the lock already.
-      lockCreator: () => done(undefined),
+      lockCreations: () => done(undefined),
       countCreatedBy: (userId) => done(state().tenants.filter((tenant) => tenant.createdBy === userId).length),
       nthNewestSince: (n, since) => done(nthNewest(n, since, state().tenants)),
     },

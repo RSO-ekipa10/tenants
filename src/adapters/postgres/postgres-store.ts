@@ -10,8 +10,10 @@ import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/s
 import { currentTraceparent } from "../tracing/events.js";
 import { inTransaction, withClient } from "./with-client.js";
 
-// The advisory lock of the outbox claim. Advisory keys share one space per database; the migration lock is 726_001.
+// The advisory locks of the outbox claim and of creating a tenant. Advisory keys share one space per database; the
+// migration lock is 726_001.
 export const OUTBOX_RELAY_LOCK_KEY = 726_002;
+const CREATIONS_LOCK_KEY = 726_003;
 
 /** A pool or one client of a transaction: the repositories run their statements on either. */
 type Queryable = Pick<pg.Pool, "query">;
@@ -221,9 +223,10 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
           tenant.suspendedReason,
         ]);
       },
-      async lockCreator(userId) {
-        // A transaction-level advisory lock: released at commit or rollback, also when the connection breaks.
-        await db.query("SELECT pg_advisory_xact_lock(hashtextextended('tenants:create:' || $1, 0))", [userId]);
+      async lockCreations() {
+        // A transaction-level advisory lock: released at commit or rollback, also when the connection breaks. One for the
+        // whole platform, which a few creations an hour can afford.
+        await db.query("SELECT pg_advisory_xact_lock($1)", [CREATIONS_LOCK_KEY]);
       },
       async countCreatedBy(userId) {
         const { rows } = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM shared.tenants WHERE created_by = $1", [userId]);

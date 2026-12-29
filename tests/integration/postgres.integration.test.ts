@@ -511,7 +511,7 @@ describe("use cases over PostgreSQL", () => {
     expect(await count("SELECT 1 FROM shared.identity_sync WHERE kind = 'member' AND target = 'user-1'")).toBe(1);
   });
 
-  it("let one of a user's two simultaneous creations at the limit through, under the creator's lock", async () => {
+  it("let one of a user's two simultaneous creations at the limit through", async () => {
     const deps = depsOver(store);
     const create = new CreateTenant(deps, { perUserMax: 2, perHourMax: 100, open: true });
     await create.execute({ name: "First", slug: "first", emailVerified: true, caller: caller("user-1") });
@@ -525,6 +525,17 @@ describe("use cases over PostgreSQL", () => {
     expect(settled.find((result) => result.status === "rejected")).toMatchObject({ reason: { code: "tenant_limit_reached" } });
     expect(await count("SELECT 1 FROM shared.tenants WHERE created_by = 'user-1'")).toBe(2);
     expect(await count("SELECT 1 FROM shared.memberships WHERE user_id = 'user-1'")).toBe(2);
+  });
+
+  it("make no more organizations than the hour has left, however many users ask at once", async () => {
+    const create = new CreateTenant(depsOver(store), { perUserMax: 3, perHourMax: 4, open: true });
+    const ask = (n: number) => create.execute({ name: `T${n}`, slug: `t-${n}`, emailVerified: true, caller: caller(`user-${n}`, n) });
+
+    const settled = await Promise.allSettled(Array.from({ length: 12 }, (_, n) => ask(n)));
+
+    expect(settled.filter(({ status }) => status === "fulfilled")).toHaveLength(4);
+    for (const result of settled) if (result.status === "rejected") expect(result.reason).toMatchObject({ code: "tenant_creation_busy", retryAfterSeconds: 3600 });
+    expect(await count("SELECT 1 FROM shared.tenants")).toBe(4);
   });
 
   it("store a suspension with its reason and version, and a reactivation that clears them", async () => {

@@ -105,10 +105,12 @@ to any signed-in user but limited in layers, the cheapest refusal first and noth
 1. The token's `email_verified` must be `true`: every tenant takes a real mailbox.
 2. `TENANT_CREATION=closed` pauses creation altogether (`503`, `Retry-After: 300`), e.g. during a wave of spam.
 3. At most `TENANT_CREATIONS_PER_HOUR_MAX` tenants in the last hour across the platform (`429`, `Retry-After` until
-   the oldest of them is an hour old). Counted without a lock, so a race may let a few more through.
-4. At most `TENANTS_PER_USER_MAX` tenants created by one user, suspended ones included (`409`). Counted again inside
-   the creating transaction under a per-user advisory lock, so two requests of one user cannot both pass the limit.
+   one of them is an hour old).
+4. At most `TENANTS_PER_USER_MAX` tenants created by one user, suspended ones included (`409`).
 5. Reserved slugs (`admin`, `api`, `www`, `chance`, ...) are answered like a taken slug.
+
+Both counts are repeated inside the creating transaction, under one advisory lock for the whole platform: creations run
+one after the other there, so requests that come together, at any instance, pass no more often than the limits allow.
 
 Created tenants and every one of these refusals are counted (`tenants_created_total` and
 `tenant_creation_refused_total` by reason, see "Metrics"), so a wave of new tenants or of attempts can be seen.

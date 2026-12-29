@@ -35,10 +35,10 @@ export interface TenantRepository {
   /** Writes the status fields of the tenant (status, statusVersion, suspendedAt, suspendedReason); the rest stays. */
   updateStatus(tenant: Tenant): Promise<void>;
   /**
-   * Inside a transaction: waits until no other transaction holds this user's creation lock, then holds it to the end
-   * of this one, so the count below and the insert of one user's creations run one after the other.
+   * Inside a transaction: waits until no other transaction holds the lock of creations, then holds it to the end of this
+   * one, so that the counts below and the insert run one creation after the other.
    */
-  lockCreator(userId: string): Promise<void>;
+  lockCreations(): Promise<void>;
   /** The tenants this user created, whatever their status now. */
   countCreatedBy(userId: string): Promise<number>;
   /** When the n-th newest tenant created after `since` was created; null when there are fewer. */
