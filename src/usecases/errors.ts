@@ -109,6 +109,13 @@ export class IdentityProviderRejected extends Error {
   }
 }
 
+/** The account is gone: somebody deleted it at the provider. Nothing can be repaired, and nothing has to be. */
+export class IdentityUserGone extends IdentityProviderRejected {
+  constructor(options?: ErrorOptions) {
+    super(404, "The identity provider does not know the user", options);
+  }
+}
+
 export function fromDomainError(error: DomainError): UseCaseError {
   switch (error.code) {
     case "invalid_name":

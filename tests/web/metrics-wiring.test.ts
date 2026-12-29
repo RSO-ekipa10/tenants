@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { tenantOfRequest } from "../../src/web/auth.js";
 
 // tests/outages.test.ts starts src/main.ts but never scrapes it, so what only it decides about the metrics is read from
-// its text: where the tenant and the version come from, the port of the listener, and that the listener closes.
+// its text: where the tenant and the version come from, the port of the listener, and that the listener closes. So are
+// the limits it hands on, whose settings would otherwise do nothing without anybody noticing.
 
 const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8").replace(/\s+/g, " ");
 
@@ -36,6 +37,16 @@ describe("src/main.ts", () => {
 
   it("puts the counters of created tenants on the registry that the listener serves", () => {
     expect(main).toContain("tenantCreation: createTenantCreationCounters(metrics.registry),");
+  });
+
+  it("reports the age of the oldest event of the store's outbox, which an alert watches", () => {
+    expect(main).toContain("registerOutboxAge(metrics.registry, { outbox: store.repositories.outbox, clock: systemClock });");
+  });
+
+  it("hands every limit of the settings to the use case it is for", () => {
+    expect(main).toContain("createTenant: new CreateTenant(deps, config.tenantCreation),");
+    expect(main).toContain("createInvite: new CreateInvite(deps, config.invitesPerHourMax),");
+    expect(main).toContain("changeMemberRole: new ChangeMemberRole(deps, config.roleChangesPerDayMax),");
   });
 
   it("serves the metrics on METRICS_PORT, before the API starts to listen", () => {

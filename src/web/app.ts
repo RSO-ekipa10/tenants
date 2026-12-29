@@ -16,6 +16,7 @@ import { registerMeRoutes } from "./routes/me.js";
 import { registerShareJoinRoutes } from "./routes/share-joins.js";
 import { registerTenantRoutes } from "./routes/tenants.js";
 import type { TenantCreationRecorder } from "./routes/tenants.js";
+import { useValidators } from "./validators.js";
 
 export interface WebDeps {
   logger: PinoLogger;
@@ -67,8 +68,8 @@ export function buildApp(deps: WebDeps): FastifyInstance {
     bodyLimit: 16 * 1024,
     routerOptions: { maxParamLength: MAX_PARAM_LENGTH },
     frameworkErrors: frameworkErrorHandler,
-    ajv: { customOptions: { allErrors: true, removeAdditional: false, coerceTypes: "array" } },
   });
+  useValidators(app);
 
   const registeredRoutes: RegisteredRoute[] = [];
   app.decorate("registeredRoutes", registeredRoutes);

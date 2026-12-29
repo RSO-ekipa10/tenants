@@ -5,7 +5,7 @@ import { RESERVED_SLUGS, newTenant } from "../domain/tenant.js";
 import type { Tenant } from "../domain/tenant.js";
 import { Conflict, Forbidden, LimitReached, TemporarilyClosed, TooMany, guardDomain } from "./errors.js";
 import type { Caller, TenantRepository, UseCaseDeps } from "./ports.js";
-import { eventContext, hourBefore, outboxMessage, secondsUntilFree } from "./support.js";
+import { HOUR_MS, eventContext, outboxMessage, secondsUntilFree, windowStart } from "./support.js";
 
 export interface CreateTenantInput {
   name: string;
@@ -59,11 +59,7 @@ export class CreateTenant {
     const userId = input.caller.userId;
     const tenant = guardDomain(() => newTenant({ id: ids.newId(), name: input.name, slug: input.slug, createdBy: userId, now }));
 
-    // Not under a lock: a race lets a few more through, which the hour's cap can afford.
-    const lastHour = await tenants.countCreatedSince(hourBefore(now));
-    if (lastHour.count >= this.limits.perHourMax) {
-      throw new TooMany("tenant_creation_busy", "Many organizations were created in the last hour; try again later", secondsUntilFree(lastHour.oldest, now));
-    }
+    await this.assertHourHasRoom(tenants, now);
     await this.assertBelowUserLimit(tenants, userId);
 
     // Answers the usual case early; a race is decided by the unique slug of the insert.
@@ -76,8 +72,9 @@ export class CreateTenant {
     const joined = memberJoinedEvent(membership, eventContext(this.deps, input.caller, now), { via: "created" });
 
     await store.transaction(async (repositories) => {
-      // Counted again under the lock: two requests of one user at the limit cannot both pass.
-      await repositories.tenants.lockCreator(userId);
+      // Counted again under the lock: of requests that come together, no more pass than the limits have left.
+      await repositories.tenants.lockCreations();
+      await this.assertHourHasRoom(repositories.tenants, now);
       await this.assertBelowUserLimit(repositories.tenants, userId);
       await repositories.tenants.insert(tenant);
       await repositories.memberships.insert(membership);
@@ -89,6 +86,12 @@ export class CreateTenant {
     });
 
     return { tenant, membership };
+  }
+
+  private async assertHourHasRoom(tenants: TenantRepository, now: Date): Promise<void> {
+    const usedUp = await tenants.nthNewestSince(this.limits.perHourMax, windowStart(HOUR_MS, now));
+    if (usedUp === null) return;
+    throw new TooMany("tenant_creation_busy", "Many organizations were created in the last hour; try again later", secondsUntilFree(usedUp, HOUR_MS, now));
   }
 
   private async assertBelowUserLimit(tenants: TenantRepository, userId: string): Promise<void> {

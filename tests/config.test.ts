@@ -98,7 +98,8 @@ describe("loadConfig", () => {
       TENANTS_PER_USER_MAX: "1",
       TENANT_CREATIONS_PER_HOUR_MAX: "500",
       TENANT_CREATION: "closed",
-      ROLE_CHANGES_PER_HOUR_MAX: "7",
+      INVITES_PER_HOUR_MAX: "9",
+      ROLE_CHANGES_PER_DAY_MAX: "7",
     });
     expect(config).toMatchObject({
       appEnv: "dev",
@@ -121,7 +122,8 @@ describe("loadConfig", () => {
       outgoing: { attempts: 2, retryInitialMs: 50, retryMaxMs: 500, budgetMs: 0, breakerOpenMs: 5000, maxConcurrent: 4 },
       shutdownDelayMs: 0,
       tenantCreation: { perUserMax: 1, perHourMax: 500, open: false },
-      roleChangesPerHourMax: 7,
+      invitesPerHourMax: 9,
+      roleChangesPerDayMax: 7,
       auth: expect.objectContaining({ rolesClaim: "resource_access.chance.roles", tenantClaim: "org" }),
     });
   });
@@ -278,10 +280,10 @@ describe("loadConfig", () => {
     }
   });
 
-  it("allows an organization 100 role changes an hour when nothing is set, and never none", () => {
-    expect(loadConfig(production).roleChangesPerHourMax).toBe(100);
-    for (const max of ["0", "10001", "many"]) {
-      expect(problemsOf({ ...production, ROLE_CHANGES_PER_HOUR_MAX: max })).toEqual(["ROLE_CHANGES_PER_HOUR_MAX must be an integer from 1 to 10000"]);
+  it("allows an organization 100 invites an hour and 100 role changes a day when nothing is set, and never none", () => {
+    expect(loadConfig(production)).toMatchObject({ invitesPerHourMax: 100, roleChangesPerDayMax: 100 });
+    for (const name of ["INVITES_PER_HOUR_MAX", "ROLE_CHANGES_PER_DAY_MAX"]) {
+      for (const max of ["0", "10001", "many"]) expect(problemsOf({ ...production, [name]: max })).toEqual([`${name} must be an integer from 1 to 10000`]);
     }
   });
 

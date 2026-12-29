@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { responseErrors } from "../support/contracts.js";
-import { TEST_LIMITS, TEST_ROLE_CHANGES, caller, createHarness } from "../support/harness.js";
+import { TEST_INVITES, TEST_LIMITS, TEST_ROLE_CHANGES, caller, createHarness } from "../support/harness.js";
 import type { TokenOptions } from "../support/tokens.js";
 
 type Harness = Awaited<ReturnType<typeof createHarness>>;
@@ -185,6 +185,19 @@ describe("creating and listing tenants", () => {
     expect(h.store.snapshot().tenants.some((tenant) => tenant.slug === "bad-name")).toBe(false);
   });
 
+  it.each([
+    ["/v1/tenants", { name: "Acme", slug: false }, "slug"],
+    ["/v1/tenants", { name: 2026, slug: "acme-2026" }, "name"],
+    ["/v1/tenants", { name: ["Acme"], slug: "acme-list" }, "name"],
+    ["/v1/invites/accept", { code: 1234567890123456 }, "code"],
+  ])("answers 400 for a %s body with a value of another type, and converts none", async (path, body, field) => {
+    const before = h.store.snapshot().tenants.length;
+    const refused = await call("POST", path, { token: CREATOR, body });
+    expect(refused).toMatchObject({ status: 400, body: { code: "validation_failed", errors: [{ field }] } });
+    expectContract(path, "post", refused);
+    expect(h.store.snapshot().tenants).toHaveLength(before);
+  });
+
   it("answers 400 naming every invalid field, whether the schema or the domain finds it", async () => {
     const bySchema = await call("POST", "/v1/tenants", { token: CREATOR, body: { name: "", slug: "Bad Slug", extra: 1 } });
     expect(bySchema).toMatchObject({ status: 400, body: { code: "validation_failed" } });
@@ -361,8 +374,49 @@ describe("limits on creating tenants", () => {
   });
 });
 
+describe("an id in a path", () => {
+  it("is refused with 400 in the form urn:uuid, which PostgreSQL does not read", async () => {
+    const own = await createHarness();
+    const { tenant } = await own.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+    const invite = await own.useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
+    const admin = await own.bearer({ sub: "founder", roles: ["tenant-admin"], organization: [tenant.id] });
+    const platform = await own.bearer({ sub: "platform-1", roles: ["platform-admin"] });
+    const send = (method: "POST" | "DELETE", url: string, headers: Record<string, string>, payload?: object) =>
+      own.app.inject({ method, url, headers, ...(payload && { payload }) });
+
+    const answers = [
+      await send("DELETE", `/v1/tenants/${tenant.id}/invites/urn:uuid:${invite.id}`, admin),
+      await send("POST", `/v1/tenants/urn:uuid:${tenant.id}/suspend`, platform, { reason: "because" }),
+      await send("POST", `/v1/tenants/urn:uuid:${tenant.id}/reactivate`, platform),
+    ];
+    const upperCase = await send("DELETE", `/v1/tenants/${tenant.id}/invites/${invite.id.toUpperCase()}`, admin);
+    await own.app.close();
+
+    expect(answers.map((answer) => [answer.statusCode, answer.json<{ code: string }>().code])).toEqual(answers.map(() => [400, "validation_failed"]));
+    expect(upperCase.statusCode).toBe(204);
+  });
+});
+
+describe("the limit on invites", () => {
+  it("answers 429 invite_creation_busy with Retry-After once the organization's hour is used up", async () => {
+    const own = await createHarness();
+    const { tenant } = await own.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+    const headers = await own.bearer({ sub: "founder", roles: ["tenant-admin"], organization: [tenant.id] });
+    const create = () => own.app.inject({ method: "POST", url: `/v1/tenants/${tenant.id}/invites`, headers });
+    for (let n = 0; n < TEST_INVITES; n += 1) expect((await create()).statusCode).toBe(201);
+
+    const refused = await create();
+    await own.app.close();
+
+    expect(refused.statusCode).toBe(429);
+    expect(refused.headers["retry-after"]).toBe("3600");
+    expect(refused.json()).toMatchObject({ code: "invite_creation_busy" });
+    expect(responseErrors("/v1/tenants/{id}/invites", "post", 429, refused.json())).toEqual([]);
+  });
+});
+
 describe("the limit on role changes", () => {
-  it("answers 429 role_change_busy with Retry-After once the organization's hour is used up", async () => {
+  it("answers 429 role_change_busy with Retry-After once the organization's day is used up", async () => {
     const own = await createHarness();
     const { tenant } = await own.useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
     const invite = await own.useCases.createInvite.execute({ tenantId: tenant.id, role: "trader", maxUses: 1, expiresInHours: 1, caller: caller("founder") });
@@ -376,7 +430,7 @@ describe("the limit on role changes", () => {
     await own.app.close();
 
     expect(refused.statusCode).toBe(429);
-    expect(refused.headers["retry-after"]).toBe("3600");
+    expect(refused.headers["retry-after"]).toBe("86400");
     expect(refused.json()).toMatchObject({ code: "role_change_busy" });
     expect(responseErrors("/v1/tenants/{id}/members/{userId}/role", "put", 429, refused.json())).toEqual([]);
   });

@@ -17,6 +17,9 @@ export interface Tenant {
   readonly suspendedReason: string | null;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isTenantId = (text: string): boolean => UUID.test(text);
+
 /** 3 to 40 lowercase letters, digits and dashes, with no dash at either end. */
 export const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 export const NAME_MAX_LENGTH = 100;

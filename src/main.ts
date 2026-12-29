@@ -9,6 +9,7 @@ import { FakeIdentityProvider } from "./adapters/memory/fake-identity-provider.j
 import { MemoryEventPublisher } from "./adapters/memory/memory-publisher.js";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
+import { registerOutboxAge } from "./adapters/metrics/outbox-age.js";
 import { createTenantCreationCounters } from "./adapters/metrics/tenant-creation.js";
 import { NatsEventPublisher } from "./adapters/nats/nats-event-publisher.js";
 import { OutboxRelay } from "./adapters/outbox/relay.js";
@@ -135,6 +136,7 @@ async function main(): Promise<void> {
 
   // The pool's gauges come with a database; the memory store has no pool to report.
   const metrics = createMetrics({ tenantOf: tenantOfRequest, version: config.version, pool: pool ?? undefined });
+  registerOutboxAge(metrics.registry, { outbox: store.repositories.outbox, clock: systemClock });
 
   const app = buildApp({
     logger,
@@ -150,12 +152,12 @@ async function main(): Promise<void> {
       reactivateTenant: new ReactivateTenant(deps),
       getMe: new GetMe(store),
       listMyOrganizations: new ListMyOrganizations(store),
-      createInvite: new CreateInvite(deps),
+      createInvite: new CreateInvite(deps, config.invitesPerHourMax),
       listInvites: new ListInvites(deps),
       revokeInvite: new RevokeInvite(deps),
       acceptInvite: new AcceptInvite(deps),
       listMembers: new ListMembers(store),
-      changeMemberRole: new ChangeMemberRole(deps, config.roleChangesPerHourMax),
+      changeMemberRole: new ChangeMemberRole(deps, config.roleChangesPerDayMax),
       shareJoin: new ShareJoin(deps, admission, flags),
     },
     auth: {

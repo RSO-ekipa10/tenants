@@ -132,8 +132,9 @@ export class MarketsClient implements ShareAdmission {
       throw token.cached ? new StaleToken("markets", 401) : new UnexpectedStatus("markets", 401);
     }
     if (!response.ok) {
-      await response.body?.cancel();
-      throw new UnexpectedStatus("markets", response.status, retryAfterMs(response.headers));
+      const body = parseJson(await response.text().catch(() => ""));
+      const problem = isObject(body) && typeof body["code"] === "string" ? body["code"] : null;
+      throw new UnexpectedStatus("markets", response.status, retryAfterMs(response.headers), problem);
     }
     return parseAdmission(parseJson(await response.text())) ?? { kind: "unavailable", reason: "markets answered something else than an admission" };
   }

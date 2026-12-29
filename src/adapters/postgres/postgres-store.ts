@@ -10,8 +10,13 @@ import { alreadyMember, identitySyncKey, memberNotFound } from "../../usecases/s
 import { currentTraceparent } from "../tracing/events.js";
 import { inTransaction, withClient } from "./with-client.js";
 
-// The advisory lock of the outbox claim. Advisory keys share one space per database; the migration lock is 726_001.
+// The advisory locks of the outbox claim and of creating a tenant. Advisory keys share one space per database; the
+// migration lock is 726_001.
 export const OUTBOX_RELAY_LOCK_KEY = 726_002;
+const CREATIONS_LOCK_KEY = 726_003;
+
+/** What the one statement over all memberships may take; some 100 000 of them need the 5 s that others get. */
+const CHECK_ALL_TIMEOUT_MS = 60_000;
 
 /** A pool or one client of a transaction: the repositories run their statements on either. */
 type Queryable = Pick<pg.Pool, "query">;
@@ -221,20 +226,18 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
           tenant.suspendedReason,
         ]);
       },
-      async lockCreator(userId) {
-        // A transaction-level advisory lock: released at commit or rollback, also when the connection breaks.
-        await db.query("SELECT pg_advisory_xact_lock(hashtextextended('tenants:create:' || $1, 0))", [userId]);
+      async lockCreations() {
+        // A transaction-level advisory lock: released at commit or rollback, also when the connection breaks. One for the
+        // whole platform, which a few creations an hour can afford.
+        await db.query("SELECT pg_advisory_xact_lock($1)", [CREATIONS_LOCK_KEY]);
       },
       async countCreatedBy(userId) {
         const { rows } = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM shared.tenants WHERE created_by = $1", [userId]);
         return rows[0]?.count ?? 0;
       },
-      async countCreatedSince(since) {
-        const { rows } = await db.query<{ count: number; oldest: Date | null }>(
-          "SELECT count(*)::int AS count, min(created_at) AS oldest FROM shared.tenants WHERE created_at > $1",
-          [since],
-        );
-        return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
+      async nthNewestSince(n, since) {
+        const { rows } = await db.query<{ created_at: Date }>("SELECT created_at FROM shared.tenants WHERE created_at > $1 ORDER BY created_at DESC OFFSET $2 LIMIT 1", [since, n - 1]);
+        return rows[0]?.created_at ?? null;
       },
     },
     memberships: {
@@ -329,6 +332,15 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
         );
         return rows.map(toInvite);
       },
+      async nthNewestSince(tenantId, n, since) {
+        const { rows } = await scoped({ tenant: tenantId }, (own) =>
+          own.query<{ created_at: Date }>(
+            "SELECT created_at FROM shared.invite_codes WHERE tenant_id = $1 AND created_at > $2 ORDER BY created_at DESC OFFSET $3 LIMIT 1",
+            [tenantId, since, n - 1],
+          ),
+        );
+        return rows[0]?.created_at ?? null;
+      },
       async revoke(tenantId, id) {
         await scoped({ tenant: tenantId }, (own) => own.query("DELETE FROM shared.invite_codes WHERE tenant_id = $1 AND id = $2", [tenantId, id]));
       },
@@ -377,12 +389,16 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
       async markFailed(id, error) {
         await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
       },
-      async countSince(subject, since) {
-        const { rows } = await db.query<{ count: number; oldest: Date | null }>(
-          "SELECT count(*)::int AS count, min(created_at) AS oldest FROM shared.outbox WHERE subject = $1 AND created_at > $2",
-          [subject, since],
+      async nthNewestSince(subject, n, since) {
+        const { rows } = await db.query<{ created_at: Date }>(
+          "SELECT created_at FROM shared.outbox WHERE subject = $1 AND created_at > $2 ORDER BY created_at DESC OFFSET $3 LIMIT 1",
+          [subject, since, n - 1],
         );
-        return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
+        return rows[0]?.created_at ?? null;
+      },
+      async oldestWaiting() {
+        const { rows } = await db.query<{ oldest: Date | null }>("SELECT min(created_at) AS oldest FROM shared.outbox WHERE published_at IS NULL");
+        return rows[0]?.oldest ?? null;
       },
       async purgePublished(olderThan) {
         const { rowCount } = await db.query("DELETE FROM shared.outbox WHERE published_at < $1", [olderThan]);
@@ -446,14 +462,12 @@ export class PostgresStore implements Store {
 
   async completeIdentitySync({ key, version, leaseToken }: IdentitySyncClaim): Promise<boolean> {
     // The row goes only with the version that was worked on. A newer version stays and loses the lease, so the next
-    // poll takes it at once rather than after the lease. (Both parts of the statement see the row as it was before.)
-    const { rowCount } = await this.pool.query(
-      `WITH finished AS (DELETE FROM shared.identity_sync WHERE key = $1 AND lease_token = $3 AND version = $2 RETURNING key),
-            released AS (UPDATE shared.identity_sync SET lease_until = NULL WHERE key = $1 AND lease_token = $3 AND version <> $2 RETURNING key)
-       SELECT key FROM finished UNION ALL SELECT key FROM released`,
-      [key, version, leaseToken],
-    );
-    return (rowCount ?? 0) > 0;
+    // poll takes it at once rather than after the lease. Two statements: the first may have waited for a change that was
+    // about to commit, and in one statement the second part would still see the row as it was before that change.
+    const finished = await this.pool.query("DELETE FROM shared.identity_sync WHERE key = $1 AND lease_token = $3 AND version = $2", [key, version, leaseToken]);
+    if (finished.rowCount) return true;
+    const released = await this.pool.query("UPDATE shared.identity_sync SET lease_until = NULL WHERE key = $1 AND lease_token = $2", [key, leaseToken]);
+    return (released.rowCount ?? 0) > 0;
   }
 
   async failIdentitySync({ key, version, leaseToken }: IdentitySyncClaim, error: string, retryAt: Date): Promise<boolean> {
@@ -479,19 +493,24 @@ export class PostgresStore implements Store {
   }
 
   async queueRoutineChecks(since: Date, now: Date, spreadMs: number): Promise<number> {
-    // The row of identity_checks is the lock: a second instance waits for the first and then finds it moved on.
-    const { rowCount } = await scopedOver(this.pool)("platform", (all) =>
-      all.query(
-        `WITH turn AS (UPDATE shared.identity_checks SET queued_at = $2 WHERE queued_at <= $1 RETURNING queued_at),
-              everything AS (SELECT 'tenant' AS kind, id::text AS target FROM shared.tenants
-                             UNION ALL SELECT DISTINCT 'member', user_id FROM shared.memberships)
-         INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at, routine)
-         SELECT kind || '/' || target, kind, target, turn.queued_at + random() * $3::integer * interval '1 millisecond', turn.queued_at, turn.queued_at, true
-           FROM turn, everything
-         ON CONFLICT (key) DO NOTHING`,
-        [since, now, spreadMs],
-      ),
-    );
+    // The row of identity_checks is the lock: a second instance does not wait for the first, and later finds it moved on.
+    const queueAll = {
+      text: `WITH due AS (SELECT single FROM shared.identity_checks WHERE queued_at <= $1 FOR UPDATE SKIP LOCKED),
+                  turn AS (UPDATE shared.identity_checks c SET queued_at = $2 FROM due WHERE c.single = due.single RETURNING c.queued_at),
+                  everything AS (SELECT DISTINCT 'tenant' AS kind, tenant_id::text AS target FROM shared.memberships
+                                 UNION ALL SELECT DISTINCT 'member', user_id FROM shared.memberships)
+             INSERT INTO shared.identity_sync (key, kind, target, due_at, created_at, updated_at, routine)
+             SELECT kind || '/' || target, kind, target, turn.queued_at + random() * $3::integer * interval '1 millisecond', turn.queued_at, turn.queued_at, true
+               FROM turn, everything
+             ON CONFLICT (key) DO NOTHING`,
+      values: [since, now, spreadMs],
+      // Read by pg for a single query as well, which its types do not say.
+      query_timeout: CHECK_ALL_TIMEOUT_MS + 1000,
+    };
+    const { rowCount } = await scopedOver(this.pool)("platform", async (all) => {
+      await all.query("SELECT set_config('statement_timeout', $1, true)", [String(CHECK_ALL_TIMEOUT_MS)]);
+      return all.query(queueAll);
+    });
     return rowCount ?? 0;
   }
 }
@@ -503,7 +522,7 @@ export class PostgresStore implements Store {
  * not before the relay's wait for the broker inside one is over. So nothing holds one of the few connections for good.
  */
 export function createPool(connectionString: string, max: number, statementTimeoutMs = 5000): pg.Pool {
-  return new pg.Pool({
+  const pool = new pg.Pool({
     connectionString,
     max,
     connectionTimeoutMillis: 3000,
@@ -512,7 +531,16 @@ export function createPool(connectionString: string, max: number, statementTimeo
     query_timeout: statementTimeoutMs + 1000,
     idle_in_transaction_session_timeout: Math.max(10_000, 2 * statementTimeoutMs),
   });
+  return neverWithoutListener(pool);
+}
+
+/**
+ * The pool stops listening to a client as it hands it out, and withClient begins a moment later. PostgreSQL can end a new
+ * connection right between the two, and an error nobody listens to ends the process. The next statement fails anyway.
+ */
+function neverWithoutListener(pool: pg.Pool): pg.Pool {
+  return pool.on("connect", (client) => void client.on("error", () => undefined));
 }
 
 /** One connection without those limits: a migration, or the wait for another instance's, may take longer. */
-export const createMigrationPool = (connectionString: string): pg.Pool => new pg.Pool({ connectionString, max: 1, connectionTimeoutMillis: 3000 });
+export const createMigrationPool = (connectionString: string): pg.Pool => neverWithoutListener(new pg.Pool({ connectionString, max: 1, connectionTimeoutMillis: 3000 }));

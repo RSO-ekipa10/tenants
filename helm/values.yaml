@@ -88,9 +88,11 @@ env:
   TENANTS_PER_USER_MAX: "3"
   TENANT_CREATIONS_PER_HOUR_MAX: "20"
   TENANT_CREATION: open
-  # Role changes of one organization: each is an event that the broker and the audit log keep. Above it nobody becomes an
-  # admin; taking the role away always works.
-  ROLE_CHANGES_PER_HOUR_MAX: "100"
+  # Invites of one organization. A demotion deletes those of the demoted admin, so there must not be millions.
+  INVITES_PER_HOUR_MAX: "100"
+  # Role changes of one organization: each is an event that the broker keeps for STREAM_MAX_AGE_DAYS and the audit log for
+  # good. 100 a day fill 2 % of the stream. Above it nobody becomes an admin; taking the role away always works.
+  ROLE_CHANGES_PER_DAY_MAX: "100"
   # The mounted files of `runtime` and `flags` are also read this often: a ConfigMap update swaps a link, which a watch can
   # miss.
   RUNTIME_CONFIG_POLL_MS: "10000"

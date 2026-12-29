@@ -53,7 +53,8 @@ Status codes worth knowing:
 - `503 database_unavailable` with `Retry-After: 5`: no connection within 3 s (the database is down, starting or its pool
   is full), or a statement over `DATABASE_STATEMENT_TIMEOUT_MS`. PostgreSQL ends such a statement itself; when it says
   nothing at all (it hangs, or the network is gone), the service gives up a second later and closes the connection. A
-  connection lost during a change leaves open whether it was made, so read before you repeat it.
+  connection lost during a change leaves open whether it was made, so read before you repeat it. One of two
+  changes that wait for each other gets this answer too: PostgreSQL ends it, and nothing of it was made.
 - `503 overloaded` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
   than `MAX_EVENT_LOOP_DELAY_MS`. The request is refused before its token is checked, so nothing happened. The probes are
   never refused: a service restarted for being busy only gets busier (`src/web/load-shedding.ts`).
@@ -68,11 +69,16 @@ Status codes worth knowing:
   `404 invite_not_found` like one that never existed, also to a member who accepts again.
 - `409 last_admin`: the role change would leave the tenant without a tenant admin. Role changes of one tenant lock its
   row and run one after the other, so two admins who demote each other at once cannot both succeed.
-- `429 role_change_busy` with `Retry-After`: the organization has used up its `ROLE_CHANGES_PER_HOUR_MAX` role changes of
-  the last hour (100). Each is an event that the broker and the audit log keep, so switching one role back and forth could
-  fill both. They are counted by their events in the outbox, in the transaction of the change; setting the role a member
-  already has counts for nothing. Only making somebody an admin is refused. Taking the role away always works, or one admin
-  could use the hour up and could not be removed.
+- `429 invite_creation_busy` with `Retry-After`: the organization has made `INVITES_PER_HOUR_MAX` invites in the last hour
+  (100), revoked ones not counted. Without a limit an admin could make so many admin invites that a demotion, which deletes
+  them, would run into the time limit of the database and fail every time. Now at most 72,000 can be open, an hour's worth
+  for each hour of the 30 days an invite may last.
+- `429 role_change_busy` with `Retry-After`: the organization has used up its `ROLE_CHANGES_PER_DAY_MAX` role changes of
+  the last 24 hours (100). Each is an event of about 830 bytes that the broker keeps for 30 days and the audit log for good.
+  A limit per hour would not do: 100 an hour in the three organizations of one user fill the stream of all organizations in
+  three weeks, 100 a day take 2 % of it. They are counted by their events in the outbox, in the transaction of the change;
+  setting the role a member already has counts for nothing. Only making somebody an admin is refused. Taking the role away
+  always works, or one admin could use the day up and could not be removed.
 - `403 forbidden` on a tenant's admin endpoints (invites, member list, role change) also when the token still says
   `tenant-admin` but the membership no longer does: the old token of a demoted admin cannot undo the demotion. Nor can a
   code they made earlier: the demotion also revokes their admin invites that still had uses left.
@@ -99,10 +105,12 @@ to any signed-in user but limited in layers, the cheapest refusal first and noth
 1. The token's `email_verified` must be `true`: every tenant takes a real mailbox.
 2. `TENANT_CREATION=closed` pauses creation altogether (`503`, `Retry-After: 300`), e.g. during a wave of spam.
 3. At most `TENANT_CREATIONS_PER_HOUR_MAX` tenants in the last hour across the platform (`429`, `Retry-After` until
-   the oldest of them is an hour old). Counted without a lock, so a race may let a few more through.
-4. At most `TENANTS_PER_USER_MAX` tenants created by one user, suspended ones included (`409`). Counted again inside
-   the creating transaction under a per-user advisory lock, so two requests of one user cannot both pass the limit.
+   one of them is an hour old).
+4. At most `TENANTS_PER_USER_MAX` tenants created by one user, suspended ones included (`409`).
 5. Reserved slugs (`admin`, `api`, `www`, `chance`, ...) are answered like a taken slug.
+
+Both counts are repeated inside the creating transaction, under one advisory lock for the whole platform: creations run
+one after the other there, so requests that come together, at any instance, pass no more often than the limits allow.
 
 Created tenants and every one of these refusals are counted (`tenants_created_total` and
 `tenant_creation_refused_total` by reason, see "Metrics"), so a wave of new tenants or of attempts can be seen.
@@ -187,17 +195,23 @@ Keycloak's admin API as the realm's `tenants` service account, under the policy 
 
 Every call is idempotent, so running an item twice does no harm. A Keycloak outage therefore never fails a
 change: the items wait and are tried again, sooner while Keycloak is unavailable (1 s, doubling up to 5 min) and
-every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself).
+every 5 min, logged as an error with the status, when it refuses (a missing permission does not fix itself). Once a day
+such a line has `needsPerson: true`. So does the one about an organization that somebody renamed in Keycloak, whose name
+and alias have to stay the tenant's id: it is looked up by its name. A user's other organizations do not wait for one that
+fails. A member whose account was deleted in Keycloak is no such case: nothing can be written
+for them, so the item is finished with a warning.
 `GET /v1/me` answers `identityPending: true` while the user's item is queued; until then a new token may lack the
 membership.
 
-Once a day everything goes into the queue, whether it changed or not: every tenant and every user with a membership. So
+Once a day everything goes into the queue, whether it changed or not: every tenant with a member and every user with a
+membership. A tenant without members has left: its organization was deleted by hand and must not come back, neither by
+this check nor by one that was queued before. So
 what somebody changed in Keycloak by hand, or what a restore of its database took back, is put right although nothing
 changed here. One instance queues them (the table `identity_checks` holds the time of the last such day), each due at some
 moment of the next six hours. A check only reads as long as Keycloak is right. It waits behind every change, does not count as
-`identityPending`, and one that Keycloak refuses is logged as an error and left to the next day. It never removes a
+`identityPending`, and one that Keycloak refuses is logged for a person and left to the next day. It never removes a
 membership that only Keycloak has. After a restore of Keycloak's database, two statements check everything at once; the
-second one goes a minute after the first:
+second one goes as soon as the log says "Queued the daily check", a minute or two after the first:
 
 ```sql
 UPDATE shared.identity_checks SET queued_at = '-infinity';
@@ -212,6 +226,13 @@ slow for its lease can neither remove the item nor end the lease of the one that
 more instead: its last calls may have put what it read minutes ago over the newer role in Keycloak. A trigger issues the
 token (`migrations/008_identity_sync_fencing.sql`), so the claims of an earlier version get one too while an update runs
 both; what that version itself ends late is not checked until its last instance is gone.
+
+A version from before the daily check takes its rows for changes that wait, and tells everybody for hours that the
+organization is still being set up. After a rollback to one:
+
+```sql
+DELETE FROM shared.identity_sync WHERE routine;
+```
 
 ## Outgoing calls
 
@@ -271,7 +292,8 @@ workflow restarts the Deployment when a value has changed, and whoever changes t
 | `TENANTS_PER_USER_MAX` | `3` | no | Tenants one user may create, whatever their status (1 to 100) |
 | `TENANT_CREATIONS_PER_HOUR_MAX` | `20` | no | Tenants created across the platform in the last hour (1 to 10000) |
 | `TENANT_CREATION` | `open` | no | `closed` pauses creating tenants |
-| `ROLE_CHANGES_PER_HOUR_MAX` | `100` | no | Role changes of one organization in the last hour (1 to 10000) |
+| `INVITES_PER_HOUR_MAX` | `100` | no | Invites of one organization in the last hour (1 to 10000) |
+| `ROLE_CHANGES_PER_DAY_MAX` | `100` | no | Role changes of one organization in the last 24 hours (1 to 10000) |
 | `RUNTIME_CONFIG_DIR` | none | no | The mounted directory of `runtime.json` (the log level) and `flags.json` (see "Feature flags"); the chart sets it. Without it the level stays that of the start and every flag keeps its default |
 | `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the files are read besides the watch (1000 to 3600000) |
 | `OUTBOX_POLL_MS` | `300` | no | How long the relay waits before it looks at an empty outbox again (50 to 60000) |
@@ -357,6 +379,9 @@ and `:hidden` for any other part of a path that has 16 or more characters and is
 the code as well (`src/logger.ts`). A proxy in front writes its own access log: a code is safe from that one only in the
 body.
 
+`needsPerson: true` stands in the error line of a change that the identity provider refuses (a role missing at this service's
+client, say): it is tried again every five minutes, but until somebody repairs the cause the member's tokens stay as they are.
+
 ## Metrics
 
 The service counts and times its requests: rate, errors and duration of the HTTP API in the Prometheus text format.
@@ -372,6 +397,7 @@ all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters
 | `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |
 | `tenants_created_total` | counter | none |
 | `tenant_creation_refused_total` | counter | `reason`: `email_not_verified`, `tenant_creation_paused`, `tenant_creation_busy`, `tenant_limit_reached` or `slug_taken` |
+| `outbox_oldest_event_age_seconds` | gauge | none |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
 - **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
@@ -393,6 +419,9 @@ all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters
 - **The database pool** is read at every scrape, so the three series show it as it is at that moment. Waiting clients
   above 0 mean that requests queue for a connection: the pool is the bottleneck, too small or its connections held
   too long. Without a database (`APP_ENV=local` and no `DATABASE_URL`) the series are absent.
+- **The outbox age** says whether the events get out. It is 0 or below a second as a rule; while it grows, the other
+  services hear nothing of new organizations, members and roles. The database is asked at every scrape, so the age
+  also grows while the relay hangs, and the series is missing while the database does not answer.
 - **Created tenants and refusals** are this service's own two counters, counted by `POST /v1/tenants` once the use
   case has answered; the `reason` is the code of the refusal (see "Limits on creating tenants"). A request without a
   token or with a body the schema turns away is in neither. Every reason is there from the start with 0, so a rate
@@ -556,8 +585,10 @@ answering every token with 401.
 
 Traps this service ran into, each handled in the file named. They hold for any service built the same way.
 
-- **Fastify's Ajv coerces types** (`coerceTypes: "array"` here, for the query strings): a body field `"5"` passes as the
-  number 5. A service that takes amounts turns coercion off for its bodies.
+- **Fastify's Ajv coerces types.** The query strings need that (`coerceTypes: "array"`), but a body field `"5"` would pass as
+  the number 5 and the slug `false` as a text, so the bodies have a validator without it (`src/web/validators.ts`).
+- **The format `uuid` of ajv-formats takes `urn:uuid:<id>` too**, PostgreSQL does not: a 500 that anybody could cause. The
+  format is defined anew in the same file.
 - **pg returns `bigint` and `count(*)` as strings**: the queue versions and the admin count go through `Number(...)`
   (`src/adapters/postgres/postgres-store.ts`).
 - **The in-memory store swaps a transaction's draft in at commit**, so every method that writes outside a transaction

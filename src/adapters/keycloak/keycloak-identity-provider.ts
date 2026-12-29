@@ -1,7 +1,7 @@
 import { ROLES, isRole } from "../../domain/role.js";
 import type { Role } from "../../domain/role.js";
 import type { TenantStatus } from "../../domain/tenant.js";
-import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../usecases/errors.js";
+import { IdentityProviderRejected, IdentityProviderUnavailable, IdentityUserGone } from "../../usecases/errors.js";
 import type { IdentityProvider } from "../../usecases/ports.js";
 import { ClientCredentialsToken } from "../http/client-credentials-token.js";
 import { StaleToken, UnexpectedStatus, isObject, mayPassSoon, parseJson, refusedAtOnce, resiliencePolicy, retryAfterMs } from "../http/resilience.js";
@@ -78,13 +78,7 @@ export class KeycloakIdentityProvider implements IdentityProvider {
   ensureOrganization(tenantId: string, name: string, status: TenantStatus): Promise<void> {
     return this.named("ensureOrganization", async () => {
       const attributes = pickerAttributes(name, status);
-      let found = await this.findOrganization(tenantId);
-      if (found === null) {
-        // 409: another instance created it a moment ago. The answer has no body to rely on, so it is read back.
-        const body = { name: tenantId, alias: tenantId, description: name, enabled: true, attributes };
-        await this.send("POST", "/organizations", { body, accept: [409] });
-        found = await this.foundOrganization(tenantId);
-      }
+      const found = await this.foundOrCreated(tenantId, name, attributes);
       // On their next sync, organizations from before the attributes get them, and one that an earlier version disabled
       // for a suspension is enabled again.
       if (!found.enabled || !hasAttributes(found.attributes, attributes)) await this.update(found.id, attributes);
@@ -93,11 +87,19 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     });
   }
 
+  createOrganizationIfMissing(tenantId: string, name: string, status: TenantStatus): Promise<void> {
+    return this.named("createOrganizationIfMissing", async () => {
+      const { id } = await this.foundOrCreated(tenantId, name, pickerAttributes(name, status));
+      await this.roleGroups(id);
+    });
+  }
+
   addMember(tenantId: string, userId: string): Promise<void> {
     return this.named("addMember", async () => {
       const organizationId = await this.organizationOf(tenantId);
-      // The body is the user id as a JSON string; 409: a member already.
-      await this.send("POST", `/organizations/${segment(organizationId)}/members`, { body: userId, accept: [409] });
+      // The body is the user id as a JSON string; 409: a member already; 404: no such user, as the organization was there.
+      const { status } = await this.send("POST", `/organizations/${segment(organizationId)}/members`, { body: userId, accept: [409, 404] });
+      if (status === 404) throw new IdentityUserGone();
     });
   }
 
@@ -165,6 +167,19 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     return found;
   }
 
+  private async foundOrCreated(tenantId: string, name: string, attributes: Attributes): Promise<FoundOrganization> {
+    const found = await this.findOrganization(tenantId);
+    if (found !== null) return found;
+    const body = { name: tenantId, alias: tenantId, description: name, enabled: true, attributes };
+    const { status } = await this.send("POST", "/organizations", { body, accept: [409] });
+    // The answer has no body to rely on, so it is read back. 409: another instance created it a moment ago.
+    const made = await this.findOrganization(tenantId);
+    if (made !== null) return made;
+    // Or the alias is there under another name: somebody renamed the organization in the admin console.
+    if (status === 409) throw new IdentityProviderRejected(409, `Keycloak has the organization with the alias ${tenantId} under another name; its name has to be the alias`);
+    throw new Error(`Keycloak has no organization for the tenant ${tenantId} right after its creation`);
+  }
+
   private async organizationOf(tenantId: string): Promise<string> {
     return (await this.foundOrganization(tenantId)).id;
   }
@@ -186,6 +201,7 @@ export class KeycloakIdentityProvider implements IdentityProvider {
     try {
       await work();
     } catch (error) {
+      if (error instanceof IdentityUserGone) throw error;
       const detail = error instanceof Error ? error.message : String(error);
       if (mayPassSoon(error) || refusedAtOnce(error)) {
         throw new IdentityProviderUnavailable(`Keycloak is unavailable for ${operation}: ${detail}`, { cause: error });

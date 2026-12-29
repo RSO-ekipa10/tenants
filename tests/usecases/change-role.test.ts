@@ -18,6 +18,7 @@ async function acme() {
   return { ...core, tenant, change };
 }
 
+const HOUR_MS = 3_600_000;
 const roleChanges = (state: StoreState) => state.outbox.filter((row) => row.type === "si.chance.tenants.MemberRoleChanged.v1");
 const dataOf = (state: StoreState) => roleChanges(state).map((row) => row.payload.data as MemberRoleChangedData);
 const roleOf = (state: StoreState, userId: string) => state.memberships.find((m) => m.userId === userId)?.role;
@@ -154,19 +155,19 @@ describe("ChangeMemberRole", () => {
     expect(store.snapshot()).toEqual(before);
   });
 
-  it("makes nobody an admin once the organization's changes of the hour are used up, but takes the role away all the same", async () => {
+  it("makes nobody an admin once the organization's changes of the day are used up, but takes the role away all the same", async () => {
     const { deps, store, clock, tenant, useCases } = await acme();
     const change = new ChangeMemberRole(deps, 3);
     const set = (userId: string, role: Role, by = "admin-1", tenantId = tenant.id) => change.execute({ tenantId, userId, role, caller: caller(by) });
     await set("user-1", "tenant-admin");
-    clock.advanceMs(20 * 60_000);
+    clock.advanceMs(8 * HOUR_MS);
     await set("user-1", "trader");
     await set("user-1", "tenant-admin");
-    // One admin has used the hour up; the other can still end that.
+    // One admin has used the day up; the other can still end that.
     await expect(set("user-1", "trader")).resolves.toMatchObject({ role: "trader" });
     const before = store.snapshot();
 
-    await expect(set("user-1", "tenant-admin")).rejects.toMatchObject({ kind: "too_many", code: "role_change_busy", retryAfterSeconds: 2400 });
+    await expect(set("user-1", "tenant-admin")).rejects.toMatchObject({ kind: "too_many", code: "role_change_busy", retryAfterSeconds: 24 * 3600 });
 
     expect(store.snapshot()).toEqual(before);
     // Neither what changes nothing nor another organization is held up.
@@ -176,10 +177,10 @@ describe("ChangeMemberRole", () => {
     await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-2") });
     await expect(set("user-2", "tenant-admin", "admin-2", other.id)).resolves.toMatchObject({ role: "tenant-admin" });
 
-    // The first is an hour old then, the other three 40 minutes.
-    clock.advanceMs(40 * 60_000);
-    await expect(set("user-1", "tenant-admin")).rejects.toMatchObject({ code: "role_change_busy", retryAfterSeconds: 1200 });
-    clock.advanceMs(20 * 60_000);
+    // The first is a day old then, but the three after it, one of them over the limit, are not.
+    clock.advanceMs(16 * HOUR_MS);
+    await expect(set("user-1", "tenant-admin")).rejects.toMatchObject({ code: "role_change_busy", retryAfterSeconds: 8 * 3600 });
+    clock.advanceMs(8 * HOUR_MS);
     await expect(set("user-1", "tenant-admin")).resolves.toMatchObject({ role: "tenant-admin" });
   });
 

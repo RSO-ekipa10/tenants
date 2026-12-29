@@ -5,12 +5,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { KeycloakIdentityProvider } from "../../src/adapters/keycloak/keycloak-identity-provider.js";
 import type { KeycloakSettings } from "../../src/adapters/keycloak/keycloak-identity-provider.js";
 import { loadConfig } from "../../src/config.js";
-import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
+import { IdentityProviderRejected, IdentityProviderUnavailable, IdentityUserGone } from "../../src/usecases/errors.js";
 import { ReconcileIdentity } from "../../src/usecases/reconcile-identity.js";
 import { caller, createCore } from "../support/harness.js";
 
 const T1 = "00000000-0000-7000-8000-000000000001";
 const T2 = "00000000-0000-7000-8000-000000000002";
+const DELETED_USER = "deleted-user";
 
 interface Organization {
   id: string;
@@ -164,6 +165,7 @@ class FakeKeycloak {
       }
       case "POST organizations/*/members": {
         const user = JSON.parse(body) as string;
+        if (user === DELETED_USER) return send(404);
         if (organization.members.has(user)) return send(409);
         organization.members.add(user);
         return send(201);
@@ -313,6 +315,15 @@ describe("KeycloakIdentityProvider", () => {
     expect(puts()).toHaveLength(2);
   });
 
+  it("leaves the name and the status of an organization alone when it only has to be there", async () => {
+    const identity = provider();
+    await identity.ensureOrganization(T1, "Acme", "suspended");
+
+    await identity.createOrganizationIfMissing(T1, "Older", "active");
+
+    expect(keycloak.organizations[0]?.attributes).toEqual({ displayName: ["Acme"], status: ["suspended"] });
+  });
+
   it("enables an organization that a suspension disabled before, in the one PUT that also writes its attributes", async () => {
     const organization = keycloak.addOrganization(T1, { displayName: ["Acme"], status: ["suspended"] });
     organization.enabled = false;
@@ -363,6 +374,17 @@ describe("KeycloakIdentityProvider", () => {
     expect(keycloak.organizations).toHaveLength(1);
     expect(keycloak.organizations[0]?.groups.size).toBe(2);
     expect(keycloak.calls.filter((call) => call.startsWith("POST"))).toHaveLength(3);
+  });
+
+  it("calls an organization that somebody renamed a refusal, which only a person can end", async () => {
+    const identity = await memberOf();
+    const [organization] = keycloak.organizations;
+    if (organization) organization.name = "Acme";
+
+    for (const attempt of [() => identity.ensureOrganization(T1, "Acme", "active"), () => identity.createOrganizationIfMissing(T1, "Acme", "active")]) {
+      await expect(attempt()).rejects.toMatchObject({ name: "IdentityProviderRejected", status: 409, message: expect.stringContaining("under another name") });
+    }
+    expect(keycloak.organizations).toHaveLength(1);
   });
 
   it("takes a member who is a member already as a success", async () => {
@@ -454,6 +476,15 @@ describe("KeycloakIdentityProvider", () => {
     expect(keycloak.rolesOf(first, "founder")).toEqual(["trader"]);
     expect(keycloak.rolesOf(second, "founder")).toEqual(["tenant-admin"]);
     expect(keycloak.rolesOf(first, "user-2")).toEqual(["tenant-admin"]);
+  });
+
+  it("tells a user it does not know from every other refusal", async () => {
+    const identity = provider();
+    await identity.ensureOrganization(T1, "Acme", "active");
+
+    await expect(identity.addMember(T1, DELETED_USER)).rejects.toBeInstanceOf(IdentityUserGone);
+    keycloak.failures = [403];
+    await expect(identity.addMember(T1, "user-1")).rejects.not.toBeInstanceOf(IdentityUserGone);
   });
 
   it("retries a 503 and a 429 and then succeeds", async () => {

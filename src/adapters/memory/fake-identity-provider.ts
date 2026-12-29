@@ -1,6 +1,6 @@
 import type { Role } from "../../domain/role.js";
 import type { TenantStatus } from "../../domain/tenant.js";
-import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../usecases/errors.js";
+import { IdentityProviderRejected, IdentityProviderUnavailable, IdentityUserGone } from "../../usecases/errors.js";
 import type { IdentityProvider } from "../../usecases/ports.js";
 
 /** The two role groups of every organization. */
@@ -20,6 +20,8 @@ export class FakeIdentityProvider implements IdentityProvider {
   readonly roles = new Map<string, Role>();
   /** Every call in order, as "method:argument:...". */
   readonly calls: string[] = [];
+  /** Users whose account was deleted at the provider. */
+  readonly gone = new Set<string>();
   /** When false, every call fails as if the provider could not be reached. */
   available = true;
   /** When set, every call fails as if the provider answered this status and refused. */
@@ -33,8 +35,20 @@ export class FakeIdentityProvider implements IdentityProvider {
     });
   }
 
+  createOrganizationIfMissing(tenantId: string, name: string, status: TenantStatus): Promise<void> {
+    return this.call(`createOrganizationIfMissing:${tenantId}`, () => {
+      if (this.organizations.has(tenantId)) return;
+      this.organizations.set(tenantId, name);
+      this.groups.set(tenantId, new Set(ROLE_GROUPS));
+      this.statuses.set(tenantId, status);
+    });
+  }
+
   addMember(tenantId: string, userId: string): Promise<void> {
-    return this.call(`addMember:${tenantId}:${userId}`, () => this.members.add(`${tenantId}:${userId}`));
+    return this.call(`addMember:${tenantId}:${userId}`, () => {
+      if (this.gone.has(userId)) throw new IdentityUserGone();
+      this.members.add(`${tenantId}:${userId}`);
+    });
   }
 
   setRole(tenantId: string, userId: string, role: Role): Promise<void> {

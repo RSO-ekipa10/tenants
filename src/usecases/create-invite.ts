@@ -1,8 +1,8 @@
 import { newInvite } from "../domain/invite.js";
 import type { Role } from "../domain/role.js";
-import { guardDomain } from "./errors.js";
-import type { Caller, UseCaseDeps } from "./ports.js";
-import { assertTenantAdmin, tenantNotFound } from "./support.js";
+import { TooMany, guardDomain } from "./errors.js";
+import type { Caller, InviteRepository, UseCaseDeps } from "./ports.js";
+import { HOUR_MS, assertTenantAdmin, secondsUntilFree, tenantNotFound, windowStart } from "./support.js";
 import { assertActive } from "./tenant-status.js";
 
 export interface IssuedInvite {
@@ -22,8 +22,16 @@ export interface CreateInviteInput {
   caller: Caller;
 }
 
+/**
+ * An organization makes only so many invites in an hour, counted under the lock. A demotion deletes the open admin invites
+ * of the demoted admin in its own transaction, so somebody who had made millions of them could not be demoted any more.
+ */
 export class CreateInvite {
-  constructor(private readonly deps: UseCaseDeps) {}
+  constructor(
+    private readonly deps: UseCaseDeps,
+    /** Invites of one tenant in the last hour. */
+    private readonly perHourMax: number,
+  ) {}
 
   execute(input: CreateInviteInput): Promise<IssuedInvite> {
     const { store, clock, ids } = this.deps;
@@ -34,10 +42,18 @@ export class CreateInvite {
       if (tenant === null) throw tenantNotFound();
       await assertTenantAdmin(memberships, tenantId, caller.userId);
       assertActive(tenant);
+      const now = clock.now();
+      await this.assertHourHasRoom(invites, tenantId, now);
       const code = ids.newInviteCode();
-      const invite = guardDomain(() => newInvite({ id: ids.newId(), code, tenantId, role, maxUses, expiresInHours, createdBy: caller.userId, now: clock.now() }));
+      const invite = guardDomain(() => newInvite({ id: ids.newId(), code, tenantId, role, maxUses, expiresInHours, createdBy: caller.userId, now }));
       await invites.insert(invite);
       return { id: invite.id, code, role: invite.role, maxUses: invite.maxUses, expiresAt: invite.expiresAt };
     });
+  }
+
+  private async assertHourHasRoom(invites: InviteRepository, tenantId: string, now: Date): Promise<void> {
+    const usedUp = await invites.nthNewestSince(tenantId, this.perHourMax, windowStart(HOUR_MS, now));
+    if (usedUp === null) return;
+    throw new TooMany("invite_creation_busy", "Many invites were made in this organization in the last hour; try again later", secondsUntilFree(usedUp, HOUR_MS, now));
   }
 }

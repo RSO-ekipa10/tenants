@@ -1,19 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_LEASE_MS, IdentitySyncWorker } from "../../src/adapters/identity-sync/worker.js";
 import type { IdentitySyncWorkerOptions, ItemReconciler } from "../../src/adapters/identity-sync/worker.js";
+import { newMembership } from "../../src/domain/membership.js";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
 import type { IdentitySyncClaim, IdentitySyncItem, IdentitySyncQueue } from "../../src/usecases/ports.js";
 import { eventually } from "../support/eventually.js";
 import { RecordingLogger, TestClock, caller, createCore, insertBareTenant, queueOf } from "../support/harness.js";
 
-/** `count` tenants, one millisecond apart, each with a queued item; nothing reconciled yet. */
+/** `count` tenants, one millisecond apart, each with a member and a queued item; nothing reconciled yet. */
 async function withTenants(count: number) {
   const core = createCore();
   const ids: string[] = [];
   for (let n = 1; n <= count; n += 1) {
     core.clock.tick();
     const tenant = await insertBareTenant(core, `tenant-${n}`);
-    await core.store.transaction((repositories) => repositories.identitySync.enqueue("tenant", tenant.id, core.clock.now()));
+    await core.store.transaction(async (repositories) => {
+      await repositories.memberships.insert(newMembership({ tenantId: tenant.id, userId: "user-1", role: "trader", now: core.clock.now() }));
+      await repositories.identitySync.enqueue("tenant", tenant.id, core.clock.now());
+    });
     ids.push(tenant.id);
   }
   const workerWith = (options: Partial<IdentitySyncWorkerOptions> = {}) =>
@@ -104,7 +108,35 @@ describe("IdentitySyncWorker", () => {
 
     const later = new Date(clock.now().getTime() + 300_000);
     expect(failed.map((call) => call.retryAt)).toEqual([later, later]);
-    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: expect.objectContaining({ status: 403, retryInMs: 300_000 }) }));
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: expect.objectContaining({ needsPerson: true, status: 403, retryInMs: 300_000 }) }));
+  });
+
+  it("calls for a person once a day while an item is refused, also when an outage came first", async () => {
+    const clock = new TestClock();
+    const logger = new RecordingLogger();
+    const { queue } = oneItemQueue({ key: "tenant/t", kind: "tenant", target: "t", version: 3, leaseToken: 4, attempts: 5, routine: false });
+    const worker = new IdentitySyncWorker({ queue, reconcile: failing(new IdentityProviderRejected(403, "Forbidden")), clock, logger, pollMs: 5 });
+    const calls = () => logger.lines.filter((line) => line.level === "error").map((line) => (line.fields as { needsPerson?: boolean }).needsPerson ?? false);
+
+    await worker.runOnce();
+    clock.advanceMs(300_000);
+    await worker.runOnce();
+    clock.advanceMs(24 * 3_600_000 - 300_000);
+    await worker.runOnce();
+
+    expect(calls()).toEqual([true, false, true]);
+  });
+
+  it("finishes the change of a user whose account is gone, and calls nobody", async () => {
+    const { useCases, identity, identitySync, store, logger } = await withTenants(0);
+    identity.gone.add("founder");
+    await useCases.createTenant.execute({ name: "Acme", slug: "acme", emailVerified: true, caller: caller("founder") });
+
+    await expect(identitySync.runOnce()).resolves.toEqual({ claimed: 2, done: 1, failed: 1 });
+
+    expect(store.snapshot().identitySync).toEqual([]);
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "warn", fields: { key: "member/founder" }, message: expect.stringContaining("account of a member is gone") }));
+    expect(logger.lines.filter((line) => line.level === "error")).toEqual([]);
   });
 
   it("treats any other failure like a refusal", async () => {
@@ -260,7 +292,7 @@ describe("IdentitySyncWorker", () => {
 
     expect(started).toHaveLength(1);
     expect(core.identity.organizations.size).toBe(1);
-    expect(core.store.snapshot().identitySync).toHaveLength(2);
+    expect(core.store.snapshot().identitySync.filter(({ kind }) => kind === "tenant")).toHaveLength(2);
   });
 
   it("keeps polling after the queue fails, and a stop does not wait out the pause", async () => {
@@ -380,13 +412,12 @@ describe("the daily check of everything", () => {
     await expect(worker.runOnce()).resolves.toEqual({ claimed: 3, done: 0, failed: 3 });
     expect(store.snapshot().identitySync.map(({ attempts }) => attempts)).toEqual([1, 1, 1]);
     identity.available = true;
-    // As for a user who is no longer there: every five minutes from now on would not bring them back.
     identity.rejectWith = 404;
     clock.advanceMs(HOUR_MS);
     await expect(worker.runOnce()).resolves.toEqual({ claimed: 3, done: 0, failed: 3 });
 
     expect(store.snapshot().identitySync).toEqual([]);
-    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: expect.objectContaining({ key: "member/founder", status: 404 }) }));
+    expect(logger.lines).toContainEqual(expect.objectContaining({ level: "error", fields: expect.objectContaining({ needsPerson: true, key: "member/founder", status: 404 }) }));
     identity.rejectWith = null;
     clock.advanceMs(DAY_MS);
     await expect(worker.checkAllIfDue()).resolves.toBe(3);
@@ -398,7 +429,7 @@ describe("the daily check of everything", () => {
     const queue: IdentitySyncQueue = { ...queueOf(store), queueRoutineChecks: () => Promise.reject(new Error("statement timeout")) };
     const failingChecks = workerWith({ queue });
     failingChecks.start();
-    await eventually(() => logger.lines.some(({ level, message }) => level === "warn" && message?.includes("daily check")));
+    await eventually(() => logger.lines.some(({ level, message }) => level === "error" && message?.includes("daily check")));
     await failingChecks.stop();
 
     const worker = workerWith({ checkSpreadMs: 0 });

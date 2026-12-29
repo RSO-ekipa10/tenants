@@ -45,10 +45,10 @@ function keepOnly<T>(rows: T[], keep: (row: T) => boolean): number {
   return before - rows.length;
 }
 
-/** How many of the rows were made after `since`, and when the oldest of them was. */
-function madeSince(since: Date, rows: readonly { createdAt: Date }[]): { count: number; oldest: Date | null } {
-  const times = rows.map((row) => row.createdAt.getTime()).filter((time) => time > since.getTime());
-  return { count: times.length, oldest: times.length === 0 ? null : new Date(Math.min(...times)) };
+/** When the n-th newest of the rows made after `since` was made. */
+function nthNewest(n: number, since: Date, rows: readonly { createdAt: Date }[]): Date | null {
+  const times = rows.map((row) => row.createdAt).filter((time) => time > since);
+  return times.sort((a, b) => b.getTime() - a.getTime())[n - 1] ?? null;
 }
 
 const done = <T>(value: T): Promise<T> => Promise.resolve(value);
@@ -96,9 +96,9 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         return done(undefined);
       },
       // Transactions run one at a time here, which is the lock already.
-      lockCreator: () => done(undefined),
+      lockCreations: () => done(undefined),
       countCreatedBy: (userId) => done(state().tenants.filter((tenant) => tenant.createdBy === userId).length),
-      countCreatedSince: (since) => done(madeSince(since, state().tenants)),
+      nthNewestSince: (n, since) => done(nthNewest(n, since, state().tenants)),
     },
     memberships: {
       find: (tenantId, userId) => done(state().memberships.find((m) => m.tenantId === tenantId && m.userId === userId) ?? null),
@@ -167,6 +167,7 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
             limit,
           ),
         ),
+      nthNewestSince: (tenantId, n, since) => done(nthNewest(n, since, state().invites.filter((invite) => invite.tenantId === tenantId))),
       revoke(tenantId, id) {
         keepOnly(state().invites, (invite) => invite.tenantId !== tenantId || invite.id !== id);
         return done(undefined);
@@ -198,7 +199,13 @@ function repositoriesOver(state: () => StoreState, nextVersion: () => number): R
         updateOutboxRow(state(), id, (row) => ({ attempts: row.attempts + 1, lastError: error }));
         return done(undefined);
       },
-      countSince: (subject, since) => done(madeSince(since, state().outbox.filter((row) => row.subject === subject))),
+      nthNewestSince: (subject, n, since) => done(nthNewest(n, since, state().outbox.filter((row) => row.subject === subject))),
+      oldestWaiting() {
+        const times = state()
+          .outbox.filter((row) => row.publishedAt === null)
+          .map((row) => row.createdAt.getTime());
+        return done(times.length === 0 ? null : new Date(Math.min(...times)));
+      },
       purgePublished: (olderThan) => done(keepOnly(state().outbox, (row) => row.publishedAt === null || row.publishedAt >= olderThan)),
     },
     identitySync: {
@@ -295,9 +302,9 @@ export class MemoryStore implements Store {
     return this.inTurn(() => {
       if (this.checksQueuedAt !== null && this.checksQueuedAt > since) return 0;
       this.checksQueuedAt = now;
-      const { tenants, memberships, identitySync } = this.state;
+      const { memberships, identitySync } = this.state;
       const everything = [
-        ...tenants.map(({ id }) => ({ kind: "tenant" as const, target: id })),
+        ...[...new Set(memberships.map(({ tenantId }) => tenantId))].map((tenantId) => ({ kind: "tenant" as const, target: tenantId })),
         ...[...new Set(memberships.map(({ userId }) => userId))].map((userId) => ({ kind: "member" as const, target: userId })),
       ];
       const missing = everything

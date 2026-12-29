@@ -1,5 +1,5 @@
 import { readFile, readdir } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { IdentityProviderRejected, IdentityProviderUnavailable } from "../../src/usecases/errors.js";
 import { caller, createCore } from "../support/harness.js";
 
@@ -40,6 +40,23 @@ describe("ReconcileIdentity", () => {
     expect(identity.statuses.get(tenant.id)).toBe("active");
   });
 
+  it("leaves the status alone when a suspension overtakes a member's item in another instance", async () => {
+    const { identity, store, tenant, reconcile } = await acme();
+    await identity.ensureOrganization(tenant.id, "Acme", "active");
+    const { memberships } = store.repositories;
+    const listByUser = memberships.listByUser.bind(memberships);
+    vi.spyOn(memberships, "listByUser").mockImplementationOnce(async (...query) => {
+      const page = await listByUser(...query);
+      await identity.ensureOrganization(tenant.id, "Acme", "suspended");
+      return page;
+    });
+
+    await reconcile.execute({ kind: "member", target: "user-1" });
+
+    expect(identity.statuses.get(tenant.id)).toBe("suspended");
+    expect(identity.roleOf(tenant.id, "user-1")).toBe("trader");
+  });
+
   it("is the only use case that names the provider, so no request can come to depend on it", async () => {
     const folder = new URL("../../src/usecases/", import.meta.url);
     const requestUseCases = (await readdir(folder)).filter((file) => file.endsWith(".ts") && !["reconcile-identity.ts", "ports.ts", "errors.ts"].includes(file));
@@ -67,12 +84,21 @@ describe("ReconcileIdentity", () => {
     expect(identity.calls).toEqual([]);
   });
 
+  it("brings no organization back for a tenant whose members are gone", async () => {
+    const { identity, reconcile, store, tenant } = await acme();
+    vi.spyOn(store.repositories.memberships, "list").mockResolvedValue([]);
+
+    await reconcile.execute({ kind: "tenant", target: tenant.id });
+
+    expect(identity.calls).toEqual([]);
+  });
+
   it("puts a member in the organization and in the group of the role, the organization first", async () => {
     const { identity, reconcile, tenant } = await acme();
 
     await reconcile.execute({ kind: "member", target: "user-1" });
 
-    expect(identity.calls).toEqual([`ensureOrganization:${tenant.id}`, `addMember:${tenant.id}:user-1`, `setRole:${tenant.id}:user-1:trader`]);
+    expect(identity.calls).toEqual([`createOrganizationIfMissing:${tenant.id}`, `addMember:${tenant.id}:user-1`, `setRole:${tenant.id}:user-1:trader`]);
     expect(identity.roleOf(tenant.id, "user-1")).toBe("trader");
   });
 
@@ -101,6 +127,27 @@ describe("ReconcileIdentity", () => {
 
     expect(tenantIds.filter((id) => core.identity.roleOf(id, "founder") !== "tenant-admin")).toEqual([]);
     expect(core.identity.calls.filter((call) => call.startsWith("addMember:"))).toHaveLength(52);
+  });
+
+  it("follows a role in one organization although another of the user fails, and throws the failure that may pass soonest", async () => {
+    const { identity, reconcile, useCases, tenant } = await acme();
+    const { tenant: later } = await useCases.createTenant.execute({ name: "Later", slug: "later", emailVerified: true, caller: caller("other") });
+    const invite = await useCases.createInvite.execute({ tenantId: later.id, role: "tenant-admin", maxUses: 1, expiresInHours: 24, caller: caller("other") });
+    await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-1") });
+    await reconcile.execute({ kind: "member", target: "user-1" });
+    await useCases.changeMemberRole.execute({ tenantId: later.id, userId: "user-1", role: "trader", caller: caller("other") });
+    const addMember = identity.addMember.bind(identity);
+    const failures = new Map<string, Error>([[tenant.id, new IdentityProviderRejected(409, "Renamed")]]);
+    vi.spyOn(identity, "addMember").mockImplementation((tenantId, userId) => {
+      const failure = failures.get(tenantId);
+      return failure ? Promise.reject(failure) : addMember(tenantId, userId);
+    });
+
+    await expect(reconcile.execute({ kind: "member", target: "user-1" })).rejects.toMatchObject({ status: 409 });
+    expect(identity.roleOf(later.id, "user-1")).toBe("trader");
+
+    failures.set(later.id, new IdentityProviderUnavailable("Busy"));
+    await expect(reconcile.execute({ kind: "member", target: "user-1" })).rejects.toBeInstanceOf(IdentityProviderUnavailable);
   });
 
   it("needs nothing for a user without memberships", async () => {

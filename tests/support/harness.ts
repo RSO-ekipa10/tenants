@@ -150,7 +150,9 @@ export async function insertBareTenant(core: { store: Store; clock: Clock; ids: 
 /** Far above what any test creates; the tests of the limits set their own. */
 export const TEST_LIMITS: TenantCreationLimits = { perUserMax: 100, perHourMax: 10_000, open: true };
 
-/** Role changes per organization and hour, as in production. */
+/** Invites per organization and hour, as in production. */
+export const TEST_INVITES = 100;
+/** Role changes per organization and day, as in production. */
 export const TEST_ROLE_CHANGES = 100;
 
 export const caller = (userId = "admin-1", request = 1): Caller => ({
@@ -181,7 +183,7 @@ export function createCore(limits: TenantCreationLimits = TEST_LIMITS) {
     reactivateTenant: new ReactivateTenant(deps),
     getMe: new GetMe(store),
     listMyOrganizations: new ListMyOrganizations(store),
-    createInvite: new CreateInvite(deps),
+    createInvite: new CreateInvite(deps, TEST_INVITES),
     listInvites: new ListInvites(deps),
     revokeInvite: new RevokeInvite(deps),
     acceptInvite: new AcceptInvite(deps),
