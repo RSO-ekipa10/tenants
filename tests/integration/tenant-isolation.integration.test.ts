@@ -186,6 +186,8 @@ const cases: Record<string, () => Promise<void>> = {
     expect((await call(adminB(), "GET", "/v1/me")).body).toMatchObject({ tenantId: B, role: "tenant-admin" });
     // A token that names a tenant its user is no member of makes nobody a member.
     expect((await call(adminOf(A, "admin-b"), "GET", "/v1/me")).body).toMatchObject({ tenantId: null, role: null, tenantStatus: null });
+    // Nor does an organization that somebody made in the provider's console, whose alias PostgreSQL could not even read.
+    expect(await call(adminOf("acme", "admin-b"), "GET", "/v1/me")).toMatchObject({ status: 200, body: { tenantId: null, role: null, tokenTenantId: "acme" } });
   },
 
   async listMyOrganizations() {

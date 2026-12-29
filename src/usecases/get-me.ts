@@ -1,5 +1,6 @@
 import type { Membership } from "../domain/membership.js";
 import type { Role } from "../domain/role.js";
+import { isTenantId } from "../domain/tenant.js";
 import type { TenantStatus } from "../domain/tenant.js";
 import type { Store } from "./ports.js";
 import { identitySyncKey } from "./support.js";
@@ -59,7 +60,8 @@ export class GetMe {
 
   private async membershipFor({ userId, tokenTenantId }: GetMeInput): Promise<Membership | null> {
     const { memberships } = this.store.repositories;
-    if (tokenTenantId !== null) return memberships.find(tokenTenantId, userId);
+    // Any other alias is of an organization that somebody made in the provider's console, and no key of ours.
+    if (tokenTenantId !== null) return isTenantId(tokenTenantId) ? memberships.find(tokenTenantId, userId) : null;
     const own = await memberships.listByUser(userId, 2, null);
     return own.length === 1 ? (own[0]?.membership ?? null) : null;
   }
