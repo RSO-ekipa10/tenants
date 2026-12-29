@@ -167,7 +167,7 @@ describe("ChangeMemberRole", () => {
     await expect(set("user-1", "trader")).resolves.toMatchObject({ role: "trader" });
     const before = store.snapshot();
 
-    await expect(set("user-1", "tenant-admin")).rejects.toMatchObject({ kind: "too_many", code: "role_change_busy", retryAfterSeconds: 16 * 3600 });
+    await expect(set("user-1", "tenant-admin")).rejects.toMatchObject({ kind: "too_many", code: "role_change_busy", retryAfterSeconds: 24 * 3600 });
 
     expect(store.snapshot()).toEqual(before);
     // Neither what changes nothing nor another organization is held up.
@@ -177,7 +177,7 @@ describe("ChangeMemberRole", () => {
     await useCases.acceptInvite.execute({ code: invite.code, caller: caller("user-2") });
     await expect(set("user-2", "tenant-admin", "admin-2", other.id)).resolves.toMatchObject({ role: "tenant-admin" });
 
-    // The first is a day old then, the other three 16 hours.
+    // The first is a day old then, but the three after it, one of them over the limit, are not.
     clock.advanceMs(16 * HOUR_MS);
     await expect(set("user-1", "tenant-admin")).rejects.toMatchObject({ code: "role_change_busy", retryAfterSeconds: 8 * 3600 });
     clock.advanceMs(8 * HOUR_MS);

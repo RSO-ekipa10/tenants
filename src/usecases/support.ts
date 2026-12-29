@@ -32,9 +32,11 @@ export const DAY_MS = 24 * HOUR_MS;
 /** Where the time begins that a limit counts. */
 export const windowStart = (windowMs: number, now: Date): Date => new Date(now.getTime() - windowMs);
 
-/** Until the oldest of what a limit has counted no longer counts: what a caller over it is asked to wait. */
-export const secondsUntilFree = (oldest: Date | null, windowMs: number, now: Date): number =>
-  Math.max(1, Math.ceil(((oldest ?? now).getTime() + windowMs - now.getTime()) / 1000));
+/**
+ * What a caller over a limit of n is asked to wait: until the n-th newest of what it counts leaves the window. The
+ * oldest would be too early where some things are counted but never refused.
+ */
+export const secondsUntilFree = (nthNewest: Date, windowMs: number, now: Date): number => Math.max(1, Math.ceil((nthNewest.getTime() + windowMs - now.getTime()) / 1000));
 
 /**
  * The caller is tenant admin of the tenant by the membership row as it is now. The token's role, checked first at the

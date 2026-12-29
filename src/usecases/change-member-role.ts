@@ -66,8 +66,8 @@ export class ChangeMemberRole {
   }
 
   private async assertDayHasRoom(outbox: OutboxRepository, tenantId: string, now: Date): Promise<void> {
-    const lastDay = await outbox.countSince(natsSubject("MemberRoleChanged", tenantId), windowStart(DAY_MS, now));
-    if (lastDay.count < this.perDayMax) return;
-    throw new TooMany("role_change_busy", "Many roles were changed in this organization in the last day; try again later", secondsUntilFree(lastDay.oldest, DAY_MS, now));
+    const usedUp = await outbox.nthNewestSince(natsSubject("MemberRoleChanged", tenantId), this.perDayMax, windowStart(DAY_MS, now));
+    if (usedUp === null) return;
+    throw new TooMany("role_change_busy", "Many roles were changed in this organization in the last day; try again later", secondsUntilFree(usedUp, DAY_MS, now));
   }
 }

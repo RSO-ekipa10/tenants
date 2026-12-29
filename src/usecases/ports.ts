@@ -41,8 +41,8 @@ export interface TenantRepository {
   lockCreator(userId: string): Promise<void>;
   /** The tenants this user created, whatever their status now. */
   countCreatedBy(userId: string): Promise<number>;
-  /** How many tenants were created after `since`, and when the oldest of them was (null: none). */
-  countCreatedSince(since: Date): Promise<{ count: number; oldest: Date | null }>;
+  /** When the n-th newest tenant created after `since` was created; null when there are fewer. */
+  nthNewestSince(n: number, since: Date): Promise<Date | null>;
 }
 
 /** A tenant as the platform admin's list shows it. */
@@ -77,8 +77,8 @@ export interface InviteRepository {
   incrementUses(codeHash: string): Promise<void>;
   /** A tenant's invites that still let somebody in at `now`, oldest first, by (createdAt, id). */
   listOpen(tenantId: string, now: Date, limit: number, after: Keyset | null): Promise<InviteCode[]>;
-  /** The tenant's invites made after `since`, whether or not they still let somebody in, and when the oldest was made. */
-  countSince(tenantId: string, since: Date): Promise<{ count: number; oldest: Date | null }>;
+  /** When the tenant's n-th newest invite after `since` was made, whether or not it still lets somebody in; null when there are fewer. */
+  nthNewestSince(tenantId: string, n: number, since: Date): Promise<Date | null>;
   /** Deletes the tenant's invite with this id; does nothing when it has none. */
   revoke(tenantId: string, id: string): Promise<void>;
   /** Deletes the tenant-admin invites of the tenant that this user made and that still let somebody in at `now`. */
@@ -119,10 +119,10 @@ export interface OutboxRepository {
   /** Counts a failed attempt and keeps its error; the row stays unpublished. */
   markFailed(id: string, error: string): Promise<void>;
   /**
-   * How many events were written under this subject after `since`, and when the oldest of them was (null: none). For a
-   * time well within the retention: older rows may be gone.
+   * When the n-th newest event under this subject after `since` was written; null when there are fewer. For a time well
+   * within the retention: older rows may be gone.
    */
-  countSince(subject: string, since: Date): Promise<{ count: number; oldest: Date | null }>;
+  nthNewestSince(subject: string, n: number, since: Date): Promise<Date | null>;
   /** When the oldest unpublished event was written; null when none waits. */
   oldestWaiting(): Promise<Date | null>;
   /** Deletes the rows published before `olderThan`, never an unpublished one; returns how many went. */

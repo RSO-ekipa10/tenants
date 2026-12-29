@@ -229,12 +229,9 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
         const { rows } = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM shared.tenants WHERE created_by = $1", [userId]);
         return rows[0]?.count ?? 0;
       },
-      async countCreatedSince(since) {
-        const { rows } = await db.query<{ count: number; oldest: Date | null }>(
-          "SELECT count(*)::int AS count, min(created_at) AS oldest FROM shared.tenants WHERE created_at > $1",
-          [since],
-        );
-        return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
+      async nthNewestSince(n, since) {
+        const { rows } = await db.query<{ created_at: Date }>("SELECT created_at FROM shared.tenants WHERE created_at > $1 ORDER BY created_at DESC OFFSET $2 LIMIT 1", [since, n - 1]);
+        return rows[0]?.created_at ?? null;
       },
     },
     memberships: {
@@ -329,14 +326,14 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
         );
         return rows.map(toInvite);
       },
-      async countSince(tenantId, since) {
+      async nthNewestSince(tenantId, n, since) {
         const { rows } = await scoped({ tenant: tenantId }, (own) =>
-          own.query<{ count: number; oldest: Date | null }>(
-            "SELECT count(*)::int AS count, min(created_at) AS oldest FROM shared.invite_codes WHERE tenant_id = $1 AND created_at > $2",
-            [tenantId, since],
+          own.query<{ created_at: Date }>(
+            "SELECT created_at FROM shared.invite_codes WHERE tenant_id = $1 AND created_at > $2 ORDER BY created_at DESC OFFSET $3 LIMIT 1",
+            [tenantId, since, n - 1],
           ),
         );
-        return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
+        return rows[0]?.created_at ?? null;
       },
       async revoke(tenantId, id) {
         await scoped({ tenant: tenantId }, (own) => own.query("DELETE FROM shared.invite_codes WHERE tenant_id = $1 AND id = $2", [tenantId, id]));
@@ -386,12 +383,12 @@ function repositoriesOver(db: Queryable, scoped: Scoped): Repositories {
       async markFailed(id, error) {
         await db.query("UPDATE shared.outbox SET attempts = attempts + 1, last_error = $2 WHERE id = $1", [id, error]);
       },
-      async countSince(subject, since) {
-        const { rows } = await db.query<{ count: number; oldest: Date | null }>(
-          "SELECT count(*)::int AS count, min(created_at) AS oldest FROM shared.outbox WHERE subject = $1 AND created_at > $2",
-          [subject, since],
+      async nthNewestSince(subject, n, since) {
+        const { rows } = await db.query<{ created_at: Date }>(
+          "SELECT created_at FROM shared.outbox WHERE subject = $1 AND created_at > $2 ORDER BY created_at DESC OFFSET $3 LIMIT 1",
+          [subject, since, n - 1],
         );
-        return { count: rows[0]?.count ?? 0, oldest: rows[0]?.oldest ?? null };
+        return rows[0]?.created_at ?? null;
       },
       async oldestWaiting() {
         const { rows } = await db.query<{ oldest: Date | null }>("SELECT min(created_at) AS oldest FROM shared.outbox WHERE published_at IS NULL");

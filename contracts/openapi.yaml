@@ -646,7 +646,7 @@ paths:
             progress already (code `tenant_busy`)
           headers:
             Retry-After:
-              description: Seconds until the day's oldest change leaves the window, or until a place may be free
+              description: Seconds until the day has room for a change again, or until a place may be free
               schema:
                 type: integer
           content:

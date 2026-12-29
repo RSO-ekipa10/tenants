@@ -52,8 +52,8 @@ export class CreateInvite {
   }
 
   private async assertHourHasRoom(invites: InviteRepository, tenantId: string, now: Date): Promise<void> {
-    const lastHour = await invites.countSince(tenantId, windowStart(HOUR_MS, now));
-    if (lastHour.count < this.perHourMax) return;
-    throw new TooMany("invite_creation_busy", "Many invites were made in this organization in the last hour; try again later", secondsUntilFree(lastHour.oldest, HOUR_MS, now));
+    const usedUp = await invites.nthNewestSince(tenantId, this.perHourMax, windowStart(HOUR_MS, now));
+    if (usedUp === null) return;
+    throw new TooMany("invite_creation_busy", "Many invites were made in this organization in the last hour; try again later", secondsUntilFree(usedUp, HOUR_MS, now));
   }
 }

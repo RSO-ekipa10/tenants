@@ -556,7 +556,7 @@ describe("use cases over PostgreSQL", () => {
     expect((await store.repositories.memberships.list(tenant.id, 10, null, "trader")).map((member) => member.userId)).toEqual(["trader-1"]);
   });
 
-  it("count the creations of the last hour and name the oldest", async () => {
+  it("find the creation that used the hour up", async () => {
     const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
     await store.transaction(async (r) => {
       for (const [slug, minutes] of [["early", 0], ["mid", 30], ["late", 50]] as const) {
@@ -564,8 +564,8 @@ describe("use cases over PostgreSQL", () => {
       }
     });
 
-    await expect(store.repositories.tenants.countCreatedSince(at(0))).resolves.toEqual({ count: 2, oldest: at(30) });
-    await expect(store.repositories.tenants.countCreatedSince(at(50))).resolves.toEqual({ count: 0, oldest: null });
+    const nth = (n: number, minutes: number) => store.repositories.tenants.nthNewestSince(n, at(minutes));
+    await expect(Promise.all([nth(1, 0), nth(2, 0), nth(3, 0), nth(1, 50)])).resolves.toEqual([at(50), at(30), null, null]);
     await expect(store.repositories.tenants.countCreatedBy("u")).resolves.toBe(3);
   });
 
@@ -774,9 +774,9 @@ describe("use cases over PostgreSQL", () => {
     expect(settled.find(({ status }) => status === "rejected")).toMatchObject({ reason: { code: "role_change_busy", retryAfterSeconds: 86_400 } });
     const { outbox } = store.repositories;
     const since = new Date(deps.clock.now().getTime() - 86_400_000);
-    expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${tenant.id}`, since)).toEqual({ count: 5, oldest: deps.clock.now() });
-    expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${tenant.id}`, deps.clock.now())).toEqual({ count: 0, oldest: null });
-    expect(await outbox.countSince(`chance.tenants.MemberRoleChanged.${other.id}`, since)).toEqual({ count: 0, oldest: null });
+    const nth = (n: number, tenantId: string, after: Date) => outbox.nthNewestSince(`chance.tenants.MemberRoleChanged.${tenantId}`, n, after);
+    const now = deps.clock.now();
+    expect(await Promise.all([nth(5, tenant.id, since), nth(6, tenant.id, since), nth(1, tenant.id, now), nth(1, other.id, since)])).toEqual([now, null, null, null]);
   });
 
   it("make only as many invites as the hour has left, also at the same moment, and count each organization alone", async () => {
@@ -793,8 +793,8 @@ describe("use cases over PostgreSQL", () => {
     expect(settled.find(({ status }) => status === "rejected")).toMatchObject({ reason: { code: "invite_creation_busy", retryAfterSeconds: 3600 } });
     await expect(issue(other.id)).resolves.toMatchObject({ role: "tenant-admin" });
     const now = deps.clock.now();
-    expect(await store.repositories.invites.countSince(tenant.id, new Date(now.getTime() - 1))).toEqual({ count: 3, oldest: now });
-    expect(await store.repositories.invites.countSince(tenant.id, now)).toEqual({ count: 0, oldest: null });
+    const nth = (n: number, after: number) => store.repositories.invites.nthNewestSince(tenant.id, n, new Date(after));
+    expect(await Promise.all([nth(3, now.getTime() - 1), nth(4, now.getTime() - 1), nth(1, now.getTime())])).toEqual([now, null, null]);
   });
 
   it("answer 404 for an unknown member or tenant and leave the tenant row unlocked", async () => {

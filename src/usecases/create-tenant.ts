@@ -60,9 +60,9 @@ export class CreateTenant {
     const tenant = guardDomain(() => newTenant({ id: ids.newId(), name: input.name, slug: input.slug, createdBy: userId, now }));
 
     // Not under a lock: a race lets a few more through, which the hour's cap can afford.
-    const lastHour = await tenants.countCreatedSince(windowStart(HOUR_MS, now));
-    if (lastHour.count >= this.limits.perHourMax) {
-      throw new TooMany("tenant_creation_busy", "Many organizations were created in the last hour; try again later", secondsUntilFree(lastHour.oldest, HOUR_MS, now));
+    const usedUp = await tenants.nthNewestSince(this.limits.perHourMax, windowStart(HOUR_MS, now));
+    if (usedUp !== null) {
+      throw new TooMany("tenant_creation_busy", "Many organizations were created in the last hour; try again later", secondsUntilFree(usedUp, HOUR_MS, now));
     }
     await this.assertBelowUserLimit(tenants, userId);
 
