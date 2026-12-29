@@ -57,7 +57,7 @@ function tokensFailing(failures: number, failure: () => Error) {
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-const problem = (status: number) => Response.json({ type: "about:blank", title: "x", status }, { status });
+const problem = (status: number, code?: string) => Response.json({ type: "about:blank", title: "x", status, code }, { status });
 
 function client(remote: ReturnType<typeof markets>, extra: Partial<ConstructorParameters<typeof MarketsClient>[0]> = {}) {
   const source = extra.tokens ?? tokens();
@@ -155,6 +155,13 @@ describe("MarketsClient", () => {
 
     await expect(shared.admit(REQUEST)).resolves.toEqual({ kind: "unavailable", reason: "the circuit to markets is open" });
     expect(remote.seen).toHaveLength(2);
+  });
+
+  it("goes on for the others while markets has lost the data of one organization", async () => {
+    const remote = markets(problem(503, "tenant_not_ready"), problem(503, "tenant_not_ready"));
+    const shared = client(remote, { attempts: 1, breakerAfter: 1, breakerOpenMs: 60_000 });
+    for (let n = 0; n < 2; n += 1) await expect(shared.admit(REQUEST)).resolves.toEqual({ kind: "unavailable", reason: "markets answered 503" });
+    await expect(shared.admit(REQUEST)).resolves.toMatchObject({ kind: "answered" });
   });
 
   it("answers unavailable at once to one question more than may be under way, without asking for a token", async () => {

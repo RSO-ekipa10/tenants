@@ -45,6 +45,8 @@ export class UnexpectedStatus extends Error {
     readonly status: number,
     /** What the answer's Retry-After asks for; null without one. */
     readonly retryAfterMs: number | null = null,
+    /** The other side's own code for it; null when it named none. */
+    readonly problem: string | null = null,
   ) {
     super(`${service} answered ${status}`);
     this.name = "UnexpectedStatus";
@@ -65,8 +67,12 @@ export function mayPassSoon(error: unknown): boolean {
 /** Refused here, without asking the other side: its circuit is open or too many calls to it are under way. */
 export const refusedAtOnce = (error: unknown): boolean => error instanceof BrokenCircuitError || error instanceof BulkheadRejectedError;
 
-// A stale token says nothing about the other side's health, so it is retried without counting toward the circuit.
-const countsAgainstCircuit = (error: unknown): boolean => mayPassSoon(error) && !(error instanceof StaleToken);
+/** What a side that works answers about one organization alone. All of them share its circuit, so it must not open for one. */
+const ABOUT_ONE_TENANT: ReadonlySet<string> = new Set(["tenant_not_ready"]);
+
+// Tried again like the rest, but they say nothing about the other side's health: a stale token, and one organization's trouble.
+const countsAgainstCircuit = (error: unknown): boolean =>
+  mayPassSoon(error) && !(error instanceof StaleToken) && !(error instanceof UnexpectedStatus && ABOUT_ONE_TENANT.has(error.problem ?? ""));
 
 /** The wait a Retry-After header asks for, in seconds or until a date; null without one or for anything else. */
 export function retryAfterMs(headers: Headers, now = Date.now()): number | null {
